@@ -14,14 +14,19 @@ import (
 	previewv1alpha1 "github.com/preview-op/preview-env-operator/api/v1alpha1"
 )
 
-// RoutingInfo summarizes the external routing endpoints computed for a preview service.
+// RoutingInfo summarizes the external and mesh routing endpoints computed for a preview service.
 type RoutingInfo struct {
 	PreviewURL    string
 	RoutingHeader string
+	MeshRouteName string
 }
 
 func subdomainRouteName(httpRouteRef, previewName string) string {
 	return httpRouteRef + "-" + previewName
+}
+
+func meshRouteName(targetService, previewName string) string {
+	return targetService + "-mesh-" + previewName
 }
 
 func effectiveHTTPRouteRef(preview *previewv1alpha1.PreviewEnvironment, svc previewv1alpha1.ServiceOverride) string {
@@ -51,8 +56,9 @@ func servicePort(svc *corev1.Service) gatewayv1.PortNumber {
 	return gatewayv1.PortNumber(80)
 }
 
-// reconcileServiceRouting patches the baseline Gateway API HTTPRoute for one service
-// and/or creates a dedicated subdomain HTTPRoute, without mutating the baseline fallback rule.
+// reconcileServiceRouting patches the baseline Gateway API HTTPRoute for one service,
+// creates a dedicated subdomain HTTPRoute when configured, and/or creates an east-west
+// GAMMA mesh HTTPRoute targeting the baseline ClusterIP Service.
 func reconcileServiceRouting(
 	ctx context.Context,
 	c client.Client,
@@ -67,9 +73,10 @@ func reconcileServiceRouting(
 	port := servicePort(baselineSvc)
 	workloadName := preview.WorkloadNameFor(svc.TargetService)
 	subPrefix := effectiveSubdomainPrefix(preview, svc, multiService)
+	httpRouteRef := effectiveHTTPRouteRef(preview, svc)
 
 	var previewURL string
-	if preview.Spec.Routing != nil && preview.Spec.Routing.BaseDomain != "" {
+	if httpRouteRef != "" && preview.Spec.Routing != nil && preview.Spec.Routing.BaseDomain != "" {
 		mode := preview.EffectiveRoutingMode()
 		if mode == previewv1alpha1.RoutingModeSubdomain || mode == previewv1alpha1.RoutingModeBoth {
 			previewURL = fmt.Sprintf("https://%s.%s", subPrefix, preview.Spec.Routing.BaseDomain)
@@ -80,11 +87,20 @@ func reconcileServiceRouting(
 		previewURL = fmt.Sprintf("http://%s.%s.svc:%d", workloadName, preview.Spec.BaseNamespace, port)
 	}
 
-	httpRouteRef := effectiveHTTPRouteRef(preview, svc)
+	var createdMeshRoute string
+	if svc.MeshRouting {
+		meshName, err := reconcileMeshRoute(ctx, c, preview, svc, port, headerName, headerValue)
+		if err != nil {
+			return RoutingInfo{}, err
+		}
+		createdMeshRoute = meshName
+	}
+
 	if httpRouteRef == "" {
 		return RoutingInfo{
 			PreviewURL:    previewURL,
 			RoutingHeader: routingHeader,
+			MeshRouteName: createdMeshRoute,
 		}, nil
 	}
 
@@ -182,14 +198,125 @@ func reconcileServiceRouting(
 	return RoutingInfo{
 		PreviewURL:    previewURL,
 		RoutingHeader: routingHeader,
+		MeshRouteName: createdMeshRoute,
 	}, nil
 }
 
-// cleanupRouting removes injected rules from all patched baseline HTTPRoutes and deletes all subdomain HTTPRoutes.
+// reconcileMeshRoute creates or updates a GAMMA east-west HTTPRoute whose parentRef targets
+// the baseline ClusterIP Service, routing traffic with the preview header to the preview Service
+// and falling back to the baseline Service.
+func reconcileMeshRoute(
+	ctx context.Context,
+	c client.Client,
+	preview *previewv1alpha1.PreviewEnvironment,
+	svc previewv1alpha1.ServiceOverride,
+	port gatewayv1.PortNumber,
+	headerName string,
+	headerValue string,
+) (string, error) {
+	ns := preview.Spec.BaseNamespace
+	name := meshRouteName(svc.TargetService, preview.Name)
+	workloadName := preview.WorkloadNameFor(svc.TargetService)
+
+	coreGroup := gatewayv1.Group("")
+	serviceKind := gatewayv1.Kind("Service")
+	exact := gatewayv1.HeaderMatchExact
+	labels := previewManagedLabels(preview.Name, svc.TargetService)
+	labels["preview.dev/route-type"] = "gamma-mesh"
+
+	desired := &gatewayv1.HTTPRoute{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: ns,
+			Labels:    labels,
+		},
+		Spec: gatewayv1.HTTPRouteSpec{
+			CommonRouteSpec: gatewayv1.CommonRouteSpec{
+				ParentRefs: []gatewayv1.ParentReference{
+					{
+						Group: &coreGroup,
+						Kind:  &serviceKind,
+						Name:  gatewayv1.ObjectName(svc.TargetService),
+						Port:  &port,
+					},
+				},
+			},
+			Rules: []gatewayv1.HTTPRouteRule{
+				{
+					Matches: []gatewayv1.HTTPRouteMatch{
+						{
+							Headers: []gatewayv1.HTTPHeaderMatch{
+								{
+									Type:  &exact,
+									Name:  gatewayv1.HTTPHeaderName(headerName),
+									Value: headerValue,
+								},
+							},
+						},
+					},
+					BackendRefs: []gatewayv1.HTTPBackendRef{
+						{
+							BackendRef: gatewayv1.BackendRef{
+								BackendObjectReference: gatewayv1.BackendObjectReference{
+									Name: gatewayv1.ObjectName(workloadName),
+									Port: &port,
+								},
+							},
+						},
+					},
+				},
+				{
+					BackendRefs: []gatewayv1.HTTPBackendRef{
+						{
+							BackendRef: gatewayv1.BackendRef{
+								BackendObjectReference: gatewayv1.BackendObjectReference{
+									Name: gatewayv1.ObjectName(svc.TargetService),
+									Port: &port,
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	existing := &gatewayv1.HTTPRoute{}
+	err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, existing)
+	if apierrors.IsNotFound(err) {
+		if createErr := c.Create(ctx, desired); createErr != nil {
+			return "", fmt.Errorf("create GAMMA mesh HTTPRoute %s: %w", name, createErr)
+		}
+		return name, nil
+	} else if err != nil {
+		return "", err
+	}
+
+	existing.Labels = desired.Labels
+	existing.Spec = desired.Spec
+	if updateErr := c.Update(ctx, existing); updateErr != nil {
+		return "", fmt.Errorf("update GAMMA mesh HTTPRoute %s: %w", name, updateErr)
+	}
+	return name, nil
+}
+
+// cleanupRouting removes injected rules from all patched baseline HTTPRoutes and deletes all subdomain and GAMMA mesh HTTPRoutes.
 func cleanupRouting(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment) error {
 	ns := preview.Spec.BaseNamespace
 
 	for _, svc := range preview.EffectiveServices() {
+		if svc.MeshRouting {
+			meshRoute := &gatewayv1.HTTPRoute{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: ns,
+					Name:      meshRouteName(svc.TargetService, preview.Name),
+				},
+			}
+			if err := c.Delete(ctx, meshRoute); err != nil && !apierrors.IsNotFound(err) {
+				return fmt.Errorf("delete GAMMA mesh HTTPRoute: %w", err)
+			}
+		}
+
 		httpRouteRef := effectiveHTTPRouteRef(preview, svc)
 		if httpRouteRef == "" {
 			continue

@@ -1,5 +1,6 @@
-# GitLab CI template for Nx monorepos deploying ephemeral PreviewEnvironments
-# managed via GitLab Environments.
+# GitLab CI template for Nx monorepos deploying multi-service ephemeral
+# PreviewEnvironments with GAMMA east-west mesh routing, ephemeral Redis
+# (BullMQ / Streams / Pub/Sub), and CNPG Postgres branching.
 #
 # Include this in your monorepo's .gitlab-ci.yml and override the variables below
 # to match your staging cluster, Helm-deployed services, and registry.
@@ -8,7 +9,6 @@
 #   PREVIEW_KUBECONFIG  - Base64-encoded kubeconfig with the least-privilege `preview-op-agent` Role
 #   BASE_DOMAIN         - Staging wildcard base domain (e.g. staging.example.com)
 #   PG_CLUSTER          - CloudNativePG Cluster name in PREVIEW_NAMESPACE (optional)
-#   REDIS_SERVICE       - Standalone Redis Service name in PREVIEW_NAMESPACE (optional)
 
 stages:
   - build
@@ -19,9 +19,15 @@ variables:
   PREVIEW_NAMESPACE: "staging"
   BASE_DOMAIN: "staging.example.com"
   PG_CLUSTER: "staging-pg"
-  REDIS_SERVICE: "staging-redis"
+  PG_MODE: "pg18-reflink"              # or "snapshot-clone" (pair with --pg-auto-snapshot)
+  PG_TEMPLATE_DB: "staging_template"   # lock-free template DB for pg18-reflink
+  REDIS_MODE: "ephemeral"              # dedicated redis:7-alpine pod per preview
   PREVIEW_TTL: "24h"
-  ROUTE_SUFFIX: "-route" # e.g. app "api-service" -> HTTPRoute "api-service-route"
+  ROUTE_SUFFIX: "-route"               # e.g. app "api-service" -> HTTPRoute "api-service-route"
+  # Space-separated lists controlling how each Nx app is wired:
+  INGRESS_APPS: "api-service web-app"  # exposed via north-south Gateway HTTPRoute
+  WORKER_APPS: "worker-service"        # queue/background workers (no HTTP or mesh route)
+  # Any affected app not in INGRESS_APPS or WORKER_APPS gets GAMMA east-west mesh routing (mesh=true).
 
 build_affected_apps:
   stage: build
@@ -80,7 +86,21 @@ deploy_preview:
       SWAP_ARGS=""
       for app in $AFFECTED_APPS; do
         IMG="${CI_REGISTRY_IMAGE}/${app}:${PREVIEW_NAME}-${CI_COMMIT_SHORT_SHA}"
-        SWAP_ARGS="${SWAP_ARGS} --swap ${app}=${IMG},route=${app}${ROUTE_SUFFIX}"
+        case " ${INGRESS_APPS} " in
+          *" ${app} "*)
+            SWAP_ARGS="${SWAP_ARGS} --swap ${app}=${IMG},route=${app}${ROUTE_SUFFIX}"
+            ;;
+          *)
+            case " ${WORKER_APPS} " in
+              *" ${app} "*)
+                SWAP_ARGS="${SWAP_ARGS} --swap ${app}=${IMG}"
+                ;;
+              *)
+                SWAP_ARGS="${SWAP_ARGS} --swap ${app}=${IMG},mesh=true"
+                ;;
+            esac
+            ;;
+        esac
       done
 
       # shellcheck disable=SC2086
@@ -89,8 +109,9 @@ deploy_preview:
         ${SWAP_ARGS} \
         --base-domain "${BASE_DOMAIN}" \
         --pg-cluster "${PG_CLUSTER}" \
-        --pg-mode pg18-reflink \
-        --redis-service "${REDIS_SERVICE}" \
+        --pg-mode "${PG_MODE}" \
+        --pg-template-db "${PG_TEMPLATE_DB}" \
+        --redis-mode "${REDIS_MODE}" \
         --ttl "${PREVIEW_TTL}" \
         --wait \
         --json)

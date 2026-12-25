@@ -63,7 +63,9 @@ func newListCmd(gf *globalFlags) *cobra.Command {
 			fmt.Fprintln(tw, "NAME\tPHASE\tSERVICE\tURL\tPG_DB\tREDIS_DB\tEXPIRES")
 			for _, s := range summaries {
 				redisStr := "-"
-				if s.RedisDbIndex != nil {
+				if s.RedisService != "" {
+					redisStr = s.RedisService
+				} else if s.RedisDbIndex != nil {
 					redisStr = fmt.Sprintf("%d", *s.RedisDbIndex)
 				}
 				pgStr := s.PostgresDatabase

@@ -8,18 +8,22 @@ spec:
   services:
     - targetService: api-service
       image: registry.gitlab.com/org/monorepo/api-service:mr-42-a1b2c3d
-      httpRouteRef: api-service-route
-    - targetService: web-app
-      image: registry.gitlab.com/org/monorepo/web-app:mr-42-a1b2c3d
-      httpRouteRef: web-app-route
+      httpRouteRef: api-service-route          # North-south Gateway HTTPRoute
+    - targetService: billing-service
+      image: registry.gitlab.com/org/monorepo/billing-service:mr-42-a1b2c3d
+      meshRouting: true                        # East-west GAMMA HTTPRoute (parentRef: Service/billing-service)
+    - targetService: worker-service
+      image: registry.gitlab.com/org/monorepo/worker-service:mr-42-a1b2c3d
+      # No HTTP routing needed; connects to shared preview Postgres + ephemeral Redis
   routing:
     mode: both
     baseDomain: staging.example.com
   postgres:
-    mode: pg18-reflink
+    mode: pg18-reflink                         # or snapshot-clone with autoLatestSnapshot: true
     clusterRef: staging-pg
+    templateDatabase: staging_template
     envVarName: DATABASE_URL
   redis:
-    serviceRef: staging-redis
+    mode: ephemeral                            # Dedicated redis:7-alpine pod (BullMQ + Streams + Pub/Sub)
     envVarName: REDIS_URL
   ttl: 24h

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -24,6 +25,11 @@ var (
 		Version: "v1",
 		Kind:    "VolumeSnapshot",
 	}
+	volumeSnapshotListGVK = schema.GroupVersionKind{
+		Group:   "snapshot.storage.k8s.io",
+		Version: "v1",
+		Kind:    "VolumeSnapshotList",
+	}
 )
 
 // SnapshotProvisioner bootstraps an isolated single-instance CloudNativePG Cluster
@@ -44,6 +50,21 @@ func (p *SnapshotProvisioner) Provision(ctx context.Context, c client.Client, pr
 	dbName := effectiveTemplateDB(pg)
 
 	snapshotName := pg.SourceSnapshotRef
+	if snapshotName == "" && pg.AutoLatestSnapshot {
+		latest, findErr := findLatestReadySnapshot(ctx, c, ns, pg.ClusterRef)
+		if findErr != nil {
+			return Result{}, fmt.Errorf("find latest VolumeSnapshot for cluster %s: %w", pg.ClusterRef, findErr)
+		}
+		if latest == "" {
+			return Result{
+				Ready:        false,
+				DatabaseName: dbName,
+				EnvVarName:   effectiveEnvVarName(pg),
+				Message:      fmt.Sprintf("Waiting for a ready VolumeSnapshot labeled cnpg.io/cluster=%s", pg.ClusterRef),
+			}, nil
+		}
+		snapshotName = latest
+	}
 	if snapshotName == "" {
 		snapshotName = ephemeralSnapshotName(preview.Name)
 		snap := &unstructured.Unstructured{}
@@ -139,8 +160,8 @@ func (p *SnapshotProvisioner) Teardown(ctx context.Context, c client.Client, pre
 		return false, fmt.Errorf("delete ephemeral CNPG cluster: %w", err)
 	}
 
-	// Only delete the VolumeSnapshot if we created it (i.e. sourceSnapshotRef was not supplied).
-	if pg.SourceSnapshotRef == "" {
+	// Only delete the VolumeSnapshot if we created it (not pre-existing or auto-discovered).
+	if pg.SourceSnapshotRef == "" && !pg.AutoLatestSnapshot {
 		snap := &unstructured.Unstructured{}
 		snap.SetGroupVersionKind(volumeSnapshotGVK)
 		snap.SetNamespace(ns)
@@ -151,6 +172,45 @@ func (p *SnapshotProvisioner) Teardown(ctx context.Context, c client.Client, pre
 	}
 
 	return true, nil
+}
+
+// findLatestReadySnapshot discovers the newest readyToUse VolumeSnapshot labeled cnpg.io/cluster=<clusterRef>.
+func findLatestReadySnapshot(ctx context.Context, c client.Client, namespace, clusterRef string) (string, error) {
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(volumeSnapshotListGVK)
+	if err := c.List(ctx, list,
+		client.InNamespace(namespace),
+		client.MatchingLabels{"cnpg.io/cluster": clusterRef},
+	); err != nil {
+		return "", err
+	}
+
+	var bestName string
+	var bestTime time.Time
+	for i := range list.Items {
+		item := &list.Items[i]
+		if labels := item.GetLabels(); labels["app.kubernetes.io/managed-by"] == "preview-op" {
+			continue
+		}
+		readyToUse, _, _ := unstructured.NestedBool(item.Object, "status", "readyToUse")
+		if !readyToUse {
+			continue
+		}
+
+		ts := item.GetCreationTimestamp().Time
+		if creationStr, found, _ := unstructured.NestedString(item.Object, "status", "creationTime"); found && creationStr != "" {
+			if parsed, err := time.Parse(time.RFC3339, creationStr); err == nil {
+				ts = parsed
+			}
+		}
+
+		if bestName == "" || ts.After(bestTime) || (ts.Equal(bestTime) && item.GetName() > bestName) {
+			bestName = item.GetName()
+			bestTime = ts
+		}
+	}
+
+	return bestName, nil
 }
 
 func buildVolumeSnapshot(namespace, name, previewName, sourcePVC string) *unstructured.Unstructured {

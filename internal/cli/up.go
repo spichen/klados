@@ -16,11 +16,11 @@ import (
 
 // parseSwapSpec parses a --swap flag value of the form:
 //
-//	<targetService>=<image>[,route=<httpRouteRef>][,container=<containerName>][,subdomain=<prefix>]
+//	<targetService>=<image>[,route=<httpRouteRef>][,mesh[=true|false]][,container=<containerName>][,subdomain=<prefix>]
 func parseSwapSpec(raw string) (previewv1alpha1.ServiceOverride, error) {
 	parts := strings.Split(raw, ",")
 	if len(parts) == 0 || !strings.Contains(parts[0], "=") {
-		return previewv1alpha1.ServiceOverride{}, fmt.Errorf("invalid --swap %q (expected <service>=<image>[,route=<name>])", raw)
+		return previewv1alpha1.ServiceOverride{}, fmt.Errorf("invalid --swap %q (expected <service>=<image>[,route=<name>][,mesh])", raw)
 	}
 	first := strings.SplitN(parts[0], "=", 2)
 	svcName := strings.TrimSpace(first[0])
@@ -34,20 +34,37 @@ func parseSwapSpec(raw string) (previewv1alpha1.ServiceOverride, error) {
 		Image:         image,
 	}
 	for _, opt := range parts[1:] {
+		opt = strings.TrimSpace(opt)
+		if opt == "" {
+			continue
+		}
+		if opt == "mesh" {
+			out.MeshRouting = true
+			continue
+		}
 		kv := strings.SplitN(opt, "=", 2)
 		if len(kv) != 2 {
-			return previewv1alpha1.ServiceOverride{}, fmt.Errorf("invalid --swap option %q (expected key=value)", opt)
+			return previewv1alpha1.ServiceOverride{}, fmt.Errorf("invalid --swap option %q (expected key=value or mesh)", opt)
 		}
 		k, v := strings.TrimSpace(kv[0]), strings.TrimSpace(kv[1])
 		switch k {
 		case "route":
 			out.HTTPRouteRef = v
+		case "mesh":
+			switch strings.ToLower(v) {
+			case "true", "1", "yes":
+				out.MeshRouting = true
+			case "false", "0", "no":
+				out.MeshRouting = false
+			default:
+				return previewv1alpha1.ServiceOverride{}, fmt.Errorf("invalid --swap mesh value %q (expected true or false)", v)
+			}
 		case "container":
 			out.ContainerName = v
 		case "subdomain":
 			out.SubdomainPrefix = v
 		default:
-			return previewv1alpha1.ServiceOverride{}, fmt.Errorf("unknown --swap option %q (supported: route, container, subdomain)", k)
+			return previewv1alpha1.ServiceOverride{}, fmt.Errorf("unknown --swap option %q (supported: route, mesh, container, subdomain)", k)
 		}
 	}
 	return out, nil
@@ -65,17 +82,20 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 		headerValue   string
 		baseDomain    string
 		httpRouteRef  string
-		pgCluster     string
-		pgMode        string
-		pgSnapshot    string
-		pgTemplateDB  string
-		pgEnvVar      string
-		noPG          bool
-		redisService  string
-		redisPort     int32
-		redisMaxDB    int32
-		redisEnvVar   string
-		noRedis       bool
+		pgCluster      string
+		pgMode         string
+		pgSnapshot     string
+		pgAutoSnapshot bool
+		pgTemplateDB   string
+		pgEnvVar       string
+		noPG           bool
+		redisMode      string
+		redisImage     string
+		redisService   string
+		redisPort      int32
+		redisMaxDB     int32
+		redisEnvVar    string
+		noRedis        bool
 		ttl           string
 		envOverrides  []string
 		wait          bool
@@ -148,22 +168,25 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 			if !noPG && pgCluster != "" {
 				enabled := true
 				spec.Postgres = &previewv1alpha1.PostgresSpec{
-					Enabled:           &enabled,
-					Mode:              previewv1alpha1.PostgresMode(pgMode),
-					ClusterRef:        pgCluster,
-					SourceSnapshotRef: pgSnapshot,
-					TemplateDatabase:  pgTemplateDB,
-					EnvVarName:        pgEnvVar,
+					Enabled:            &enabled,
+					Mode:               previewv1alpha1.PostgresMode(pgMode),
+					ClusterRef:         pgCluster,
+					SourceSnapshotRef:  pgSnapshot,
+					AutoLatestSnapshot: pgAutoSnapshot,
+					TemplateDatabase:   pgTemplateDB,
+					EnvVarName:         pgEnvVar,
 				}
 			} else if noPG {
 				disabled := false
 				spec.Postgres = &previewv1alpha1.PostgresSpec{Enabled: &disabled}
 			}
 
-			if !noRedis && redisService != "" {
+			if !noRedis && (previewv1alpha1.RedisMode(redisMode) == previewv1alpha1.RedisModeEphemeral || redisService != "") {
 				enabled := true
 				spec.Redis = &previewv1alpha1.RedisSpec{
 					Enabled:    &enabled,
+					Mode:       previewv1alpha1.RedisMode(redisMode),
+					Image:      redisImage,
 					ServiceRef: redisService,
 					Port:       redisPort,
 					MaxDbIndex: redisMaxDB,
@@ -235,7 +258,7 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 	cmd.Flags().StringVarP(&targetService, "service", "s", "", "Target baseline Deployment/Service name (single-service shorthand)")
 	cmd.Flags().StringVarP(&image, "image", "i", "", "Container image tag or digest (single-service shorthand)")
 	cmd.Flags().StringVar(&containerName, "container", "", "Optional container name in multi-container pods")
-	cmd.Flags().StringArrayVar(&swaps, "swap", nil, "Swap a service: <service>=<image>[,route=<httpRoute>][,container=<name>][,subdomain=<prefix>] (repeatable)")
+	cmd.Flags().StringArrayVar(&swaps, "swap", nil, "Swap a service: <service>=<image>[,route=<httpRoute>][,mesh[=true|false]][,container=<name>][,subdomain=<prefix>] (repeatable)")
 	cmd.Flags().StringVar(&routingMode, "routing-mode", "both", "Routing mode: header, subdomain, or both")
 	cmd.Flags().StringVar(&headerName, "header-name", "x-preview-id", "Routing HTTP header name")
 	cmd.Flags().StringVar(&headerValue, "header-value", "", "Routing HTTP header value (defaults to preview name)")
@@ -244,10 +267,13 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 	cmd.Flags().StringVar(&pgCluster, "pg-cluster", "", "CloudNativePG Cluster name for Postgres branching")
 	cmd.Flags().StringVar(&pgMode, "pg-mode", "pg18-reflink", "Postgres mode: pg18-reflink, snapshot-clone, or shared")
 	cmd.Flags().StringVar(&pgSnapshot, "pg-snapshot", "", "Optional pre-existing VolumeSnapshot name for snapshot-clone mode")
+	cmd.Flags().BoolVar(&pgAutoSnapshot, "pg-auto-snapshot", false, "Auto-select latest ready CNPG VolumeSnapshot in snapshot-clone mode")
 	cmd.Flags().StringVar(&pgTemplateDB, "pg-template-db", "staging", "Template database name for pg18-reflink mode")
 	cmd.Flags().StringVar(&pgEnvVar, "pg-env", "DATABASE_URL", "Env var name for Postgres connection URL")
 	cmd.Flags().BoolVar(&noPG, "no-pg", false, "Disable Postgres provisioning")
-	cmd.Flags().StringVar(&redisService, "redis-service", "", "Standalone Redis Service name")
+	cmd.Flags().StringVar(&redisMode, "redis-mode", "", "Redis mode: ephemeral (dedicated pod) or logical-db (shared Redis lease)")
+	cmd.Flags().StringVar(&redisImage, "redis-image", "", "Container image for ephemeral Redis pods (default: redis:7-alpine)")
+	cmd.Flags().StringVar(&redisService, "redis-service", "", "Standalone Redis Service name (logical-db mode)")
 	cmd.Flags().Int32Var(&redisPort, "redis-port", 6379, "Redis service port")
 	cmd.Flags().Int32Var(&redisMaxDB, "redis-max-db", 63, "Highest Redis logical DB index to lease")
 	cmd.Flags().StringVar(&redisEnvVar, "redis-env", "REDIS_URL", "Env var name for Redis connection URL")

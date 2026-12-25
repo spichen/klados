@@ -22,6 +22,14 @@ const (
 	PostgresModeShared        PostgresMode = "shared"
 )
 
+// RedisMode defines how Redis isolation is provisioned for a preview.
+type RedisMode string
+
+const (
+	RedisModeEphemeral RedisMode = "ephemeral"
+	RedisModeLogicalDB RedisMode = "logical-db"
+)
+
 // PreviewPhase represents the lifecycle phase of a PreviewEnvironment.
 type PreviewPhase string
 
@@ -79,6 +87,11 @@ type PostgresSpec struct {
 	// +optional
 	SourceSnapshotRef string `json:"sourceSnapshotRef,omitempty"`
 
+	// AutoLatestSnapshot automatically selects the newest readyToUse VolumeSnapshot labeled
+	// cnpg.io/cluster=<clusterRef> in snapshot-clone mode when SourceSnapshotRef is empty.
+	// +optional
+	AutoLatestSnapshot bool `json:"autoLatestSnapshot,omitempty"`
+
 	// TemplateDatabase is the source database to clone in pg18-reflink mode.
 	// Defaults to "staging".
 	// +optional
@@ -101,13 +114,23 @@ func (p *PostgresSpec) IsEnabled() bool {
 	return *p.Enabled
 }
 
-// RedisSpec configures standalone Redis logical DB allocation for the preview.
+// RedisSpec configures Redis isolation for the preview (ephemeral pod or logical DB lease).
 type RedisSpec struct {
-	// Enabled toggles Redis DB index allocation. Defaults to true when ServiceRef is set.
+	// Enabled toggles Redis provisioning. Defaults to true when Mode is "ephemeral" or ServiceRef is set.
 	// +optional
 	Enabled *bool `json:"enabled,omitempty"`
 
-	// ServiceRef is the Kubernetes Service name for the standalone Redis instance.
+	// Mode selects the isolation strategy: "ephemeral" (dedicated redis pod per preview, recommended for
+	// BullMQ, Streams, and Pub/Sub) or "logical-db" (shared Redis logical DB lease).
+	// Defaults to "logical-db".
+	// +optional
+	Mode RedisMode `json:"mode,omitempty"`
+
+	// Image is the container image used in "ephemeral" mode. Defaults to "redis:7-alpine".
+	// +optional
+	Image string `json:"image,omitempty"`
+
+	// ServiceRef is the Kubernetes Service name for the standalone Redis instance (logical-db mode).
 	// +optional
 	ServiceRef string `json:"serviceRef,omitempty"`
 
@@ -126,13 +149,21 @@ type RedisSpec struct {
 	EnvVarName string `json:"envVarName,omitempty"`
 }
 
-// IsEnabled returns whether Redis logical DB allocation is enabled.
+// EffectiveMode returns the Redis isolation mode, defaulting to logical-db for backwards compatibility.
+func (r *RedisSpec) EffectiveMode() RedisMode {
+	if r == nil || r.Mode == "" {
+		return RedisModeLogicalDB
+	}
+	return r.Mode
+}
+
+// IsEnabled returns whether Redis provisioning is enabled.
 func (r *RedisSpec) IsEnabled() bool {
 	if r == nil {
 		return false
 	}
 	if r.Enabled == nil {
-		return r.ServiceRef != ""
+		return r.Mode == RedisModeEphemeral || r.ServiceRef != ""
 	}
 	return *r.Enabled
 }
@@ -158,6 +189,11 @@ type ServiceOverride struct {
 	// HTTPRouteRef is the existing Gateway API HTTPRoute in baseNamespace to patch for this service.
 	// +optional
 	HTTPRouteRef string `json:"httpRouteRef,omitempty"`
+
+	// MeshRouting enables east-west Gateway API Mesh (GAMMA) routing by creating an HTTPRoute
+	// whose parentRef targets the baseline ClusterIP Service.
+	// +optional
+	MeshRouting bool `json:"meshRouting,omitempty"`
 
 	// SubdomainPrefix optionally sets the subdomain label (<prefix>.<baseDomain>).
 	// Defaults to <previewName> for single-service previews, or <targetService>-<previewName> for multi-service previews.
@@ -231,6 +267,7 @@ type ServiceStatus struct {
 	Image         string `json:"image"`
 	Ready         bool   `json:"ready"`
 	PreviewURL    string `json:"previewUrl,omitempty"`
+	MeshRouteName string `json:"meshRouteName,omitempty"`
 }
 
 // PreviewEnvironmentStatus defines the observed state of PreviewEnvironment.
@@ -240,6 +277,7 @@ type PreviewEnvironmentStatus struct {
 	RoutingHeader    string             `json:"routingHeader,omitempty"`
 	PostgresDatabase string             `json:"postgresDatabase,omitempty"`
 	RedisDbIndex     *int32             `json:"redisDbIndex,omitempty"`
+	RedisService     string             `json:"redisService,omitempty"`
 	ExpiresAt        string             `json:"expiresAt,omitempty"`
 	Services         []ServiceStatus    `json:"services,omitempty"`
 	Conditions       []PreviewCondition `json:"conditions,omitempty"`

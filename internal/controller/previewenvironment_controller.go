@@ -32,6 +32,7 @@ type PreviewEnvironmentReconciler struct {
 	client.Client
 	Scheme         *runtime.Scheme
 	RedisAllocator *redis.Allocator
+	EphemeralRedis *redis.EphemeralProvisioner
 	Now            func() time.Time
 }
 
@@ -47,6 +48,13 @@ func (r *PreviewEnvironmentReconciler) redisAllocator() *redis.Allocator {
 		return r.RedisAllocator
 	}
 	return redis.NewAllocator()
+}
+
+func (r *PreviewEnvironmentReconciler) ephemeralRedis() *redis.EphemeralProvisioner {
+	if r.EphemeralRedis != nil {
+		return r.EphemeralRedis
+	}
+	return redis.NewEphemeralProvisioner()
 }
 
 // Reconcile drives the PreviewEnvironment lifecycle (provisioning, TTL expiration, and finalizer teardown).
@@ -142,18 +150,37 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		secretEnvKeys = append(secretEnvKeys, pgRes.EnvVarName)
 	}
 
-	// 6. Allocate shared Redis logical DB index if enabled.
+	// 6. Provision shared Redis (ephemeral pod or logical DB lease) if enabled.
 	if preview.Spec.Redis.IsEnabled() {
-		alloc, redisErr := r.redisAllocator().Allocate(ctx, r.Client, preview)
-		if redisErr != nil {
-			setCondition(preview, "RedisReady", "False", "AllocationFailed", redisErr.Error())
-			return r.failPreview(ctx, preview, "RedisError", redisErr.Error())
+		if preview.Spec.Redis.EffectiveMode() == previewv1alpha1.RedisModeEphemeral {
+			epRes, redisErr := r.ephemeralRedis().Provision(ctx, r.Client, preview)
+			if redisErr != nil {
+				setCondition(preview, "RedisReady", "False", "ProvisionFailed", redisErr.Error())
+				return r.failPreview(ctx, preview, "RedisError", redisErr.Error())
+			}
+			preview.Status.RedisService = epRes.ServiceName
+			preview.Status.RedisDbIndex = nil
+			if !epRes.Ready {
+				setCondition(preview, "RedisReady", "False", "Provisioning", epRes.Message)
+				_ = r.Status().Update(ctx, preview)
+				return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
+			}
+			setCondition(preview, "RedisReady", "True", "Ready", epRes.Message)
+			secretData[epRes.EnvVarName] = epRes.URL
+			secretEnvKeys = append(secretEnvKeys, epRes.EnvVarName)
+		} else {
+			alloc, redisErr := r.redisAllocator().Allocate(ctx, r.Client, preview)
+			if redisErr != nil {
+				setCondition(preview, "RedisReady", "False", "AllocationFailed", redisErr.Error())
+				return r.failPreview(ctx, preview, "RedisError", redisErr.Error())
+			}
+			idx := alloc.DBIndex
+			preview.Status.RedisDbIndex = &idx
+			preview.Status.RedisService = ""
+			setCondition(preview, "RedisReady", "True", "Allocated", fmt.Sprintf("Allocated Redis logical DB %d", idx))
+			secretData[alloc.EnvVarName] = alloc.URL
+			secretEnvKeys = append(secretEnvKeys, alloc.EnvVarName)
 		}
-		idx := alloc.DBIndex
-		preview.Status.RedisDbIndex = &idx
-		setCondition(preview, "RedisReady", "True", "Allocated", fmt.Sprintf("Allocated Redis logical DB %d", idx))
-		secretData[alloc.EnvVarName] = alloc.URL
-		secretEnvKeys = append(secretEnvKeys, alloc.EnvVarName)
 	}
 
 	sort.Strings(secretEnvKeys)
@@ -170,6 +197,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	allReady := true
 	svcStatuses := make([]previewv1alpha1.ServiceStatus, 0, len(services))
 
+	primaryURLSet := false
 	for i, svc := range services {
 		ready, err := reconcileDeployment(ctx, r.Client, preview, svc, baselineDeploys[svc.TargetService], secretEnvKeys)
 		if err != nil {
@@ -188,8 +216,12 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 
 		if i == 0 {
-			preview.Status.PreviewURL = routingInfo.PreviewURL
 			preview.Status.RoutingHeader = routingInfo.RoutingHeader
+			preview.Status.PreviewURL = routingInfo.PreviewURL
+		}
+		if !primaryURLSet && effectiveHTTPRouteRef(preview, svc) != "" {
+			preview.Status.PreviewURL = routingInfo.PreviewURL
+			primaryURLSet = true
 		}
 		if !ready {
 			allReady = false
@@ -200,6 +232,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			Image:         svc.Image,
 			Ready:         ready,
 			PreviewURL:    routingInfo.PreviewURL,
+			MeshRouteName: routingInfo.MeshRouteName,
 		})
 	}
 
@@ -257,10 +290,16 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		}
 	}
 
-	// 4. Clean up Redis (SELECT + FLUSHDB + release lease).
+	// 4. Clean up Redis (ephemeral Deployment/Service or SELECT + FLUSHDB + release lease).
 	if preview.Spec.Redis.IsEnabled() {
-		if err := r.redisAllocator().Release(ctx, r.Client, preview); err != nil {
-			return ctrl.Result{}, fmt.Errorf("cleanup redis: %w", err)
+		if preview.Spec.Redis.EffectiveMode() == previewv1alpha1.RedisModeEphemeral {
+			if err := r.ephemeralRedis().Teardown(ctx, r.Client, preview); err != nil {
+				return ctrl.Result{}, fmt.Errorf("cleanup ephemeral redis: %w", err)
+			}
+		} else {
+			if err := r.redisAllocator().Release(ctx, r.Client, preview); err != nil {
+				return ctrl.Result{}, fmt.Errorf("cleanup redis: %w", err)
+			}
 		}
 	}
 

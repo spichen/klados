@@ -73,6 +73,10 @@ spec:
                         type: string
                       httpRouteRef:
                         type: string
+                      meshRouting:
+                        type: boolean
+                        default: false
+                        description: Enable east-west GAMMA mesh HTTPRoute targeting the baseline ClusterIP Service.
                       subdomainPrefix:
                         type: string
                       envOverrides:
@@ -120,6 +124,10 @@ spec:
                     sourceSnapshotRef:
                       type: string
                       description: Optional pre-existing VolumeSnapshot (avoids live snapshotting).
+                    autoLatestSnapshot:
+                      type: boolean
+                      default: false
+                      description: Automatically select the latest readyToUse CNPG VolumeSnapshot for clusterRef in snapshot-clone mode.
                     templateDatabase:
                       type: string
                       default: staging
@@ -133,6 +141,15 @@ spec:
                     enabled:
                       type: boolean
                       default: true
+                    mode:
+                      type: string
+                      enum: [ephemeral, logical-db]
+                      default: logical-db
+                      description: Use ephemeral for a dedicated Redis pod (BullMQ/Streams/PubSub) or logical-db for shared Redis index leasing.
+                    image:
+                      type: string
+                      default: redis:7-alpine
+                      description: Container image for ephemeral Redis pods.
                     serviceRef:
                       type: string
                     port:
@@ -172,6 +189,8 @@ spec:
                   type: string
                 redisDbIndex:
                   type: integer
+                redisService:
+                  type: string
                 expiresAt:
                   type: string
                 services:
@@ -188,6 +207,8 @@ spec:
                       ready:
                         type: boolean
                       previewUrl:
+                        type: string
+                      meshRouteName:
                         type: string
                 conditions:
                   type: array

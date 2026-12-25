@@ -432,3 +432,202 @@ func TestReconciler_MultiServicePreview(t *testing.T) {
 		}
 	}
 }
+
+func TestReconciler_MultiServiceGAMMAAndEphemeralRedis(t *testing.T) {
+	scheme := buildTestScheme(t)
+	now := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
+
+	mkBaseline := func(name string, withRoute bool) (*appsv1.Deployment, *corev1.Service, *gatewayv1.HTTPRoute) {
+		replicas := int32(2)
+		port80 := gatewayv1.PortNumber(80)
+		d := &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "staging"},
+			Spec: appsv1.DeploymentSpec{
+				Replicas: &replicas,
+				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": name}},
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": name}},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: name, Image: "reg/" + name + ":staging"}}},
+				},
+			},
+		}
+		s := &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "staging"},
+			Spec: corev1.ServiceSpec{
+				Selector: map[string]string{"app": name},
+				Ports:    []corev1.ServicePort{{Name: "http", Port: 80, TargetPort: intstr.FromInt(8080)}},
+			},
+		}
+		var r *gatewayv1.HTTPRoute
+		if withRoute {
+			r = &gatewayv1.HTTPRoute{
+				ObjectMeta: metav1.ObjectMeta{Name: name + "-route", Namespace: "staging"},
+				Spec: gatewayv1.HTTPRouteSpec{
+					CommonRouteSpec: gatewayv1.CommonRouteSpec{ParentRefs: []gatewayv1.ParentReference{{Name: "staging-gateway"}}},
+					Rules: []gatewayv1.HTTPRouteRule{
+						{BackendRefs: []gatewayv1.HTTPBackendRef{{BackendRef: gatewayv1.BackendRef{BackendObjectReference: gatewayv1.BackendObjectReference{Name: gatewayv1.ObjectName(name), Port: &port80}}}}},
+					},
+				},
+			}
+		}
+		return d, s, r
+	}
+
+	apiD, apiS, apiR := mkBaseline("api-service", true)
+	billingD, billingS, _ := mkBaseline("billing-service", false)
+	workerD, workerS, _ := mkBaseline("worker-service", false)
+
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "mr-88",
+			Namespace:         "staging",
+			CreationTimestamp: metav1.NewTime(now),
+		},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			Services: []previewv1alpha1.ServiceOverride{
+				{TargetService: "api-service", Image: "reg/api-service:mr-88", HTTPRouteRef: "api-service-route"},
+				{TargetService: "billing-service", Image: "reg/billing-service:mr-88", MeshRouting: true},
+				{TargetService: "worker-service", Image: "reg/worker-service:mr-88"},
+			},
+			Routing: &previewv1alpha1.RoutingSpec{
+				Mode:       previewv1alpha1.RoutingModeBoth,
+				BaseDomain: "staging.example.com",
+			},
+			Redis: &previewv1alpha1.RedisSpec{
+				Mode: previewv1alpha1.RedisModeEphemeral,
+			},
+			TTL: "24h",
+		},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&previewv1alpha1.PreviewEnvironment{}, &appsv1.Deployment{}).
+		WithObjects(apiD, apiS, apiR, billingD, billingS, workerD, workerS, preview).
+		Build()
+
+	reconciler := &PreviewEnvironmentReconciler{
+		Client: c,
+		Scheme: scheme,
+		Now:    func() time.Time { return now },
+	}
+
+	ctx := context.Background()
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "staging", Name: "mr-88"}}
+
+	// Step 1: Attaches finalizer.
+	if _, err := reconciler.Reconcile(ctx, req); err != nil {
+		t.Fatalf("reconcile 1 (finalizer): %v", err)
+	}
+
+	// Step 2: Creates ephemeral Redis Deployment + Service and requeues until Redis is ready.
+	res, err := reconciler.Reconcile(ctx, req)
+	if err != nil {
+		t.Fatalf("reconcile 2 (ephemeral redis): %v", err)
+	}
+	if res.RequeueAfter == 0 {
+		t.Fatalf("expected requeue while waiting for ephemeral Redis")
+	}
+
+	redisDeploy := &appsv1.Deployment{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "redis-prev-mr-88"}, redisDeploy); err != nil {
+		t.Fatalf("get ephemeral redis deployment: %v", err)
+	}
+	redisDeploy.Status.AvailableReplicas = 1
+	if err := c.Status().Update(ctx, redisDeploy); err != nil {
+		t.Fatalf("update ephemeral redis status: %v", err)
+	}
+
+	// Step 3: Creates Secret with ephemeral REDIS_URL, all 3 preview workloads, ingress route, and GAMMA mesh route.
+	if _, err := reconciler.Reconcile(ctx, req); err != nil {
+		t.Fatalf("reconcile 3 (workloads + gamma): %v", err)
+	}
+
+	// Verify shared Secret has REDIS_URL pointing to redis-prev-mr-88.
+	sec := &corev1.Secret{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-mr-88-secrets"}, sec); err != nil {
+		t.Fatalf("get preview secret: %v", err)
+	}
+	redisURL := string(sec.Data["REDIS_URL"])
+	if redisURL == "" {
+		redisURL = sec.StringData["REDIS_URL"]
+	}
+	if redisURL != "redis://redis-prev-mr-88:6379/0" {
+		t.Fatalf("unexpected REDIS_URL in secret: %q", redisURL)
+	}
+
+	// Verify GAMMA mesh HTTPRoute for billing-service.
+	meshRoute := &gatewayv1.HTTPRoute{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "billing-service-mesh-mr-88"}, meshRoute); err != nil {
+		t.Fatalf("get GAMMA mesh HTTPRoute: %v", err)
+	}
+	if len(meshRoute.Spec.ParentRefs) != 1 ||
+		meshRoute.Spec.ParentRefs[0].Kind == nil || *meshRoute.Spec.ParentRefs[0].Kind != "Service" ||
+		meshRoute.Spec.ParentRefs[0].Group == nil || *meshRoute.Spec.ParentRefs[0].Group != "" ||
+		string(meshRoute.Spec.ParentRefs[0].Name) != "billing-service" {
+		t.Fatalf("unexpected GAMMA parentRefs: %+v", meshRoute.Spec.ParentRefs)
+	}
+	if len(meshRoute.Spec.Rules) != 2 ||
+		string(meshRoute.Spec.Rules[0].BackendRefs[0].Name) != "billing-service-mr-88" ||
+		string(meshRoute.Spec.Rules[1].BackendRefs[0].Name) != "billing-service" {
+		t.Fatalf("unexpected GAMMA rules: %+v", meshRoute.Spec.Rules)
+	}
+	if len(meshRoute.Spec.Rules[0].Matches) != 1 || len(meshRoute.Spec.Rules[0].Matches[0].Headers) != 1 ||
+		string(meshRoute.Spec.Rules[0].Matches[0].Headers[0].Name) != "x-preview-id" ||
+		meshRoute.Spec.Rules[0].Matches[0].Headers[0].Value != "mr-88" {
+		t.Fatalf("unexpected GAMMA header match: %+v", meshRoute.Spec.Rules[0].Matches)
+	}
+
+	// Mark all 3 preview Deployments ready.
+	for _, name := range []string{"api-service-mr-88", "billing-service-mr-88", "worker-service-mr-88"} {
+		d := &appsv1.Deployment{}
+		if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: name}, d); err != nil {
+			t.Fatalf("get preview deployment %s: %v", name, err)
+		}
+		d.Status.AvailableReplicas = 1
+		if err := c.Status().Update(ctx, d); err != nil {
+			t.Fatalf("update status %s: %v", name, err)
+		}
+	}
+
+	// Step 4: Transitions to Ready.
+	if _, err := reconciler.Reconcile(ctx, req); err != nil {
+		t.Fatalf("reconcile 4 (ready): %v", err)
+	}
+
+	got := &previewv1alpha1.PreviewEnvironment{}
+	if err := c.Get(ctx, req.NamespacedName, got); err != nil {
+		t.Fatalf("get preview: %v", err)
+	}
+	if got.Status.Phase != previewv1alpha1.PhaseReady {
+		t.Fatalf("expected Ready, got %s", got.Status.Phase)
+	}
+	if got.Status.RedisService != "redis-prev-mr-88" || got.Status.RedisDbIndex != nil {
+		t.Fatalf("unexpected redis status: service=%q dbIndex=%v", got.Status.RedisService, got.Status.RedisDbIndex)
+	}
+	if got.Status.PreviewURL != "https://api-service-mr-88.staging.example.com" {
+		t.Fatalf("unexpected primary previewUrl: %s", got.Status.PreviewURL)
+	}
+	if len(got.Status.Services) != 3 || got.Status.Services[1].MeshRouteName != "billing-service-mesh-mr-88" {
+		t.Fatalf("unexpected service statuses: %+v", got.Status.Services)
+	}
+
+	// Step 5: Delete & teardown cleans up GAMMA mesh route, ingress route, workloads, and ephemeral Redis.
+	if err := c.Delete(ctx, got); err != nil {
+		t.Fatalf("delete preview: %v", err)
+	}
+	if _, err := reconciler.Reconcile(ctx, req); err != nil {
+		t.Fatalf("reconcile delete: %v", err)
+	}
+
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "billing-service-mesh-mr-88"}, &gatewayv1.HTTPRoute{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected GAMMA mesh HTTPRoute deleted, err=%v", err)
+	}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "redis-prev-mr-88"}, &appsv1.Deployment{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected ephemeral Redis Deployment deleted, err=%v", err)
+	}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "redis-prev-mr-88"}, &corev1.Service{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected ephemeral Redis Service deleted, err=%v", err)
+	}
+}

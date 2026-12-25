@@ -158,3 +158,121 @@ func TestSnapshotProvisioner_Lifecycle(t *testing.T) {
 		t.Fatalf("expected teardown done, done=%v err=%v", done, err)
 	}
 }
+
+func makeTestSnapshot(name, cluster string, ready bool, creationTime string, managedByPreviewOp bool) *unstructured.Unstructured {
+	labels := map[string]interface{}{
+		"cnpg.io/cluster": cluster,
+	}
+	if managedByPreviewOp {
+		labels["app.kubernetes.io/managed-by"] = "preview-op"
+	}
+	return &unstructured.Unstructured{
+		Object: map[string]interface{}{
+			"apiVersion": "snapshot.storage.k8s.io/v1",
+			"kind":       "VolumeSnapshot",
+			"metadata": map[string]interface{}{
+				"name":      name,
+				"namespace": "staging",
+				"labels":    labels,
+			},
+			"status": map[string]interface{}{
+				"readyToUse":   ready,
+				"creationTime": creationTime,
+			},
+		},
+	}
+}
+
+func TestSnapshotProvisioner_AutoLatestSnapshot(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+
+	oldSnap := makeTestSnapshot("staging-pg-snap-01", "staging-pg", true, "2026-12-25T10:00:00Z", false)
+	newestReady := makeTestSnapshot("staging-pg-snap-02", "staging-pg", true, "2026-12-25T12:00:00Z", false)
+	unreadyNewer := makeTestSnapshot("staging-pg-snap-03", "staging-pg", false, "2026-12-25T13:00:00Z", false)
+	otherCluster := makeTestSnapshot("other-pg-snap-04", "other-pg", true, "2026-12-25T14:00:00Z", false)
+	previewOwned := makeTestSnapshot("snap-prev-other", "staging-pg", true, "2026-12-25T15:00:00Z", true)
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(oldSnap, newestReady, unreadyNewer, otherCluster, previewOwned).
+		Build()
+
+	enabled := true
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "mr-101", Namespace: "staging"},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			TargetService: "api-service",
+			Image:         "app:mr-101",
+			Postgres: &previewv1alpha1.PostgresSpec{
+				Enabled:            &enabled,
+				Mode:               previewv1alpha1.PostgresModeSnapshotClone,
+				ClusterRef:         "staging-pg",
+				AutoLatestSnapshot: true,
+			},
+		},
+	}
+
+	prov := &SnapshotProvisioner{}
+	ctx := context.Background()
+
+	res, err := prov.Provision(ctx, c, preview)
+	if err != nil || res.Ready {
+		t.Fatalf("expected pending cluster creation, res=%+v err=%v", res, err)
+	}
+
+	cluster := &unstructured.Unstructured{}
+	cluster.SetGroupVersionKind(cnpgClusterGVK)
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "pg-prev-mr-101"}, cluster); err != nil {
+		t.Fatalf("get ephemeral CNPG cluster: %v", err)
+	}
+	chosenSnap, _, _ := unstructured.NestedString(cluster.Object, "spec", "bootstrap", "recovery", "volumeSnapshots", "storage", "name")
+	if chosenSnap != "staging-pg-snap-02" {
+		t.Fatalf("expected newest ready snapshot staging-pg-snap-02, got %q", chosenSnap)
+	}
+
+	// Teardown deletes the ephemeral CNPG cluster but preserves the shared CNPG snapshot.
+	done, err := prov.Teardown(ctx, c, preview)
+	if err != nil || !done {
+		t.Fatalf("expected teardown done, done=%v err=%v", done, err)
+	}
+	checkSnap := &unstructured.Unstructured{}
+	checkSnap.SetGroupVersionKind(volumeSnapshotGVK)
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "staging-pg-snap-02"}, checkSnap); err != nil {
+		t.Fatalf("expected shared CNPG snapshot to be preserved after teardown, err=%v", err)
+	}
+}
+
+func TestSnapshotProvisioner_AutoLatestSnapshot_WaitsWhenNoneReady(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+
+	unready := makeTestSnapshot("staging-pg-snap-01", "staging-pg", false, "2026-12-25T12:00:00Z", false)
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(unready).Build()
+
+	enabled := true
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "mr-102", Namespace: "staging"},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			TargetService: "api-service",
+			Image:         "app:mr-102",
+			Postgres: &previewv1alpha1.PostgresSpec{
+				Enabled:            &enabled,
+				Mode:               previewv1alpha1.PostgresModeSnapshotClone,
+				ClusterRef:         "staging-pg",
+				AutoLatestSnapshot: true,
+			},
+		},
+	}
+
+	prov := &SnapshotProvisioner{}
+	res, err := prov.Provision(context.Background(), c, preview)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Ready || !strings.Contains(res.Message, "Waiting for a ready VolumeSnapshot") {
+		t.Fatalf("expected waiting message, got %+v", res)
+	}
+}

@@ -33,6 +33,7 @@ type PreviewSummary struct {
 	CurlExample      string                             `json:"curlExample,omitempty"`
 	PostgresDatabase string                             `json:"postgresDatabase,omitempty"`
 	RedisDbIndex     *int32                             `json:"redisDbIndex,omitempty"`
+	RedisService     string                             `json:"redisService,omitempty"`
 	ExpiresAt        string                             `json:"expiresAt,omitempty"`
 	Conditions       []previewv1alpha1.PreviewCondition `json:"conditions,omitempty"`
 }
@@ -71,6 +72,7 @@ func summarizePreview(p *previewv1alpha1.PreviewEnvironment) PreviewSummary {
 		RoutingHeader:    p.Status.RoutingHeader,
 		PostgresDatabase: p.Status.PostgresDatabase,
 		RedisDbIndex:     p.Status.RedisDbIndex,
+		RedisService:     p.Status.RedisService,
 		ExpiresAt:        p.Status.ExpiresAt,
 		Conditions:       p.Status.Conditions,
 	}
@@ -102,7 +104,11 @@ func printSummary(w io.Writer, s PreviewSummary, asJSON bool) error {
 			if svc.PreviewURL != "" {
 				urlPart = " -> " + svc.PreviewURL
 			}
-			fmt.Fprintf(w, "  - %s (%s) ready=%v%s\n", svc.TargetService, svc.Image, svc.Ready, urlPart)
+			meshPart := ""
+			if svc.MeshRouteName != "" {
+				meshPart = " mesh=" + svc.MeshRouteName
+			}
+			fmt.Fprintf(w, "  - %s (%s) ready=%v%s%s\n", svc.TargetService, svc.Image, svc.Ready, meshPart, urlPart)
 		}
 	} else if s.TargetService != "" {
 		fmt.Fprintf(w, "Service:   %s (%s)\n", s.TargetService, s.Image)
@@ -119,7 +125,9 @@ func printSummary(w io.Writer, s PreviewSummary, asJSON bool) error {
 	if s.PostgresDatabase != "" {
 		fmt.Fprintf(w, "Postgres:  %s\n", s.PostgresDatabase)
 	}
-	if s.RedisDbIndex != nil {
+	if s.RedisService != "" {
+		fmt.Fprintf(w, "Redis:     %s (ephemeral)\n", s.RedisService)
+	} else if s.RedisDbIndex != nil {
 		fmt.Fprintf(w, "Redis DB:  %d\n", *s.RedisDbIndex)
 	}
 	if s.ExpiresAt != "" {
