@@ -1,0 +1,8 @@
+{
+  "name": "worker",
+  "$schema": "https://raw.githubusercontent.com/nrwl/nx/master/packages/nx/schemas/project-schema.json",
+  "sourceRoot": "apps/worker/src",
+  "projectType": "application",
+  "implicitDependencies": ["shared"],
+  "tags": ["scope:worker", "type:app"]
+}

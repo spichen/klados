@@ -1,0 +1,16 @@
+apiVersion: klados.io/v1alpha1
+kind: KladosPolicy
+metadata:
+  name: nx-staging-policy
+  namespace: staging
+spec:
+  allowedImageRegistries:
+    - "klados-nx/"
+    - "postgres"
+    - "redis"
+    - "alpine"
+  allowedPostgresModes:
+    - ephemeral-schema
+    - pg18-reflink
+  maxTtl: "24h"
+  maxPreviewsPerNamespace: 5

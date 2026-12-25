@@ -1,0 +1,66 @@
+apiVersion: klados.io/v1alpha1
+kind: ServiceProfile
+metadata:
+  name: web
+  namespace: staging
+spec:
+  lockOverrides: true
+  workloads:
+    - targetService: web
+      httpRouteRef: web-route
+---
+apiVersion: klados.io/v1alpha1
+kind: ServiceProfile
+metadata:
+  name: api
+  namespace: staging
+spec:
+  lockOverrides: true
+  workloads:
+    - targetService: api
+      httpRouteRef: api-route
+      meshRouting: true
+      envOverrides:
+        - name: SWEEP_ENABLED
+          value: "false"
+      configMapOverrides:
+        - name: api-config
+          data:
+            config.json: '{"env":"preview","previewName":"{{.PreviewName}}","seedTag":"{{.HookOutput.SEED_TAG}}"}'
+    - targetService: worker
+      envOverrides:
+        - name: SWEEP_ENABLED
+          value: "false"
+  postgres:
+    enabled: true
+    mode: ephemeral-schema
+    copyMode: empty
+  redis:
+    enabled: true
+    mode: ephemeral
+  hooks:
+    preProvision:
+      - name: seed-nx
+        image: alpine:3.20
+        command: ["sh", "-c"]
+        args:
+          - |
+            set -e
+            mkdir -p "$(dirname "${KLADOS_OUTPUT_FILE}")"
+            echo "SEED_TAG=nx-seeded-${PREVIEW_ID}" > "${KLADOS_OUTPUT_FILE}"
+            echo "seeded preview ${PREVIEW_ID}"
+    postTeardown:
+      - name: cleanup-nx
+        image: alpine:3.20
+        command: ["sh", "-c"]
+        args:
+          - |
+            echo "cleaned up preview ${PREVIEW_ID} (seed=${SEED_TAG:-none})"
+---
+apiVersion: klados.io/v1alpha1
+kind: ServiceProfile
+metadata:
+  name: iam
+  namespace: staging
+spec:
+  cloneable: false

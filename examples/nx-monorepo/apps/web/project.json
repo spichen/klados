@@ -1,0 +1,8 @@
+{
+  "name": "web",
+  "$schema": "https://raw.githubusercontent.com/nrwl/nx/master/packages/nx/schemas/project-schema.json",
+  "sourceRoot": "apps/web/src",
+  "projectType": "application",
+  "implicitDependencies": ["shared"],
+  "tags": ["scope:web", "type:app"]
+}

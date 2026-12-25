@@ -1,0 +1,12 @@
+{
+  "name": "@klados-nx/monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": ["apps/*", "libs/*"],
+  "scripts": {
+    "start:web": "node apps/web/src/main.js",
+    "start:api": "node apps/api/src/main.js",
+    "start:billing": "node apps/billing/src/main.js",
+    "start:worker": "node apps/worker/src/main.js"
+  }
+}

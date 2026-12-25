@@ -1,0 +1,7 @@
+{
+  "name": "shared",
+  "$schema": "https://raw.githubusercontent.com/nrwl/nx/master/packages/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/shared",
+  "projectType": "library",
+  "tags": ["scope:shared", "type:util"]
+}

@@ -2,93 +2,317 @@
 set -euo pipefail
 
 CLUSTER_NAME="${1:-klados-e2e}"
-IMG="klados:e2e"
+OPERATOR_IMG="klados:e2e"
+PROXY_IMG="klados-proxy:e2e"
+MONOREPO_DIR="examples/nx-monorepo"
+PF_PID=""
 
-echo "==> Building klados CLI and operator image (${IMG})..."
+cleanup_pf() {
+  if [ -n "${PF_PID}" ]; then
+    kill "${PF_PID}" 2>/dev/null || true
+    wait "${PF_PID}" 2>/dev/null || true
+    PF_PID=""
+  fi
+}
+trap cleanup_pf EXIT
+
+assert_contains() {
+  local haystack="$1"
+  local needle="$2"
+  local label="$3"
+  if ! printf '%s' "${haystack}" | grep -qF "${needle}"; then
+    echo "FAIL [${label}]: expected output to contain '${needle}'" >&2
+    echo "--- actual output ---" >&2
+    printf '%s\n' "${haystack}" >&2
+    exit 1
+  fi
+}
+
+port_forward_get() {
+  local svc="$1"
+  local local_port="$2"
+  local path="$3"
+  shift 3
+  cleanup_pf
+  kubectl -n staging port-forward "svc/${svc}" "${local_port}:80" >/tmp/klados-e2e-pf.log 2>&1 &
+  PF_PID=$!
+  local i
+  for i in $(seq 1 20); do
+    if curl -s -o /dev/null "http://127.0.0.1:${local_port}/healthz" 2>/dev/null; then
+      break
+    fi
+    sleep 0.5
+  done
+  local resp
+  resp=$(curl -sS -w "\n__HTTP_STATUS__:%{http_code}" "$@" "http://127.0.0.1:${local_port}${path}")
+  cleanup_pf
+  printf '%s' "${resp}"
+}
+
+echo "==> Building klados CLI, operator (${OPERATOR_IMG}), and proxy (${PROXY_IMG})..."
 go build -o bin/klados ./cmd/klados
-docker build -t "${IMG}" .
-kind load docker-image "${IMG}" --name "${CLUSTER_NAME}"
+docker build -t "${OPERATOR_IMG}" .
+docker build -f Dockerfile.proxy -t "${PROXY_IMG}" .
+
+echo "==> Building Nx monorepo baseline images (web, api, billing, worker)..."
+for app in web api billing worker; do
+  docker build \
+    --build-arg APP_NAME="${app}" \
+    --build-arg APP_VERSION="baseline" \
+    -t "klados-nx/${app}:baseline" \
+    "${MONOREPO_DIR}"
+done
+
+echo "==> Building Nx monorepo PR #42 affected images (web, api; billing unchanged)..."
+for app in web api; do
+  docker build \
+    --build-arg APP_NAME="${app}" \
+    --build-arg APP_VERSION="pr-42" \
+    -t "klados-nx/${app}:pr-42" \
+    "${MONOREPO_DIR}"
+done
+
+echo "==> Loading all images into kind cluster (${CLUSTER_NAME})..."
+for img in \
+  "${OPERATOR_IMG}" \
+  "${PROXY_IMG}" \
+  "klados-nx/web:baseline" \
+  "klados-nx/api:baseline" \
+  "klados-nx/billing:baseline" \
+  "klados-nx/worker:baseline" \
+  "klados-nx/web:pr-42" \
+  "klados-nx/api:pr-42"; do
+  kind load docker-image "${img}" --name "${CLUSTER_NAME}"
+done
 
 echo "==> Installing Gateway API CRDs (v1.2.1)..."
 kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/standard-install.yaml
 
-echo "==> Installing Klados CRDs (all 4), RBAC, and manager..."
-kubectl apply -f deploy/kind/staging-demo.yaml
+echo "==> Installing Klados CRDs (all 4), RBAC, CEL ValidatingAdmissionPolicy, manager, and Nx monorepo staging..."
 kubectl apply -f config/crd/
+kubectl apply -f "${MONOREPO_DIR}/k8s/staging-baseline.yaml"
 kubectl apply -f config/rbac/rbac.yaml
-sed "s|ghcr.io/spichen/klados:latest|${IMG}|g" config/manager/manager.yaml | kubectl apply -f -
-kubectl -n staging rollout status deployment/klados-controller-manager --timeout=120s
-kubectl -n staging rollout status deployment/api-service --timeout=120s
+kubectl apply -f config/policy/validating-admission-policy.yaml
+sed "s|ghcr.io/spichen/klados:latest|${OPERATOR_IMG}|g" config/manager/manager.yaml | kubectl apply -f -
+kubectl apply -f "${MONOREPO_DIR}/k8s/service-profiles.yaml"
+kubectl apply -f "${MONOREPO_DIR}/k8s/policies.yaml"
 
-echo "==> Creating PreviewEnvironment with ephemeral Postgres + ephemeral Redis and verifying Ready..."
-./bin/klados up e2e-pr-1 \
+echo "==> Waiting for baseline Nx monorepo + operator + klados-proxy rollouts..."
+for dep in klados-controller-manager klados-proxy web api billing worker staging-redis; do
+  kubectl -n staging rollout status "deployment/${dep}" --timeout=180s
+done
+
+echo "==> [Guardrail 1] Verifying CEL ValidatingAdmissionPolicy rejects cross-namespace and TTL > 168h..."
+vap_ready=false
+for _ in $(seq 1 15); do
+  if kubectl apply -f - >/dev/null 2>&1 <<'EOF'
+apiVersion: klados.io/v1alpha1
+kind: PreviewEnvironment
+metadata:
+  name: bad-cross-ns
+  namespace: staging
+spec:
+  baseNamespace: default
+  targetService: api
+  image: klados-nx/api:pr-42
+EOF
+  then
+    kubectl -n staging delete previewenvironment bad-cross-ns --ignore-not-found >/dev/null 2>&1 || true
+    sleep 1
+  else
+    vap_ready=true
+    break
+  fi
+done
+if [ "${vap_ready}" != "true" ]; then
+  echo "FAIL: cross-namespace PreviewEnvironment should have been rejected by ValidatingAdmissionPolicy" >&2
+  exit 1
+fi
+
+if kubectl apply -f - >/dev/null 2>&1 <<'EOF'
+apiVersion: klados.io/v1alpha1
+kind: PreviewEnvironment
+metadata:
+  name: bad-ttl
+  namespace: staging
+spec:
+  baseNamespace: staging
+  targetService: api
+  image: klados-nx/api:pr-42
+  ttl: 200h
+EOF
+then
+  echo "FAIL: TTL > 168h should have been rejected by ValidatingAdmissionPolicy" >&2
+  exit 1
+fi
+
+echo "==> [Guardrail 2] Verifying KladosPolicy rejects disallowed image registry & cloneable:false ServiceProfile..."
+kubectl apply -f - <<'EOF'
+apiVersion: klados.io/v1alpha1
+kind: PreviewEnvironment
+metadata:
+  name: bad-registry
+  namespace: staging
+spec:
+  baseNamespace: staging
+  targetService: web
+  image: evil.registry.io/web:pr-42
+---
+apiVersion: klados.io/v1alpha1
+kind: PreviewEnvironment
+metadata:
+  name: bad-iam
+  namespace: staging
+spec:
+  baseNamespace: staging
+  targetService: iam
+  image: klados-nx/api:pr-42
+EOF
+
+for bad_pr in bad-registry bad-iam; do
+  ok=false
+  for _ in $(seq 1 30); do
+    phase=$(kubectl -n staging get previewenvironment "${bad_pr}" -o jsonpath='{.status.phase}' 2>/dev/null || true)
+    if [ "${phase}" = "Failed" ]; then
+      ok=true
+      break
+    fi
+    sleep 1
+  done
+  if [ "${ok}" != "true" ]; then
+    echo "FAIL: expected ${bad_pr} to enter Failed phase, got phase='${phase}'" >&2
+    kubectl -n staging describe previewenvironment "${bad_pr}" >&2 || true
+    exit 1
+  fi
+  ./bin/klados down "${bad_pr}" --namespace staging --wait --timeout 60s
+done
+
+echo "==> [Nx Monorepo PR #42] Deploying multi-service preview (web + api -> expands to api + worker via ServiceProfile)..."
+./bin/klados up nx-pr-42 \
   --namespace staging \
-  --service api-service \
-  --image hashicorp/http-echo:1.0 \
-  --http-route api-service-route \
+  --swap "web=klados-nx/web:pr-42" \
+  --swap "api=klados-nx/api:pr-42" \
+  --unified-subdomain \
+  --baggage \
+  --rewrite-service-urls \
   --base-domain staging.local \
-  --pg-mode ephemeral-schema \
-  --pg-copy-mode empty \
-  --redis-mode ephemeral \
+  --proxy-domain preview.staging.local \
+  --env "SWEEP_ENABLED=true" \
   --ttl 1h \
   --wait \
   --timeout 240s \
   --json
 
-echo "==> Verifying baseline HTTPRoute was NOT mutated and separate preview routes exist..."
-BASE_RULES=$(kubectl -n staging get httproute api-service-route -o jsonpath='{.spec.rules[*].backendRefs[*].name}')
-if echo "${BASE_RULES}" | grep -q "api-service-e2e-pr-1"; then
-  echo "FAIL: baseline HTTPRoute was mutated!" >&2
-  exit 1
-fi
-kubectl -n staging get httproute api-service-route-hdr-e2e-pr-1
-kubectl -n staging get httproute api-service-route-api-service-sub-e2e-pr-1
+echo "==> Verifying ServiceProfile 1-to-N expansion (web, api, worker), hooks, Postgres, Redis, and routes..."
+kubectl -n staging get deployment web-nx-pr-42
+kubectl -n staging get deployment api-nx-pr-42
+kubectl -n staging get deployment worker-nx-pr-42
+kubectl -n staging get deployment pg-ephem-nx-pr-42
+kubectl -n staging get secret pg-ephem-nx-pr-42-auth
+kubectl -n staging get networkpolicy pg-ephem-nx-pr-42
+kubectl -n staging get deployment redis-prev-nx-pr-42
+kubectl -n staging get secret redis-prev-nx-pr-42-auth
+kubectl -n staging get networkpolicy redis-prev-nx-pr-42
 
-echo "==> Verifying random routing header token was generated by default (S3)..."
-HEADER_VAL=$(kubectl -n staging get previewenvironment e2e-pr-1 -o jsonpath='{.metadata.annotations.klados\.io/header-token}')
+# Baseline HTTPRoutes must remain unmutated while preview header/subdomain/GAMMA routes exist
+for base_rt in web-route api-route billing-route; do
+  BASE_BACKENDS=$(kubectl -n staging get httproute "${base_rt}" -o jsonpath='{.spec.rules[*].backendRefs[*].name}')
+  if printf '%s' "${BASE_BACKENDS}" | grep -q "nx-pr-42"; then
+    echo "FAIL: baseline HTTPRoute ${base_rt} was mutated!" >&2
+    exit 1
+  fi
+done
+kubectl -n staging get httproute web-route-hdr-nx-pr-42
+kubectl -n staging get httproute api-route-hdr-nx-pr-42
+kubectl -n staging get httproute api-mesh-nx-pr-42
+
+# Random routing token + CompletedHooks recorded
+HEADER_VAL=$(kubectl -n staging get previewenvironment nx-pr-42 -o jsonpath='{.metadata.annotations.klados\.io/header-token}')
 if [ -z "${HEADER_VAL}" ]; then
   echo "FAIL: expected klados.io/header-token annotation to be populated by default!" >&2
   exit 1
 fi
+COMPLETED_HOOKS=$(kubectl -n staging get previewenvironment nx-pr-42 -o jsonpath='{.status.completedHooks[*]}')
+assert_contains "${COMPLETED_HOOKS}" "pre:seed-nx" "status.completedHooks"
 
-echo "==> Verifying ephemeral Postgres and Redis resources exist..."
-kubectl -n staging get deployment pg-ephem-e2e-pr-1
-kubectl -n staging get secret pg-ephem-e2e-pr-1-auth
-kubectl -n staging get networkpolicy pg-ephem-e2e-pr-1
-kubectl -n staging get secret redis-prev-e2e-pr-1-auth
-kubectl -n staging get networkpolicy redis-prev-e2e-pr-1
+echo "==> Verifying live HTTP traffic on api-nx-pr-42 (PR code, locked SWEEP_ENABLED=false, hook-rendered ConfigMap, real Redis AUTH/SET/GET, real Postgres handshake, unswapped baseline billing)..."
+API_RESP=$(port_forward_get "api-nx-pr-42" 18081 "/info")
+assert_contains "${API_RESP}" "__HTTP_STATUS__:200" "api-nx-pr-42 HTTP 200"
+assert_contains "${API_RESP}" '"version": "pr-42"' "api PR version"
+assert_contains "${API_RESP}" '"sweepEnabled": "false"' "locked ServiceProfile SWEEP_ENABLED=false"
+assert_contains "${API_RESP}" '"seedTagEnv": "nx-seeded-nx-pr-42"' "preProvision hook output env"
+assert_contains "${API_RESP}" '"seedTag": "nx-seeded-nx-pr-42"' "HookOutput rendered in cloned ConfigMap"
+assert_contains "${API_RESP}" '"previewName": "nx-pr-42"' "PreviewName rendered in cloned ConfigMap"
+assert_contains "${API_RESP}" '"value": "pong-pr-42"' "real ephemeral Redis AUTH+SET+GET"
+assert_contains "${API_RESP}" '"host": "pg-ephem-nx-pr-42.staging.svc"' "real ephemeral Postgres handshake"
+assert_contains "${API_RESP}" '"sslReply":' "real Postgres wire SSLRequest reply"
+assert_contains "${API_RESP}" '"service": "billing"' "api -> baseline billing call"
+assert_contains "${API_RESP}" '"version": "baseline"' "unswapped baseline billing version"
 
-echo "==> Verifying real HTTP traffic reaches the preview Service..."
-kubectl -n staging port-forward svc/api-service-e2e-pr-1 18080:80 >/tmp/klados-e2e-pf.log 2>&1 &
-PF_PID=$!
-trap 'kill "${PF_PID}" 2>/dev/null || true' EXIT
-sleep 2
-HTTP_STATUS=$(curl -s -o /tmp/klados-e2e-body.txt -w "%{http_code}" http://127.0.0.1:18080/ || true)
-kill "${PF_PID}" 2>/dev/null || true
-trap - EXIT
-if [ "${HTTP_STATUS}" != "200" ]; then
-  echo "FAIL: expected HTTP 200 from preview service, got ${HTTP_STATUS}" >&2
-  cat /tmp/klados-e2e-pf.log /tmp/klados-e2e-body.txt >&2 || true
+echo "==> Verifying live HTTP traffic on web-nx-pr-42 -> api-nx-pr-42 (rewriteServiceUrls) -> baseline billing..."
+WEB_RESP=$(port_forward_get "web-nx-pr-42" 18082 "/")
+assert_contains "${WEB_RESP}" "__HTTP_STATUS__:200" "web-nx-pr-42 HTTP 200"
+assert_contains "${WEB_RESP}" '"service": "web"' "web service"
+assert_contains "${WEB_RESP}" '"apiURL": "http://api-nx-pr-42.staging.svc:80"' "rewritten API_URL to preview service"
+assert_contains "${WEB_RESP}" '"service": "api"' "web -> preview api response"
+assert_contains "${WEB_RESP}" '"seedTag": "nx-seeded-nx-pr-42"' "web received preview api hook ConfigMap"
+assert_contains "${WEB_RESP}" '"version": "baseline"' "web -> preview api -> baseline billing chain"
+
+echo "==> Verifying worker-nx-pr-42 received locked SWEEP_ENABLED=false + DB/Redis URLs..."
+WORKER_LOGS=$(./bin/klados logs nx-pr-42 --namespace staging --service worker)
+assert_contains "${WORKER_LOGS}" '"service":"worker"' "worker logs"
+assert_contains "${WORKER_LOGS}" '"version":"pr-42"' "worker PR version"
+assert_contains "${WORKER_LOGS}" '"sweepEnabled":"false"' "worker locked SWEEP_ENABLED=false"
+assert_contains "${WORKER_LOGS}" '"hasDatabaseURL":true' "worker DATABASE_URL"
+assert_contains "${WORKER_LOGS}" '"hasRedisURL":true' "worker REDIS_URL"
+
+echo "==> Verifying klados-proxy auth (401 without token, 200 with bearer token + W3C baggage injection & anti-spoofing)..."
+PROXY_401=$(port_forward_get "klados-proxy" 18083 "/" -H "Host: nx-pr-42.preview.staging.local")
+assert_contains "${PROXY_401}" "__HTTP_STATUS__:401" "klados-proxy rejects unauthenticated request"
+
+PROXY_200=$(port_forward_get "klados-proxy" 18083 "/" \
+  -H "Host: nx-pr-42.preview.staging.local" \
+  -H "Authorization: Bearer e2e-secret-token" \
+  -H "baggage: tenant=acme,klados-preview=spoofed-other")
+assert_contains "${PROXY_200}" "__HTTP_STATUS__:200" "klados-proxy authenticated 200"
+assert_contains "${PROXY_200}" "tenant=acme" "klados-proxy preserves existing baggage"
+assert_contains "${PROXY_200}" "klados-preview=${HEADER_VAL}" "klados-proxy injects real preview token"
+if printf '%s' "${PROXY_200}" | grep -qF "spoofed-other"; then
+  echo "FAIL: klados-proxy allowed spoofed baggage token through!" >&2
+  exit 1
+fi
+LAST_ACTIVE=$(kubectl -n staging get previewenvironment nx-pr-42 -o jsonpath='{.metadata.annotations.klados\.io/last-active-at}')
+if [ -z "${LAST_ACTIVE}" ]; then
+  echo "FAIL: expected klados-proxy to patch klados.io/last-active-at annotation" >&2
   exit 1
 fi
 
-echo "==> Verifying renew extends TTL..."
-./bin/klados renew e2e-pr-1 --namespace staging --ttl 2h --json
+echo "==> Verifying baseline web/api remain completely untouched..."
+BASE_WEB=$(port_forward_get "web" 18084 "/")
+assert_contains "${BASE_WEB}" '"version": "baseline"' "baseline web untouched"
+assert_contains "${BASE_WEB}" '"apiURL": "http://api.staging.svc:80"' "baseline web still points to baseline api"
 
-echo "==> Verifying teardown cleans up all preview resources (workload, Postgres, Redis, routes)..."
-./bin/klados down e2e-pr-1 --namespace staging --wait --timeout 120s
+echo "==> Verifying klados status, list, and renew..."
+./bin/klados status nx-pr-42 --namespace staging --json | grep -q '"phase": "Ready"'
+./bin/klados list --namespace staging | grep -q "nx-pr-42"
+./bin/klados renew nx-pr-42 --namespace staging --ttl 2h --json | grep -q '"ttl": "2h"'
 
-if kubectl -n staging get deployment api-service-e2e-pr-1 2>/dev/null; then
-  echo "FAIL: preview Deployment still exists after teardown!" >&2
-  exit 1
-fi
-if kubectl -n staging get deployment pg-ephem-e2e-pr-1 2>/dev/null; then
-  echo "FAIL: ephemeral Postgres Deployment still exists after teardown!" >&2
-  exit 1
-fi
-if kubectl -n staging get httproute api-service-route-hdr-e2e-pr-1 2>/dev/null; then
-  echo "FAIL: preview header HTTPRoute still exists after teardown!" >&2
-  exit 1
-fi
+echo "==> Verifying teardown runs postTeardown hook and cleans up ALL preview resources..."
+./bin/klados down nx-pr-42 --namespace staging --wait --timeout 180s
 
-echo "==> E2E suite passed!"
+for gone in \
+  "deployment/web-nx-pr-42" \
+  "deployment/api-nx-pr-42" \
+  "deployment/worker-nx-pr-42" \
+  "deployment/pg-ephem-nx-pr-42" \
+  "deployment/redis-prev-nx-pr-42" \
+  "httproute/web-route-hdr-nx-pr-42" \
+  "httproute/api-route-hdr-nx-pr-42" \
+  "httproute/api-mesh-nx-pr-42"; do
+  if kubectl -n staging get "${gone}" 2>/dev/null; then
+    echo "FAIL: preview resource ${gone} still exists after teardown!" >&2
+    exit 1
+  fi
+done
+
+echo "==> Nx monorepo E2E suite passed!"

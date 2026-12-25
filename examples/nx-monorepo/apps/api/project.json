@@ -1,0 +1,8 @@
+{
+  "name": "api",
+  "$schema": "https://raw.githubusercontent.com/nrwl/nx/master/packages/nx/schemas/project-schema.json",
+  "sourceRoot": "apps/api/src",
+  "projectType": "application",
+  "implicitDependencies": ["shared"],
+  "tags": ["scope:api", "type:app"]
+}
