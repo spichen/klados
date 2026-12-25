@@ -18,8 +18,8 @@ spec:
     - expression: "object.spec.baseNamespace == object.metadata.namespace"
       message: "spec.baseNamespace must match metadata.namespace"
     {{- end }}
-    - expression: "(has(object.spec.services) && size(object.spec.services) > 0) || (has(object.spec.targetService) && size(object.spec.targetService) > 0 && has(object.spec.image) && size(object.spec.image) > 0)"
-      message: "PreviewEnvironment must specify either spec.services or both spec.targetService and spec.image"
+    - expression: "(has(object.spec.services) && size(object.spec.services) > 0) || (has(object.spec.targetService) && size(object.spec.targetService) > 0)"
+      message: "PreviewEnvironment must specify either spec.services or spec.targetService"
     {{- if .Values.admissionPolicy.maxTtl }}
     - expression: "!has(object.spec.ttl) || object.spec.ttl == '' || (duration(object.spec.ttl) > duration('0s') && duration(object.spec.ttl) <= duration('{{ .Values.admissionPolicy.maxTtl }}'))"
       message: "spec.ttl must be positive and cannot exceed {{ .Values.admissionPolicy.maxTtl }}"

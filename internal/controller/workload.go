@@ -58,6 +58,21 @@ type baselineWorkload struct {
 	StatefulSet *appsv1.StatefulSet
 }
 
+func (b *baselineWorkload) primaryImage(containerName string) string {
+	if b == nil || len(b.Template.Spec.Containers) == 0 {
+		return ""
+	}
+	if containerName != "" {
+		for _, c := range b.Template.Spec.Containers {
+			if c.Name == containerName {
+				return c.Image
+			}
+		}
+		return ""
+	}
+	return b.Template.Spec.Containers[0].Image
+}
+
 func (b *baselineWorkload) isUnsafeToClone() bool {
 	if b.Annotations == nil {
 		return false
@@ -287,7 +302,11 @@ func buildPreviewPodTemplate(
 	}
 
 	baselineImage := podSpec.Containers[targetIdx].Image
-	podSpec.Containers[targetIdx].Image = svc.Image
+	effectiveImage := svc.Image
+	if effectiveImage == "" {
+		effectiveImage = baselineImage
+	}
+	podSpec.Containers[targetIdx].Image = effectiveImage
 
 	// Index explicit per-container overrides (W8).
 	containerOverrides := make(map[string]previewv1alpha1.ContainerOverride, len(svc.Containers))
@@ -375,7 +394,7 @@ func buildPreviewPodTemplate(
 			if co.Image != "" {
 				ic.Image = co.Image
 			} else if updateInits && ic.Image == baselineImage {
-				ic.Image = svc.Image
+				ic.Image = effectiveImage
 			}
 			ic.Env = applyPreviewEnvs(ic.Env, co.EnvOverrides)
 			if co.Resources != nil {
@@ -383,7 +402,7 @@ func buildPreviewPodTemplate(
 			}
 		} else if updateInits {
 			if ic.Image == baselineImage {
-				ic.Image = svc.Image
+				ic.Image = effectiveImage
 			}
 			ic.Env = applyPreviewEnvs(ic.Env, nil)
 		}
@@ -1512,7 +1531,7 @@ func collectPreviewPVCEnvVars(preview *previewv1alpha1.PreviewEnvironment, servi
 
 // preCreatePreviewPVCs provisions ephemeralPVC volumes for all services BEFORE preProvision
 // hooks run, returning env vars (KLADOS_PVC_<VOL>=<pvcName>) so setup hooks can register
-// the preview volumes with external systems such as Agent Substrate (X4).
+// the preview volumes with external control planes (X4).
 func preCreatePreviewPVCs(
 	ctx context.Context,
 	c client.Client,

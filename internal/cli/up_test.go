@@ -25,8 +25,20 @@ func TestParseSwapSpec(t *testing.T) {
 		t.Fatalf("unexpected parsed ServiceOverride: %+v", svc)
 	}
 
-	if _, err := parseSwapSpec("missing-equals"); err == nil {
-		t.Fatalf("expected error for missing '='")
+	// Omitting =<image> inherits the baseline workload image.
+	inherited, err := parseSwapSpec("core,route=staging-route,mesh")
+	if err != nil {
+		t.Fatalf("unexpected error for baseline-inheriting swap: %v", err)
+	}
+	if inherited.TargetService != "core" || inherited.Image != "" || inherited.HTTPRouteRef != "staging-route" || !inherited.MeshRouting {
+		t.Fatalf("unexpected baseline-inheriting swap: %+v", inherited)
+	}
+
+	if _, err := parseSwapSpec("api="); err == nil {
+		t.Fatalf("expected error for empty image after '='")
+	}
+	if _, err := parseSwapSpec(""); err == nil {
+		t.Fatalf("expected error for empty swap spec")
 	}
 	if _, err := parseSwapSpec("api=img:1,unknown=foo"); err == nil {
 		t.Fatalf("expected error for unknown option")

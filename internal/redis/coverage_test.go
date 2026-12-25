@@ -217,9 +217,9 @@ func TestEphemeralProvisioner_EdgeCases(t *testing.T) {
 		t.Fatalf("cross-ns ephemeral host = %q", got)
 	}
 
-	// Command without auth and with custom maxmemory-policy
+	// Command without auth invokes redis-server directly (P17: avoids root chown/su-exec in entrypoint) with custom maxmemory-policy.
 	cmd, args, env := buildRedisContainerCommand(preview.Spec.Redis, 6379, false, "")
-	if len(cmd) != 0 || len(env) != 0 || !strings.Contains(strings.Join(args, " "), "allkeys-lru") {
+	if len(cmd) != 1 || cmd[0] != "redis-server" || len(env) != 0 || !strings.Contains(strings.Join(args, " "), "allkeys-lru") {
 		t.Fatalf("unexpected non-auth redis command: cmd=%v args=%v env=%v", cmd, args, env)
 	}
 

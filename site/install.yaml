@@ -187,8 +187,8 @@ spec:
               required:
                 - baseNamespace
               x-kubernetes-validations:
-                - rule: "(has(self.services) && size(self.services) > 0) || (has(self.targetService) && size(self.targetService) > 0 && has(self.image) && size(self.image) > 0)"
-                  message: "Either spec.services (non-empty) or both spec.targetService and spec.image must be set"
+                - rule: "(has(self.services) && size(self.services) > 0) || (has(self.targetService) && size(self.targetService) > 0)"
+                  message: "Either spec.services (non-empty) or spec.targetService must be set"
               properties:
                 baseNamespace:
                   type: string
@@ -212,7 +212,7 @@ spec:
                   description: List of baseline workloads to swap in this preview environment (multi-service / monorepo support).
                   items:
                     type: object
-                    required: [targetService, image]
+                    required: [targetService]
                     properties:
                       targetService:
                         type: string
@@ -232,7 +232,7 @@ spec:
                         description: Optional baseline Kubernetes Service name if different from targetService.
                       image:
                         type: string
-                        minLength: 1
+                        description: Optional container image tag/digest built for the PR/MR. Inherits the baseline workload image when omitted.
                       containerName:
                         type: string
                       containers:

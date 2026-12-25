@@ -78,7 +78,7 @@ FROM pg_tables
 WHERE schemaname NOT LIKE 'pg_%' AND schemaname <> 'information_schema'
   AND (
     tablename IN (
-      'schema_migrations', '_prisma_migrations', 'knex_migrations', 'knex_migrations_lock',
+      'schema_migrations', 'pgmigrations', '_prisma_migrations', 'knex_migrations', 'knex_migrations_lock',
       'typeorm_migrations', 'flyway_schema_history', 'alembic_version', 'goose_db_version',
       '__drizzle_migrations', 'mikro_orm_migrations', 'SequelizeMeta', 'sequelize_meta',
       'ar_internal_metadata', 'django_migrations', 'databasechangelog', 'databasechangeloglock'
@@ -221,8 +221,20 @@ func (p *EphemeralSchemaProvisioner) ensureEphemeralServer(
 		image = opts.PodDefaults.EffectivePostgresImage(DefaultPostgresImage)
 	}
 
+	// Run as the image's non-root postgres user with a matching fsGroup so official Postgres
+	// images skip root chown/su-exec in docker-entrypoint.sh and start cleanly with all Linux
+	// capabilities dropped (P17).
+	uid := postgresContainerUIDGID(image)
+	runAsNonRoot := true
+
 	replicas := int32(1)
 	podSpec := corev1.PodSpec{
+		SecurityContext: &corev1.PodSecurityContext{
+			RunAsNonRoot: &runAsNonRoot,
+			RunAsUser:    &uid,
+			RunAsGroup:   &uid,
+			FSGroup:      &uid,
+		},
 		Containers: []corev1.Container{
 			{
 				Name:  "postgres",

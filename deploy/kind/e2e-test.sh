@@ -315,4 +315,141 @@ for gone in \
   fi
 done
 
-echo "==> Nx monorepo E2E suite passed!"
+echo "==> [Postgres 18 E2E] Verifying pg18-reflink (serial + identity + non-public schema - P14) and ephemeral-schema copyMode:schema (pgmigrations - P16)..."
+kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: Secret
+metadata:
+  name: staging-pg-superuser
+  namespace: staging
+type: Opaque
+stringData:
+  username: postgres
+  password: e2e-pg-super-password
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: staging-pg-app
+  namespace: staging
+type: Opaque
+stringData:
+  username: postgres
+  password: e2e-pg-super-password
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: staging-pg
+  namespace: staging
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: staging-pg
+  template:
+    metadata:
+      labels:
+        app: staging-pg
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+      containers:
+        - name: postgres
+          image: postgres:18-alpine
+          env:
+            - name: POSTGRES_USER
+              value: postgres
+            - name: POSTGRES_PASSWORD
+              value: e2e-pg-super-password
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - containerPort: 5432
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            tcpSocket:
+              port: 5432
+            initialDelaySeconds: 2
+            periodSeconds: 2
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: staging-pg-rw
+  namespace: staging
+spec:
+  selector:
+    app: staging-pg
+  ports:
+    - port: 5432
+      targetPort: 5432
+EOF
+kubectl -n staging rollout status deployment/staging-pg --timeout=180s
+
+# Seed app_template with serial column (pgmigrations), identity column in non-public schema (events.audit_log), and a standalone sequence.
+kubectl -n staging exec deploy/staging-pg -- sh -eu -c '
+  export PGPASSWORD=e2e-pg-super-password
+  psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE app_template;"
+  psql -U postgres -d app_template -v ON_ERROR_STOP=1 <<EOSQL
+CREATE TABLE public.pgmigrations (id serial PRIMARY KEY, name text NOT NULL);
+INSERT INTO public.pgmigrations (name) VALUES ('\''001_init'\'');
+CREATE SEQUENCE public.custom_counter;
+CREATE SCHEMA events;
+CREATE TABLE events.audit_log (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, msg text NOT NULL);
+INSERT INTO events.audit_log (msg) VALUES ('\''hello'\'');
+EOSQL
+'
+
+./bin/klados up pg-reflink-e2e \
+  --namespace staging \
+  --swap "web=klados-nx/web:pr-42" \
+  --pg-mode pg18-reflink \
+  --pg-cluster staging-pg \
+  --pg-template-db app_template \
+  --no-redis \
+  --ttl 1h \
+  --wait \
+  --timeout 180s \
+  --json
+
+# Verify preview least-privilege role owns tables, serial/identity sequences, and non-public schemas (P14)!
+REFLINK_PASS=$(kubectl -n staging get secret prev-pg-role-pg-reflink-e2e -o jsonpath='{.data.password}' | base64 -d)
+kubectl -n staging exec deploy/staging-pg -- env PGPASSWORD="${REFLINK_PASS}" \
+  psql -h 127.0.0.1 -U prev_role_pg_reflink_e2e -d prev_pg_reflink_e2e -v ON_ERROR_STOP=1 \
+  -c "ALTER TABLE public.pgmigrations ADD COLUMN verified boolean DEFAULT true;" \
+  -c "ALTER TABLE events.audit_log ADD COLUMN extra text;" \
+  -c "SELECT nextval('public.custom_counter');"
+
+./bin/klados down pg-reflink-e2e --namespace staging --wait --timeout 120s
+
+# Verify ephemeral-schema copyMode:schema automatically copies pgmigrations rows (P16) and starts cleanly as non-root (P17)!
+./bin/klados up pg-schema-e2e \
+  --namespace staging \
+  --swap "web=klados-nx/web:pr-42" \
+  --pg-mode ephemeral-schema \
+  --pg-copy-mode schema \
+  --pg-cluster staging-pg \
+  --pg-template-db app_template \
+  --no-redis \
+  --ttl 1h \
+  --wait \
+  --timeout 180s \
+  --json
+
+EPHEM_PASS=$(kubectl -n staging get secret pg-ephem-pg-schema-e2e-auth -o jsonpath='{.data.password}' | base64 -d)
+MIG_ROWS=$(kubectl -n staging exec deploy/pg-ephem-pg-schema-e2e -- env PGPASSWORD="${EPHEM_PASS}" \
+  psql -h 127.0.0.1 -U klados -d app_template -tAc "SELECT name FROM public.pgmigrations;")
+assert_contains "${MIG_ROWS}" "001_init" "ephemeral-schema copies pgmigrations rows (P16)"
+
+./bin/klados down pg-schema-e2e --namespace staging --wait --timeout 120s
+
+echo "==> Nx monorepo + Postgres 18 E2E suite passed!"

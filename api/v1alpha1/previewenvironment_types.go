@@ -453,7 +453,7 @@ type RedisSpec struct {
 	EnvVarName string `json:"envVarName,omitempty"`
 
 	// EnvVarNames injects the same Redis connection URL into additional environment variable names
-	// (e.g. TENANT_PURGE_REDIS_URL).
+	// (e.g. JOBS_REDIS_URL).
 	// +optional
 	EnvVarNames []string `json:"envVarNames,omitempty"`
 
@@ -657,7 +657,7 @@ type HookJobSpec struct {
 	RunPolicy string `json:"runPolicy,omitempty"`
 }
 
-// HooksSpec configures lifecycle hook Jobs for integrating external systems (e.g. object storage, Vault, IAM, Substrate).
+// HooksSpec configures lifecycle hook Jobs for integrating external systems (e.g. object storage, Vault, IAM, external control planes).
 type HooksSpec struct {
 	// PreProvision Jobs run after Postgres/Redis secrets are ready and before preview workloads are created.
 	// +optional
@@ -687,8 +687,10 @@ type ServiceOverride struct {
 	// +optional
 	ServiceName string `json:"serviceName,omitempty"`
 
-	// Image is the container image tag or digest built for the PR/MR.
-	Image string `json:"image"`
+	// Image is the optional container image tag or digest built for the PR/MR.
+	// When omitted, the cloned preview workload inherits the baseline workload's current container image.
+	// +optional
+	Image string `json:"image,omitempty"`
 
 	// ContainerName optionally selects the primary container to replace in multi-container pods.
 	// +optional

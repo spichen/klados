@@ -59,8 +59,13 @@ func TestParseSwapSpec_AllOptionsAndErrors(t *testing.T) {
 		t.Fatalf("unexpected parsed statefulset swap: %+v %v", svc2, err)
 	}
 
+	svc3, err := parseSwapSpec("core,mesh,profile=core")
+	if err != nil || svc3.TargetService != "core" || svc3.Image != "" || !svc3.MeshRouting || svc3.ProfileRef != "core" {
+		t.Fatalf("unexpected baseline-inheriting swap: %+v %v", svc3, err)
+	}
+
 	badSpecs := []string{
-		"noequals",
+		"",
 		"=img:1",
 		"api=",
 		"api=img:1,badopt",
@@ -305,15 +310,21 @@ func TestCLICommands_LogsStreamingFlagsAndErrorsWithMockAPIServer(t *testing.T) 
 		t.Fatalf("posted PreviewEnvironmentSpec did not reflect CLI flags: %+v", posted)
 	}
 
-	// up validation errors
+	// up validation errors & baseline image inheritance
 	if _, _, err := run("--kubeconfig", kc, "up", "bad1"); err == nil {
-		t.Fatal("expected error when neither --swap nor --service+--image provided")
+		t.Fatal("expected error when neither --swap nor --service provided")
 	}
-	if _, _, err := run("--kubeconfig", kc, "up", "bad2", "--swap", "invalid"); err == nil {
-		t.Fatal("expected error on bad --swap")
+	if _, _, err := run("--kubeconfig", kc, "up", "bad2", "--swap", "api="); err == nil {
+		t.Fatal("expected error on bad --swap (empty image after '=')")
+	}
+	if _, _, err := run("--kubeconfig", kc, "up", "bad2b", "--service", "api", "--image", ""); err == nil {
+		t.Fatal("expected error on explicit empty --image")
 	}
 	if _, _, err := run("--kubeconfig", kc, "up", "bad3", "--service", "api", "--image", "img:1", "--env", "NOEQUALS"); err == nil {
 		t.Fatal("expected error on bad --env")
+	}
+	if out, _, err := run("--kubeconfig", kc, "up", "pr-inherit", "--service", "core", "--no-pg", "--no-redis"); err != nil || !strings.Contains(out, "pr-inherit") {
+		t.Fatalf("expected --service without --image to inherit baseline image: out=%q err=%v", out, err)
 	}
 
 	// Invalid kubeconfig error path

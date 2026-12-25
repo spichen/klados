@@ -16,9 +16,10 @@ policy:
   # Restrict all preview workloads, container overrides, Postgres/Redis images, and hooks to these registry prefixes.
   # Example: ["ghcr.io/myorg/", "registry.gitlab.com/myorg/"]
   allowedImageRegistries: []
-  # Fail closed and reject PreviewEnvironments unless an image registry allowlist is configured via
-  # policy.allowedImageRegistries, KladosClusterPolicy, or KladosPolicy (recommended for shared clusters - S1).
-  requireImageAllowlist: false
+  # Fail closed by default: reject PreviewEnvironments unless an image registry allowlist is
+  # configured via policy.allowedImageRegistries, KladosClusterPolicy, or KladosPolicy (S1).
+  # Set to false only for local single-user dev clusters.
+  requireImageAllowlist: true
   # Optional allowlist of baseline service names (or "namespace/service") permitted to be cloned.
   allowedServices: []
   # Optional denylist of baseline services that must never be cloned (e.g. ["iam"]).

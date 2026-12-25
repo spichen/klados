@@ -16,8 +16,8 @@ spec:
   validations:
     - expression: "object.spec.baseNamespace == object.metadata.namespace"
       message: "spec.baseNamespace must match metadata.namespace (cross-namespace previews are denied by admission policy)"
-    - expression: "(has(object.spec.services) && size(object.spec.services) > 0) || (has(object.spec.targetService) && size(object.spec.targetService) > 0 && has(object.spec.image) && size(object.spec.image) > 0)"
-      message: "PreviewEnvironment must specify either spec.services or both spec.targetService and spec.image"
+    - expression: "(has(object.spec.services) && size(object.spec.services) > 0) || (has(object.spec.targetService) && size(object.spec.targetService) > 0)"
+      message: "PreviewEnvironment must specify either spec.services or spec.targetService"
     - expression: "!has(object.spec.ttl) || object.spec.ttl == '' || (duration(object.spec.ttl) > duration('0s') && duration(object.spec.ttl) <= duration('168h'))"
       message: "spec.ttl must be positive and cannot exceed 168h (7 days)"
     - expression: "!has(object.spec.volumeOverrides) || object.spec.volumeOverrides.all(v, !has(v.volumeSource) || !has(v.volumeSource.hostPath))"

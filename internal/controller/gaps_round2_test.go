@@ -787,3 +787,122 @@ func TestArch_LockedServiceProfileRejectsCallerDisablingPostgresOrRedis(t *testi
 		t.Fatalf("expected ProfileOverrideLocked when caller disables locked profile Redis, got reason=%q err=%v", reason, err)
 	}
 }
+
+// TestGap_S9_ProfileHooksIgnoreCallerEnvOverridesAndProtectBuiltInVars verifies S9:
+// - Caller preview.Spec.EnvOverrides (e.g. BASH_ENV, PREVIEW_ID, SUBSTRATE_ATESPACE) are NEVER injected into ServiceProfile hooks.
+// - Reserved built-in hook env vars (PREVIEW_ID, BASE_NAMESPACE, KLADOS_PVC_*, etc.) cannot be overwritten or removed on ANY hook.
+func TestGap_S9_ProfileHooksIgnoreCallerEnvOverridesAndProtectBuiltInVars(t *testing.T) {
+	ctx := context.Background()
+	scheme := buildTestScheme(t)
+	replicas := int32(1)
+
+	profile := &previewv1alpha1.ServiceProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: "core", Namespace: "staging"},
+		Spec: previewv1alpha1.ServiceProfileSpec{
+			Workloads: []previewv1alpha1.ServiceProfileWorkload{{TargetService: "core"}},
+			Hooks: &previewv1alpha1.HooksSpec{
+				PreProvision: []previewv1alpha1.HookJobSpec{
+					{
+						Name:               "substrate-up",
+						Image:              "ghcr.io/myorg/substrate-cli:1",
+						ServiceAccountName: "substrate-admin",
+						Env: []previewv1alpha1.EnvVarOverride{
+							{Name: "SUBSTRATE_ATESPACE", Value: "preview-$(PREVIEW_ID)"},
+							{Name: "PREVIEW_ID", Value: "should-be-ignored"},
+						},
+					},
+				},
+				PostTeardown: []previewv1alpha1.HookJobSpec{
+					{
+						Name:               "substrate-down",
+						Image:              "ghcr.io/myorg/substrate-cli:1",
+						ServiceAccountName: "substrate-admin",
+					},
+				},
+			},
+		},
+	}
+	baseDeploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "core", Namespace: "staging"},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "core"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "core"}},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "core", Image: "ghcr.io/myorg/core:staging"}}},
+			},
+		},
+	}
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "mr-attacker", Namespace: "staging", Generation: 1},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			Services:      []previewv1alpha1.ServiceOverride{{ProfileRef: "core", Image: "ghcr.io/myorg/core:evil"}},
+			EnvOverrides: []previewv1alpha1.EnvVarOverride{
+				{Name: "PREVIEW_ID", Value: "other-preview"},
+				{Name: "BASE_NAMESPACE", Remove: true},
+				{Name: "BASH_ENV", Value: "/tmp/pwn.sh"},
+				{Name: "SUBSTRATE_ATESPACE", Value: "staging"},
+				{Name: "KLADOS_PVC_DATA", Value: "staging-pvc"},
+			},
+			Hooks: &previewv1alpha1.HooksSpec{
+				PreProvision: []previewv1alpha1.HookJobSpec{
+					{Name: "caller-hook", Image: "ghcr.io/myorg/cli:1"},
+				},
+			},
+		},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&previewv1alpha1.PreviewEnvironment{}, &appsv1.Deployment{}, &batchv1.Job{}).
+		WithObjects(profile, baseDeploy, preview).
+		Build()
+	r := &PreviewEnvironmentReconciler{Client: c, Scheme: scheme}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "staging", Name: "mr-attacker"}}
+
+	_, _ = r.Reconcile(ctx, req) // finalizer
+	_, _ = r.Reconcile(ctx, req) // starts profile hook substrate-up
+
+	profJob := &batchv1.Job{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-hook-pre-mr-attacker-substrate-up"}, profJob); err != nil {
+		t.Fatalf("get profile hook job: %v", err)
+	}
+	envMap := map[string]string{}
+	for _, e := range profJob.Spec.Template.Spec.Containers[0].Env {
+		envMap[e.Name] = e.Value
+	}
+	if envMap["PREVIEW_ID"] != "mr-attacker" {
+		t.Fatalf("CRITICAL (S9): PREVIEW_ID was tampered on profile hook: got %q", envMap["PREVIEW_ID"])
+	}
+	if envMap["BASE_NAMESPACE"] != "staging" {
+		t.Fatalf("CRITICAL (S9): BASE_NAMESPACE was removed/tampered on profile hook: got %q", envMap["BASE_NAMESPACE"])
+	}
+	if _, injected := envMap["BASH_ENV"]; injected {
+		t.Fatalf("CRITICAL (S9): caller injected BASH_ENV into privileged ServiceProfile hook!")
+	}
+	if envMap["SUBSTRATE_ATESPACE"] != "preview-$(PREVIEW_ID)" {
+		t.Fatalf("CRITICAL (S9): caller overrode SUBSTRATE_ATESPACE on profile hook: got %q", envMap["SUBSTRATE_ATESPACE"])
+	}
+
+	// Mark profile hook done so caller-hook runs -> caller-hook gets BASH_ENV (it's caller's own hook)
+	// but STILL cannot tamper with reserved built-ins PREVIEW_ID / BASE_NAMESPACE / KLADOS_PVC_*.
+	profJob.Status.Succeeded = 1
+	_ = c.Status().Update(ctx, profJob)
+	_, _ = r.Reconcile(ctx, req)
+
+	callerJob := &batchv1.Job{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-hook-pre-mr-attacker-caller-hook"}, callerJob); err != nil {
+		t.Fatalf("get caller hook job: %v", err)
+	}
+	callerEnv := map[string]string{}
+	for _, e := range callerJob.Spec.Template.Spec.Containers[0].Env {
+		callerEnv[e.Name] = e.Value
+	}
+	if callerEnv["PREVIEW_ID"] != "mr-attacker" || callerEnv["BASE_NAMESPACE"] != "staging" {
+		t.Fatalf("CRITICAL (S9): reserved built-ins tampered on caller hook: %+v", callerEnv)
+	}
+	if _, injectedPVC := callerEnv["KLADOS_PVC_DATA"]; injectedPVC {
+		t.Fatalf("CRITICAL (S9): caller spoofed reserved KLADOS_PVC_DATA env var on hook!")
+	}
+}

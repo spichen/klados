@@ -18,17 +18,28 @@ import (
 
 // parseSwapSpec parses a --swap flag value of the form:
 //
-//	<targetService>=<image>[,route=<httpRouteRef>][,mesh[=true|false]][,container=<containerName>][,subdomain=<prefix>][,kind=Deployment|StatefulSet][,svc=<serviceName>]
+//	<targetService>[=<image>][,route=<httpRouteRef>][,mesh[=true|false]][,container=<containerName>][,subdomain=<prefix>][,kind=Deployment|StatefulSet][,svc=<serviceName>][,profile=<profileName>]
+//
+// When =<image> is omitted, the cloned workload inherits its baseline container image.
+// An explicit trailing "=" with an empty image (e.g. "api=") is rejected to catch unset CI variables.
 func parseSwapSpec(raw string) (previewv1alpha1.ServiceOverride, error) {
 	parts := strings.Split(raw, ",")
-	if len(parts) == 0 || !strings.Contains(parts[0], "=") {
-		return previewv1alpha1.ServiceOverride{}, fmt.Errorf("invalid --swap %q (expected <service>=<image>[,route=<name>][,mesh])", raw)
+	if len(parts) == 0 || strings.TrimSpace(parts[0]) == "" {
+		return previewv1alpha1.ServiceOverride{}, fmt.Errorf("invalid --swap %q (expected <service>[=<image>][,route=<name>][,mesh])", raw)
 	}
-	first := strings.SplitN(parts[0], "=", 2)
-	svcName := strings.TrimSpace(first[0])
-	image := strings.TrimSpace(first[1])
-	if svcName == "" || image == "" {
-		return previewv1alpha1.ServiceOverride{}, fmt.Errorf("invalid --swap %q: service and image must be non-empty", raw)
+	var svcName, image string
+	if strings.Contains(parts[0], "=") {
+		first := strings.SplitN(parts[0], "=", 2)
+		svcName = strings.TrimSpace(first[0])
+		image = strings.TrimSpace(first[1])
+		if svcName == "" || image == "" {
+			return previewv1alpha1.ServiceOverride{}, fmt.Errorf("invalid --swap %q: service and image must be non-empty", raw)
+		}
+	} else {
+		svcName = strings.TrimSpace(parts[0])
+		if svcName == "" {
+			return previewv1alpha1.ServiceOverride{}, fmt.Errorf("invalid --swap %q: service must be non-empty", raw)
+		}
 	}
 
 	out := previewv1alpha1.ServiceOverride{
@@ -267,8 +278,11 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 				services = append(services, svc)
 			}
 
-			if len(services) == 0 && (targetService == "" || image == "") {
-				return fmt.Errorf("provide either --swap <service>=<image> (repeatable) or both --service and --image")
+			if len(services) == 0 && targetService == "" {
+				return fmt.Errorf("provide either --swap <service>[=<image>] (repeatable) or --service <name> (with optional --image)")
+			}
+			if len(services) == 0 && cmd.Flags().Changed("image") && strings.TrimSpace(image) == "" {
+				return fmt.Errorf("--image cannot be empty when explicitly specified (omit --image to inherit baseline image)")
 			}
 
 			c, _, err := newKubeClient(gf.kubeconfig)
@@ -393,9 +407,9 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 
 	cmd.Flags().StringVar(&baseNamespace, "base-namespace", "", "Namespace of baseline staging workloads (defaults to --namespace)")
 	cmd.Flags().StringVarP(&targetService, "service", "s", "", "Target baseline Deployment/StatefulSet name (single-service shorthand)")
-	cmd.Flags().StringVarP(&image, "image", "i", "", "Container image tag or digest (single-service shorthand)")
+	cmd.Flags().StringVarP(&image, "image", "i", "", "Optional container image tag or digest (single-service shorthand; inherits baseline image when omitted)")
 	cmd.Flags().StringVar(&containerName, "container", "", "Optional container name in multi-container pods")
-	cmd.Flags().StringArrayVar(&swaps, "swap", nil, "Swap a service: <service>=<image>[,route=<httpRoute>][,mesh[=true|false]][,container=<name>][,subdomain=<prefix>][,kind=StatefulSet][,svc=<serviceName>] (repeatable)")
+	cmd.Flags().StringArrayVar(&swaps, "swap", nil, "Swap or clone a service: <service>[=<image>][,route=<httpRoute>][,mesh[=true|false]][,container=<name>][,subdomain=<prefix>][,kind=StatefulSet][,svc=<serviceName>][,profile=<name>] (repeatable; omit =<image> to inherit baseline image)")
 	cmd.Flags().StringVar(&routingMode, "routing-mode", "both", "Routing mode: header, subdomain, both, or proxy")
 	cmd.Flags().StringVar(&headerName, "header-name", "x-preview-id", "Routing HTTP header name")
 	cmd.Flags().StringVar(&headerValue, "header-value", "", "Routing HTTP header value (defaults to preview name)")

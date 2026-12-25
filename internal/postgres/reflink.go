@@ -112,6 +112,23 @@ BEGIN
     JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
       AND c.relkind IN ('r','p','v','m','S','f')
+      AND NOT (
+        c.relkind = 'S' AND EXISTS (
+          SELECT 1
+          FROM pg_depend d
+          WHERE d.classid = 'pg_class'::regclass
+            AND d.objid = c.oid
+            AND d.refclassid = 'pg_class'::regclass
+            AND d.deptype IN ('a', 'i')
+        )
+      )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM pg_depend d
+        WHERE d.classid = 'pg_class'::regclass
+          AND d.objid = c.oid
+          AND d.deptype = 'e'
+      )
   LOOP
     IF rec.relkind IN ('r','p','f') THEN
       EXECUTE format('ALTER TABLE %I.%I OWNER TO %I', rec.nspname, rec.relname, target_role);
@@ -129,6 +146,13 @@ BEGIN
     FROM pg_proc p
     JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+      AND NOT EXISTS (
+        SELECT 1
+        FROM pg_depend d
+        WHERE d.classid = 'pg_proc'::regclass
+          AND d.objid = p.oid
+          AND d.deptype = 'e'
+      )
   LOOP
     IF rec.prokind = 'p' THEN
       EXECUTE format('ALTER PROCEDURE %I.%I(%s) OWNER TO %I', rec.nspname, rec.proname, rec.args, target_role);
@@ -143,6 +167,13 @@ BEGIN
     JOIN pg_namespace n ON n.oid = t.typnamespace
     WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
       AND t.typtype IN ('e','d')
+      AND NOT EXISTS (
+        SELECT 1
+        FROM pg_depend d
+        WHERE d.classid = 'pg_type'::regclass
+          AND d.objid = t.oid
+          AND d.deptype = 'e'
+      )
   LOOP
     EXECUTE format('ALTER TYPE %I.%I OWNER TO %I', rec.nspname, rec.typname, target_role);
   END LOOP;
@@ -547,12 +578,21 @@ func (p *ReflinkProvisioner) buildSQLJob(
 	}
 	env = append(env, extraEnv...)
 
+	pgImg := p.postgresImage(opts.PodDefaults)
+	uid := postgresContainerUIDGID(pgImg)
+	runAsNonRoot := true
 	podSpec := corev1.PodSpec{
 		RestartPolicy: corev1.RestartPolicyNever,
+		SecurityContext: &corev1.PodSecurityContext{
+			RunAsNonRoot: &runAsNonRoot,
+			RunAsUser:    &uid,
+			RunAsGroup:   &uid,
+			FSGroup:      &uid,
+		},
 		Containers: []corev1.Container{
 			{
 				Name:    "psql",
-				Image:   p.postgresImage(opts.PodDefaults),
+				Image:   pgImg,
 				Command: []string{"/bin/sh", "-c", script},
 				Env:     env,
 			},

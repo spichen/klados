@@ -230,7 +230,9 @@ func buildRedisContainerCommand(spec *previewv1alpha1.RedisSpec, port int32, use
 	}
 
 	if !useAuth {
-		return nil, baseArgs, nil
+		// Invoke redis-server directly so the official image's docker-entrypoint.sh never attempts
+		// root chown/su-exec when Linux capabilities are dropped (P17).
+		return []string{"redis-server"}, baseArgs, nil
 	}
 
 	// Pass password from Secret via environment variable so it is not stored in plaintext in Deployment args (S5).
@@ -275,8 +277,18 @@ func (p *EphemeralProvisioner) Provision(ctx context.Context, c client.Client, p
 	selectorLabels := ephemeralSelectorLabels(preview.Name)
 	managedLabels := ephemeralManagedLabels(preview.Name)
 
+	// Run ephemeral Redis as non-root UID/GID 999 with matching fsGroup so it starts cleanly
+	// with all Linux capabilities dropped regardless of auth mode (P17).
+	redisUID := int64(999)
+	runAsNonRoot := true
 	cmd, args, env := buildRedisContainerCommand(spec, port, useAuth, EphemeralAuthSecretName(preview.Name))
 	podSpec := corev1.PodSpec{
+		SecurityContext: &corev1.PodSecurityContext{
+			RunAsNonRoot: &runAsNonRoot,
+			RunAsUser:    &redisUID,
+			RunAsGroup:   &redisUID,
+			FSGroup:      &redisUID,
+		},
 		Containers: []corev1.Container{
 			{
 				Name:      "redis",

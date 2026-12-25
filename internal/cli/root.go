@@ -64,6 +64,8 @@ func summarizePreview(p *previewv1alpha1.PreviewEnvironment) PreviewSummary {
 		}
 		targetService = strings.Join(names, ",")
 		image = svcs[0].Image
+	} else if image == "" && len(svcs) > 0 {
+		image = svcs[0].Image
 	}
 
 	s := PreviewSummary{

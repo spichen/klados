@@ -261,3 +261,62 @@ func TestArch_EphemeralMultiDBNamingConsistencyAndRestartRecovery(t *testing.T) 
 		t.Fatalf("expected init Job recreated after ephemeral Postgres pod restart, got %+v err=%v", res2, err)
 	}
 }
+
+func TestGap_P14_P16_P17_SerialIdentityExclusionPgmigrationsAndNonRootPostgres(t *testing.T) {
+	// P14: reflinkCreateScript must skip table-owned sequences (serial & GENERATED AS IDENTITY, deptype IN ('a', 'i'))
+	// and extension-owned objects (deptype = 'e').
+	for _, needle := range []string{
+		"FROM pg_depend d",
+		"d.deptype IN ('a', 'i')",
+		"d.deptype = 'e'",
+	} {
+		if !strings.Contains(reflinkCreateScript, needle) {
+			t.Fatalf("CRITICAL (P14): expected %q in reflinkCreateScript to skip serial/identity and extension-owned objects", needle)
+		}
+	}
+
+	// P16: ephemeralInitScript must include pgmigrations (node-pg-migrate default).
+	if !strings.Contains(ephemeralInitScript, "'pgmigrations'") {
+		t.Fatalf("expected 'pgmigrations' in built-in migration tables in ephemeralInitScript (P16)")
+	}
+
+	// P17: ephemeral Postgres Deployment and SQL helper Jobs must run as non-root postgres UID/GID with matching FSGroup
+	// so official Postgres images skip root chown/su-exec when capabilities are dropped.
+	if got := postgresContainerUIDGID("postgres:18-alpine"); got != 70 {
+		t.Fatalf("expected UID 70 for alpine postgres, got %d", got)
+	}
+	if got := postgresContainerUIDGID("postgres:18"); got != 999 {
+		t.Fatalf("expected UID 999 for Debian postgres, got %d", got)
+	}
+
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	_ = appsv1.AddToScheme(scheme)
+	_ = batchv1.AddToScheme(scheme)
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&appsv1.Deployment{}, &batchv1.Job{}).Build()
+
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-nonroot", Namespace: "staging"},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			Postgres: &previewv1alpha1.PostgresSpec{
+				Mode:     previewv1alpha1.PostgresModeEphemeralSchema,
+				CopyMode: previewv1alpha1.PostgresCopyModeEmpty,
+			},
+		},
+	}
+	if _, err := ProvisionAll(context.Background(), c, preview, Options{Scheme: scheme}); err != nil {
+		t.Fatalf("ProvisionAll: %v", err)
+	}
+	pgDep := &appsv1.Deployment{}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "staging", Name: "pg-ephem-pr-nonroot"}, pgDep); err != nil {
+		t.Fatalf("get ephemeral postgres deployment: %v", err)
+	}
+	sc := pgDep.Spec.Template.Spec.SecurityContext
+	if sc == nil || sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot ||
+		sc.RunAsUser == nil || *sc.RunAsUser != 70 ||
+		sc.RunAsGroup == nil || *sc.RunAsGroup != 70 ||
+		sc.FSGroup == nil || *sc.FSGroup != 70 {
+		t.Fatalf("CRITICAL (P17): expected non-root UID/GID/FSGroup 70 on alpine ephemeral Postgres pod, got %+v", sc)
+	}
+}

@@ -40,10 +40,23 @@ func hookCompletionKey(phase, hookName string, generation int64, runPolicy strin
 	return fmt.Sprintf("%s:%s", phase, hookName)
 }
 
+// isReservedHookEnv identifies Klados-managed hook environment variables that neither
+// callers nor hook definitions may overwrite or remove (S9).
+func isReservedHookEnv(name string) bool {
+	switch name {
+	case "PREVIEW_ID", "PREVIEW_NAMESPACE", "BASE_NAMESPACE",
+		"KLADOS_HOOK_PHASE", "KLADOS_HOOK_NAME",
+		"KLADOS_OUTPUT_FILE", "KLADOS_OUTPUT_SECRET":
+		return true
+	}
+	return strings.HasPrefix(name, "KLADOS_PVC_")
+}
+
 // reconcileHooks runs a slice of HookJobSpecs sequentially in baseNamespace (X1).
 // Completed hooks are recorded in preview.Status.CompletedHooks so Once hooks never re-run
 // after Kubernetes ttlSecondsAfterFinished garbage-collects their finished Job (X3).
 // extraEnv injects pre-created ephemeral PVC names (KLADOS_PVC_<VOL>) into hook containers (X4).
+// profileHookNames identifies hooks sourced from ServiceProfiles so caller envOverrides are never applied to them (S9).
 func reconcileHooks(
 	ctx context.Context,
 	c client.Client,
@@ -55,6 +68,7 @@ func reconcileHooks(
 	hasPreviewSecret bool,
 	completedHooks []string,
 	extraEnv map[string]string,
+	profileHookNames map[string]struct{},
 ) (bool, map[string]string, []string, string, error) {
 	if len(hooks) == 0 {
 		return true, nil, nil, "", nil
@@ -85,7 +99,8 @@ func reconcileHooks(
 		existing := &batchv1.Job{}
 		err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: jobName}, existing)
 		if apierrors.IsNotFound(err) {
-			job := buildHookJob(ns, jobName, phase, preview, h, hasPreviewSecret, extraEnv, defaults, scheme)
+			_, isProfileHook := profileHookNames[phase+":"+h.Name]
+			job := buildHookJob(ns, jobName, phase, preview, h, hasPreviewSecret, isProfileHook, extraEnv, defaults, scheme)
 			if createErr := c.Create(ctx, job); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
 				return false, collectedOutputs, newlyCompleted, "", fmt.Errorf("create %s hook job %s: %w", phase, jobName, createErr)
 			}
@@ -226,6 +241,7 @@ func buildHookJob(
 	preview *previewv1alpha1.PreviewEnvironment,
 	h previewv1alpha1.HookJobSpec,
 	hasPreviewSecret bool,
+	isProfileHook bool,
 	extraEnv map[string]string,
 	defaults *poddefaults.Config,
 	scheme *runtime.Scheme,
@@ -259,10 +275,20 @@ func buildHookJob(
 			env = applyEnvOverride(env, previewv1alpha1.EnvVarOverride{Name: k, Value: extraEnv[k]})
 		}
 	}
-	for _, ov := range preview.Spec.EnvOverrides {
-		env = applyEnvOverride(env, ov)
+	// Never apply caller preview.Spec.EnvOverrides to platform hooks sourced from a ServiceProfile,
+	// and never allow overriding or removing reserved Klados built-in env vars such as PREVIEW_ID (S9).
+	if !isProfileHook {
+		for _, ov := range preview.Spec.EnvOverrides {
+			if isReservedHookEnv(ov.Name) {
+				continue
+			}
+			env = applyEnvOverride(env, ov)
+		}
 	}
 	for _, ov := range h.Env {
+		if isReservedHookEnv(ov.Name) {
+			continue
+		}
 		env = applyEnvOverride(env, ov)
 	}
 

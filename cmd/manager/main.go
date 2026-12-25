@@ -72,8 +72,8 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 	fs.StringVar(&watchNamespace, "watch-namespace", "", "Optional single namespace to watch (defaults to all namespaces).")
 
 	// Security & quota policy flags (S1, S2, W9).
-	fs.StringVar(&allowedImageRegistries, "allowed-image-registries", "", "Comma-separated image registry prefixes allowed for preview workloads, DB/Redis helpers, and hooks (empty = allow all unless --require-image-allowlist or KladosPolicy sets one).")
-	fs.BoolVar(&requireImageAllowlist, "require-image-allowlist", false, "Fail closed and reject PreviewEnvironments unless allowed image registries are configured via --allowed-image-registries, KladosClusterPolicy, or KladosPolicy (S1).")
+	fs.StringVar(&allowedImageRegistries, "allowed-image-registries", "", "Comma-separated image registry prefixes allowed for preview workloads, DB/Redis helpers, and hooks (required by default unless --require-image-allowlist=false or a KladosPolicy/KladosClusterPolicy sets one).")
+	fs.BoolVar(&requireImageAllowlist, "require-image-allowlist", true, "Fail closed and reject PreviewEnvironments unless allowed image registries are configured via --allowed-image-registries, KladosClusterPolicy, or KladosPolicy (default true - S1).")
 	fs.StringVar(&allowedServices, "allowed-services", "", "Comma-separated allowlist of service names (or ns/service) permitted to be cloned (empty = allow all).")
 	fs.StringVar(&deniedServices, "denied-services", "", "Comma-separated denylist of service names (or ns/service) that must never be cloned.")
 	fs.BoolVar(&allowCrossNamespace, "allow-cross-namespace", false, "Allow spec.baseNamespace to differ from PreviewEnvironment metadata.namespace.")

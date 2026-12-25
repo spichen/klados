@@ -26,6 +26,9 @@ type ResolvedPreview struct {
 	// ServiceProfiles so they are ALWAYS applied LAST on every container & initContainer,
 	// preventing callers from bypassing them via services[].containers[].envOverrides (S7).
 	LockedEnvOverrides map[string][]previewv1alpha1.EnvVarOverride
+	// ProfileHookNames tracks "<phase>:<hookName>" keys for hooks originating from ServiceProfiles
+	// so caller preview.Spec.EnvOverrides are never injected into platform-defined hooks (S9).
+	ProfileHookNames map[string]struct{}
 	// CallerHadCustomHooks / CallerHadCustomVolumes track caller-provided fields before profile merge
 	// so KladosPolicy.BlockCustomHooks / BlockCustomVolumeOverrides allow profile hooks while blocking caller ones.
 	CallerHadCustomHooks   bool
@@ -44,6 +47,7 @@ func resolvePreviewWithProfiles(
 	resolved := &ResolvedPreview{
 		MatchedProfiles:    make(map[string]*previewv1alpha1.ServiceProfile),
 		LockedEnvOverrides: make(map[string][]previewv1alpha1.EnvVarOverride),
+		ProfileHookNames:   make(map[string]struct{}),
 	}
 
 	if preview.Spec.Hooks != nil && (len(preview.Spec.Hooks.PreProvision) > 0 || len(preview.Spec.Hooks.PostTeardown) > 0) {
@@ -97,9 +101,10 @@ func resolvePreviewWithProfiles(
 		}
 
 		// Enforce per-profile image registry allowlist (S1).
+		// Empty callerSvc.Image inherits the baseline workload's existing image.
 		if len(profile.Spec.AllowedImageRegistries) > 0 {
 			pol := &PolicyConfig{AllowedImageRegistries: profile.Spec.AllowedImageRegistries}
-			if !pol.isImageAllowed(callerSvc.Image) {
+			if callerSvc.Image != "" && !pol.isImageAllowed(callerSvc.Image) {
 				return nil, "ImageNotAllowed", fmt.Errorf("image %q violates ServiceProfile %s/%s allowedImageRegistries %v",
 					callerSvc.Image, ns, profile.Name, profile.Spec.AllowedImageRegistries)
 			}
@@ -138,7 +143,7 @@ func resolvePreviewWithProfiles(
 			resolved.Postgres = mergePostgresSpecs(resolved.Postgres, profile.Spec.Postgres, expandedTargetNames, locked)
 		}
 
-		// Merge profile Redis settings (e.g. extra envVarNames like TENANT_PURGE_REDIS_URL).
+		// Merge profile Redis settings (e.g. extra envVarNames like JOBS_REDIS_URL).
 		if profile.Spec.Redis != nil {
 			if locked && profile.Spec.Redis.IsEnabled() && preview.Spec.Redis != nil && preview.Spec.Redis.Enabled != nil && !*preview.Spec.Redis.Enabled {
 				return nil, "ProfileOverrideLocked", fmt.Errorf("ServiceProfile %s/%s locks Redis isolation; caller cannot set spec.redis.enabled=false", ns, profile.Name)
@@ -146,8 +151,15 @@ func resolvePreviewWithProfiles(
 			resolved.Redis = mergeRedisSpecs(resolved.Redis, profile.Spec.Redis, locked)
 		}
 
-		// Merge profile lifecycle hooks (e.g. Agent Substrate teardown).
+		// Merge profile lifecycle hooks (e.g. external resource teardown) and record their names
+		// so caller preview.Spec.EnvOverrides cannot tamper with platform hook environments (S9).
 		if profile.Spec.Hooks != nil {
+			for _, h := range profile.Spec.Hooks.PreProvision {
+				resolved.ProfileHookNames["pre:"+h.Name] = struct{}{}
+			}
+			for _, h := range profile.Spec.Hooks.PostTeardown {
+				resolved.ProfileHookNames["post:"+h.Name] = struct{}{}
+			}
 			resolved.Hooks = mergeHooksSpecs(resolved.Hooks, profile.Spec.Hooks, locked)
 		}
 	}

@@ -218,3 +218,44 @@ func TestEphemeralProvisioner_RefusesToOverwriteOrDeleteNonOwnedResources(t *tes
 		t.Fatalf("expected non-Klados Deployment to survive Teardown: %v", err)
 	}
 }
+
+func TestGap_P17_EphemeralRedisNonRootAndDirectCommandWithoutAuth(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	_ = appsv1.AddToScheme(scheme)
+	_ = networkingv1.AddToScheme(scheme)
+	_ = previewv1alpha1.AddToScheme(scheme)
+
+	authOff := false
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&appsv1.Deployment{}).Build()
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "mr-noauth", Namespace: "staging"},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			Redis: &previewv1alpha1.RedisSpec{
+				Mode: previewv1alpha1.RedisModeEphemeral,
+				Auth: &authOff,
+			},
+		},
+	}
+
+	prov := &EphemeralProvisioner{Scheme: scheme}
+	if _, err := prov.Provision(context.Background(), c, preview); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	dep := &appsv1.Deployment{}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "staging", Name: "redis-prev-mr-noauth"}, dep); err != nil {
+		t.Fatalf("get redis deployment: %v", err)
+	}
+	sc := dep.Spec.Template.Spec.SecurityContext
+	if sc == nil || sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot ||
+		sc.RunAsUser == nil || *sc.RunAsUser != 999 ||
+		sc.RunAsGroup == nil || *sc.RunAsGroup != 999 ||
+		sc.FSGroup == nil || *sc.FSGroup != 999 {
+		t.Fatalf("CRITICAL (P17): expected non-root UID/GID/FSGroup 999 on ephemeral Redis pod, got %+v", sc)
+	}
+	ctr := dep.Spec.Template.Spec.Containers[0]
+	if len(ctr.Command) != 1 || ctr.Command[0] != "redis-server" {
+		t.Fatalf("CRITICAL (P17): expected direct [redis-server] command when auth=false to bypass root entrypoint, got %v", ctr.Command)
+	}
+}

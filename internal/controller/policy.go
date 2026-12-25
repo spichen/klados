@@ -238,7 +238,8 @@ func (p *PolicyConfig) ValidateResolved(
 			if !checker.isServiceAllowed(preview.Spec.BaseNamespace, svc.TargetService) {
 				return "ServiceNotAllowed", fmt.Errorf("service %s/%s is not permitted by Klados policy", preview.Spec.BaseNamespace, svc.TargetService)
 			}
-			if !checker.isImageAllowed(svc.Image) {
+			// Empty svc.Image inherits the baseline workload's existing image.
+			if svc.Image != "" && !checker.isImageAllowed(svc.Image) {
 				return "ImageNotAllowed", fmt.Errorf("image %q for service %q is not in allowed registries %v", svc.Image, svc.TargetService, pol.AllowedImageRegistries)
 			}
 			for _, co := range svc.Containers {

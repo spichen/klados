@@ -32,7 +32,7 @@ func TestHooks_OnUpdateFailuresOutputsAndCleanup(t *testing.T) {
 	}
 
 	// Empty hooks -> done
-	done, _, _, _, err := reconcileHooks(ctx, fake.NewClientBuilder().WithScheme(scheme).Build(), scheme, nil, preview, "pre", nil, false, nil, nil)
+	done, _, _, _, err := reconcileHooks(ctx, fake.NewClientBuilder().WithScheme(scheme).Build(), scheme, nil, preview, "pre", nil, false, nil, nil, nil)
 	if err != nil || !done {
 		t.Fatalf("empty hooks failed: %v %v", done, err)
 	}
@@ -76,14 +76,14 @@ func TestHooks_OnUpdateFailuresOutputsAndCleanup(t *testing.T) {
 
 	_, _, _, _, err = reconcileHooks(ctx, c, scheme, nil, preview, "pre",
 		[]previewv1alpha1.HookJobSpec{{Name: "fail-hook", Image: "img:h", ContinueOnFailure: false}},
-		false, nil, nil)
+		false, nil, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "failed") {
 		t.Fatalf("expected failed hook error, got %v", err)
 	}
 
 	done, outputs, newly, _, err := reconcileHooks(ctx, c, scheme, nil, preview, "pre",
 		[]previewv1alpha1.HookJobSpec{{Name: "fail-hook", Image: "img:h", ContinueOnFailure: true}},
-		false, nil, nil)
+		false, nil, nil, nil)
 	if err != nil || !done || len(newly) != 1 || outputs["BIG_KEY"] != "big-val" || outputs["STR_KEY"] != "str-val" {
 		t.Fatalf("ContinueOnFailure hook failed: done=%v newly=%v out=%v err=%v", done, newly, outputs, err)
 	}

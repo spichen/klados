@@ -456,7 +456,7 @@ func TestBugFixes_B1_B4_B6_B7_B10_RoutingStatefulSetAndURLs(t *testing.T) {
 	// S7: Hook Job applies hardened pod security context & disables SA token automount by default.
 	hookJob := buildHookJob("staging", "prev-hook-pre-pr-bag-init", "pre", preview, previewv1alpha1.HookJobSpec{
 		Name: "init", Image: "ghcr.io/myorg/cli:1",
-	}, false, nil, nil, scheme)
+	}, false, false, nil, nil, scheme)
 	if hookJob.Spec.Template.Spec.AutomountServiceAccountToken == nil || *hookJob.Spec.Template.Spec.AutomountServiceAccountToken {
 		t.Fatalf("expected AutomountServiceAccountToken=false on default hook job")
 	}

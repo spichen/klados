@@ -195,8 +195,8 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	swappedSvcHosts := make(map[string]string, len(services))
 
 	for _, svc := range services {
-		if svc.TargetService == "" || svc.Image == "" {
-			return r.failPreview(ctx, preview, "InvalidSpec", "each service entry requires targetService and image")
+		if svc.TargetService == "" {
+			return r.failPreview(ctx, preview, "InvalidSpec", "each service entry requires targetService")
 		}
 		bw, bwErr := fetchBaselineWorkload(ctx, r.Client, ns, svc)
 		if bwErr != nil {
@@ -418,11 +418,11 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return r.failPreview(ctx, preview, "WorkloadError", pvcErr.Error())
 	}
 
-	// 10. Run preProvision lifecycle hooks (X1, X3, X4) and collect dynamic key/value outputs into preview Secret & ConfigMaps!
+	// 10. Run preProvision lifecycle hooks (X1, X3, X4, S9) and collect dynamic key/value outputs into preview Secret & ConfigMaps!
 	if resolved.Hooks != nil && len(resolved.Hooks.PreProvision) > 0 {
 		hooksDone, hookOutputs, newlyCompleted, hookMsg, hookErr := reconcileHooks(
 			ctx, r.Client, r.Scheme, r.PodDefaults, preview, "pre",
-			resolved.Hooks.PreProvision, hasSecret, preview.Status.CompletedHooks, pvcEnvs,
+			resolved.Hooks.PreProvision, hasSecret, preview.Status.CompletedHooks, pvcEnvs, resolved.ProfileHookNames,
 		)
 		if len(newlyCompleted) > 0 {
 			preview.Status.CompletedHooks = mergeUniqueStrings(preview.Status.CompletedHooks, newlyCompleted)
@@ -544,11 +544,15 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			preview.Status.PreviewURL = rInfo.PreviewURL
 			primaryURLSet = true
 		}
+		statusImage := svc.Image
+		if statusImage == "" {
+			statusImage = baselineWorkloads[svc.TargetService].primaryImage(svc.ContainerName)
+		}
 		svcStatuses = append(svcStatuses, previewv1alpha1.ServiceStatus{
 			TargetService: svc.TargetService,
 			WorkloadKind:  baselineWorkloads[svc.TargetService].Kind,
 			WorkloadName:  preview.WorkloadNameFor(svc.TargetService),
-			Image:         svc.Image,
+			Image:         statusImage,
 			Ready:         svcReadyMap[svc.TargetService],
 			Message:       svcDiagMap[svc.TargetService],
 			PreviewURL:    rInfo.PreviewURL,
@@ -658,12 +662,16 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		return ctrl.Result{}, fmt.Errorf("cleanup workloads: %w", err)
 	}
 
-	// 3. Run postTeardown hooks (X1, X3, X4) while preview PVCs, Secret (with dynamic preProvision outputs), DB, and Redis still exist.
+	// 3. Run postTeardown hooks (X1, X3, X4, S9) while preview PVCs, Secret (with dynamic preProvision outputs), DB, and Redis still exist.
 	if effectiveHooks != nil && len(effectiveHooks.PostTeardown) > 0 {
 		teardownPVCEnvs := collectPreviewPVCEnvVars(preview, effectiveServices)
+		var profileHookNames map[string]struct{}
+		if resolved != nil {
+			profileHookNames = resolved.ProfileHookNames
+		}
 		hooksDone, _, newlyCompleted, hookMsg, hookErr := reconcileHooks(
 			ctx, r.Client, r.Scheme, r.PodDefaults, preview, "post",
-			effectiveHooks.PostTeardown, true, preview.Status.CompletedHooks, teardownPVCEnvs,
+			effectiveHooks.PostTeardown, true, preview.Status.CompletedHooks, teardownPVCEnvs, profileHookNames,
 		)
 		if len(newlyCompleted) > 0 {
 			preview.Status.CompletedHooks = mergeUniqueStrings(preview.Status.CompletedHooks, newlyCompleted)
