@@ -113,7 +113,7 @@
   if (simRoot) {
     const state = {
       swapped: { api: true, billing: true, worker: false },
-      mode: 'preview', // 'preview' | 'staging'
+      mode: 'preview', // 'preview' | 'baseline'
       pruned: false,
       animating: false
     };
@@ -180,7 +180,7 @@
       el('wire-worker-redis').style.opacity = workerSwap ? '0.95' : '0';
 
       // Prune button label
-      pruneBtn.textContent = state.pruned ? 'Sprout PR #42' : 'Merge & prune';
+      pruneBtn.textContent = state.pruned ? 'Restore PR #42' : 'Merge and prune';
 
       // Metrics
       const savedPct = Math.round(((TOTAL_SERVICES - activeCount) / TOTAL_SERVICES) * 100);
@@ -191,8 +191,8 @@
       if (state.pruned) {
         traceOut.innerHTML =
           '<span class="trace-pill trace-pill-neutral">pr-42 pruned</span>' +
-          '<span>Preview pods, Postgres branch &amp; ephemeral Redis cleanly removed.</span>';
-      } else if (!hasBranch || state.mode === 'staging') {
+          '<span>Preview pods, PostgreSQL branch, and ephemeral Redis removed.</span>';
+      } else if (!hasBranch || state.mode === 'baseline') {
         traceOut.innerHTML =
           '<span class="trace-pill trace-pill-neutral">baseline cluster</span>' +
           '<span>Gateway → api → billing → auth → baseline-pg (untouched)</span>';

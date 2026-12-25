@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>klados — Ephemeral preview environments for Kubernetes</title>
-  <meta name="description" content="Ephemeral preview environments for Kubernetes. Swap only the services you changed—with isolated Postgres branches and clean Redis—right inside your existing cluster." />
+  <title>Klados: Ephemeral preview environments for Kubernetes</title>
+  <meta name="description" content="Ephemeral preview environments for Kubernetes. Swap only the services you changed—with isolated PostgreSQL branches and clean Redis—inside your shared cluster." />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -75,12 +75,12 @@
           </h1>
 
           <p class="hero-lead">
-            Spin up isolated preview environments in seconds. Klados swaps only the services you changed—complete with branched Postgres and clean Redis—right inside your existing cluster.
+            Create isolated preview environments in seconds. Klados swaps only the services you changed—with branched PostgreSQL and clean Redis—inside your shared cluster.
           </p>
 
-          <div class="hero-cmd" data-copy-text="klados up pr-42 -s api --wait --json">
+          <div class="hero-cmd" data-copy-text="klados up pr-42 --swap api=registry.example.com/org/api:pr-42 --wait --json">
             <span class="hero-cmd-prompt">$</span>
-            <code>klados up pr-42 -s api --wait --json</code>
+            <code>klados up pr-42 --swap api=registry.example.com/org/api:pr-42 --wait</code>
             <button type="button" class="copy-inline">Copy</button>
           </div>
 
@@ -96,7 +96,7 @@
             </span>
             <span>
               <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5l3.5 3.5 7.5-8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              Zero agents on live pods
+              No agents on live pods
             </span>
             <span>
               <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5l3.5 3.5 7.5-8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -126,11 +126,11 @@
             <circle cx="464" cy="296" r="4" fill="#E29D26"/>
             <circle cx="76" cy="304" r="3.5" fill="#141923" opacity="0.22"/>
 
-            <!-- STAGING TRUNK RAIL (Bottom architectural conduit) -->
+            <!-- BASELINE TRUNK RAIL (Bottom architectural conduit) -->
             <g id="hero-trunk">
               <!-- Ground shadow -->
               <ellipse cx="264" cy="402" rx="200" ry="14" fill="#141923" opacity="0.09"/>
-              <!-- Main staging pipe -->
+              <!-- Main baseline pipe -->
               <rect x="38" y="362" width="446" height="22" rx="11" fill="#141923"/>
               <path d="M52 369 H470" stroke="#3B4559" stroke-width="2.5" stroke-linecap="round"/>
 
@@ -181,7 +181,7 @@
               <path d="M174 252 C158 294, 162 350, 200 364 C236 376, 286 372, 306 344 C324 318, 316 270, 294 244 Z" fill="#FFFBF5" stroke="#141923" stroke-width="3.2" stroke-linejoin="round"/>
               <!-- Soft belly patch -->
               <ellipse cx="238" cy="316" rx="38" ry="34" fill="#F6EBDD"/>
-              <!-- Little seated feet resting on staging trunk -->
+              <!-- Little seated feet resting on baseline trunk -->
               <ellipse cx="198" cy="364" rx="18" ry="11" fill="#FFFBF5" stroke="#141923" stroke-width="3"/>
               <ellipse cx="272" cy="364" rx="18" ry="11" fill="#FFFBF5" stroke="#141923" stroke-width="3"/>
 
@@ -307,9 +307,9 @@
       <div class="container">
         <div class="stage-header">
           <div>
-            <div class="stage-kicker">Interactive Simulator</div>
-            <h2>Watch a branch come alive.</h2>
-            <p>Toggle which services your pull request changes, then fire a request. Everything untouched stays shared on the baseline cluster.</p>
+            <div class="stage-kicker">Interactive simulator</div>
+            <h2>Watch a branch come alive</h2>
+            <p>Toggle which services your pull request changes, then send a request. Everything untouched stays shared on the baseline cluster.</p>
           </div>
         </div>
 
@@ -331,11 +331,11 @@
 
             <div class="sim-group">
               <div class="sim-mode-toggle" role="group" aria-label="Request target">
-                <button type="button" class="mode-btn" data-mode="staging">Baseline</button>
+                <button type="button" class="mode-btn" data-mode="baseline">Baseline</button>
                 <button type="button" class="mode-btn active" data-mode="preview">PR #42</button>
               </div>
               <button type="button" class="sim-action-btn sim-send" id="sim-send-btn">Send request ↗</button>
-              <button type="button" class="sim-action-btn sim-prune" id="sim-prune-btn">Merge &amp; prune</button>
+              <button type="button" class="sim-action-btn sim-prune" id="sim-prune-btn">Merge and prune</button>
             </div>
           </div>
 
@@ -366,7 +366,7 @@
               <!-- Client -> Gateway -->
               <path id="wire-client-gw" class="sim-wire" d="M 118 156 L 164 156" stroke="#475569" stroke-width="2.2"/>
 
-              <!-- Gateway -> api (staging) -->
+              <!-- Gateway -> api (baseline) -->
               <path id="wire-gw-api-base" class="sim-wire" d="M 250 144 C 272 144, 272 90, 304 90" stroke="#475569" stroke-width="2"/>
               <!-- Gateway -> api (pr-42) -->
               <path id="wire-gw-api-prev" class="sim-wire" d="M 250 168 C 272 168, 272 242, 304 242" stroke="#2DD4A0" stroke-width="2.2"/>
@@ -385,7 +385,7 @@
               <!-- billing (prev) -> auth (shared!) -->
               <path id="wire-bill-prev-auth" class="sim-wire" d="M 616 232 C 638 232, 638 102, 658 102" stroke="#FF6252" stroke-width="2" stroke-dasharray="5 4"/>
 
-              <!-- auth -> staging DB -->
+              <!-- auth -> baseline DB -->
               <path id="wire-auth-db-base" class="sim-wire" d="M 776 90 L 814 90" stroke="#475569" stroke-width="1.8"/>
               <!-- billing (prev) -> branched DB & Redis -->
               <path id="wire-prev-state" class="sim-wire" d="M 616 250 C 696 250, 746 250, 814 242" stroke="#2DD4A0" stroke-width="2"/>
@@ -406,7 +406,7 @@
                 <text x="43" y="49" text-anchor="middle" fill="#98A3B6" font-family="JetBrains Mono, monospace" font-size="10">HTTPRoute</text>
               </g>
 
-              <!-- SHARED STAGING ROW -->
+              <!-- SHARED BASELINE ROW -->
               <g id="node-api-base" class="sim-node" transform="translate(304 60)">
                 <rect width="132" height="60" rx="10" fill="#181F2E" stroke="#3B4559" stroke-width="1.5"/>
                 <text x="66" y="27" text-anchor="middle" fill="#E2E8F0" font-family="JetBrains Mono, monospace" font-size="12.5" font-weight="600">api</text>
@@ -450,11 +450,11 @@
                 <text x="59" y="38" text-anchor="middle" fill="#A7F3D0" font-family="Plus Jakarta Sans, sans-serif" font-size="10">isolated queue</text>
               </g>
 
-              <!-- Isolated Postgres + Redis State -->
+              <!-- Isolated PostgreSQL and Redis state -->
               <g id="node-db-prev" class="sim-node" transform="translate(814 204)">
                 <rect width="132" height="44" rx="9" fill="#0D2234" stroke="#38BDF8" stroke-width="1.6"/>
                 <text x="66" y="19" text-anchor="middle" fill="#7DD3FC" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700">pg: prev_pr_42</text>
-                <text x="66" y="34" text-anchor="middle" fill="#94A3B8" font-family="Plus Jakarta Sans, sans-serif" font-size="9.5">CoW Postgres branch</text>
+                <text x="66" y="34" text-anchor="middle" fill="#94A3B8" font-family="Plus Jakarta Sans, sans-serif" font-size="9.5">CoW PostgreSQL branch</text>
               </g>
 
               <g id="node-redis-prev" class="sim-node" transform="translate(814 258)">
@@ -490,59 +490,59 @@
     <section id="why" class="section">
       <div class="container">
         <div class="section-kicker">Why Klados</div>
-        <h2 class="section-title">Everything a preview needs.<br />Nothing it doesn't.</h2>
+        <h2 class="section-title">Everything a preview needs,<br />nothing it doesn't</h2>
         <p class="section-sub">Built on standard Kubernetes primitives so platform teams stay in control and developers ship without waiting on shared environments.</p>
 
         <div class="pillars-grid">
           <article class="pillar">
             <div class="pillar-num">01 <span></span> PARTIAL SWAPS</div>
-            <h3>Deploy only what changed.</h3>
-            <p>Swap one microservice or five inside a single preview. Unchanged services keep serving from your baseline—no duplicated namespaces, no runaway cluster bills.</p>
+            <h3>Deploy only what changed</h3>
+            <p>Swap one microservice or five inside a single preview. Unchanged services keep serving from your baseline—no duplicated namespaces and no runaway cluster bills.</p>
           </article>
 
           <article class="pillar">
-            <div class="pillar-num">02 <span></span> REAL ISOLATED DATA</div>
-            <h3>Branched Postgres. Clean Redis.</h3>
-            <p>Every preview boots with a fast copy-on-write Postgres branch and its own clean Redis sandbox. Run schema migrations, background jobs, and destructive tests freely.</p>
+            <div class="pillar-num">02 <span></span> ISOLATED DATA</div>
+            <h3>Branched PostgreSQL and clean Redis</h3>
+            <p>Every preview starts with a copy-on-write PostgreSQL branch and its own clean Redis sandbox. Run schema migrations, background jobs, and destructive tests without affecting baseline data.</p>
           </article>
 
           <article class="pillar">
-            <div class="pillar-num">03 <span></span> ZERO HACKS</div>
-            <h3>Pure Kubernetes, no pod agents.</h3>
-            <p>Klados never injects privileged sidecars or socket interceptors into live baseline pods. Routing uses standard Gateway API and cleans itself up automatically on expiry.</p>
+            <div class="pillar-num">03 <span></span> STANDARD KUBERNETES</div>
+            <h3>No agents on baseline pods</h3>
+            <p>Klados doesn't inject privileged sidecars or socket interceptors into live baseline pods. Routing uses the standard Gateway API and cleans up automatically when the TTL expires.</p>
           </article>
         </div>
       </div>
     </section>
 
     <!-- ====================================================================
-         SECTION 4: BUILT FOR HUMANS & AI CODING AGENTS + PRUNING VIGNETTE
+         SECTION 4: BUILT FOR HUMANS AND AI CODING AGENTS + PRUNING VIGNETTE
          ==================================================================== -->
     <section class="section workflow-band">
       <div class="container workflow-grid">
         <div>
-          <div class="section-kicker">Developer &amp; Agent Experience</div>
-          <h2 class="section-title">One command from terminal, CI, or an AI agent.</h2>
-          <p class="section-sub">Deploy a preview, wait until healthy, and get back a live URL, routing header, and ready-to-run JSON in a single call.</p>
+          <div class="section-kicker">Developer and agent experience</div>
+          <h2 class="section-title">One command from your terminal, CI, or an AI agent</h2>
+          <p class="section-sub">Deploy a preview, wait until ready, and get a live URL, routing header, and structured JSON in a single call.</p>
 
           <ul class="check-list">
             <li>
               <span class="check-icon" aria-hidden="true">
                 <svg width="13" height="13" viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5l3.5 3.5 7.5-8" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </span>
-              <span><strong>Zero app code rewrites</strong> — maps directly to your existing database and Redis env vars.</span>
+              <span><strong>No application code rewrites:</strong> Maps directly to your database and Redis environment variables.</span>
             </li>
             <li>
               <span class="check-icon" aria-hidden="true">
                 <svg width="13" height="13" viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5l3.5 3.5 7.5-8" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </span>
-              <span><strong>Machine-readable output</strong> — coding agents can deploy, verify endpoints, stream logs, and tear down cleanly.</span>
+              <span><strong>Machine-readable output:</strong> Coding agents can deploy, verify endpoints, stream logs, and tear down previews cleanly.</span>
             </li>
             <li>
               <span class="check-icon" aria-hidden="true">
                 <svg width="13" height="13" viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5l3.5 3.5 7.5-8" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </span>
-              <span><strong>Automatic TTL pruning</strong> — when a PR merges or expires, pods, routes, DB branches, and Redis vanish cleanly.</span>
+              <span><strong>Automatic TTL cleanup:</strong> When a pull request merges or expires, pods, routes, database branches, and Redis instances are removed automatically.</span>
             </li>
           </ul>
 
@@ -597,28 +597,32 @@
           </div>
 
           <div class="term-panel active" data-term-panel="cli">
-<pre><span class="tok-dim"># Branch two services off your cluster with isolated state</span>
+<pre><span class="tok-dim"># Branch two services from your cluster with isolated state</span>
 <span class="tok-accent">$</span> <span class="tok-cmd">klados up</span> pr-42 <span class="tok-flag">--namespace</span> app \
-    <span class="tok-flag">--swap</span> api=ghcr.io/acme/api:pr-42 \
-    <span class="tok-flag">--swap</span> billing=ghcr.io/acme/billing:pr-42 \
+    <span class="tok-flag">--swap</span> api=registry.example.com/org/api:pr-42 \
+    <span class="tok-flag">--swap</span> billing=registry.example.com/org/billing:pr-42 \
     <span class="tok-flag">--wait</span>
 
-<span class="tok-key">✓</span> Preview <span class="tok-cmd">pr-42</span> is Ready <span class="tok-dim">(4.2s)</span>
-  URL      <span class="tok-str">https://pr-42.preview.acme.dev</span>
-  Header   <span class="tok-flag">x-preview-id: pr-42</span>
-  Database <span class="tok-key">prev_pr_42</span> <span class="tok-dim">(branched)</span>
-  Redis    <span class="tok-key">redis-pr-42</span> <span class="tok-dim">(ephemeral)</span>
-  Expires  <span class="tok-dim">in 24h</span></pre>
+Preview:   <span class="tok-cmd">app/pr-42</span>
+Phase:     <span class="tok-key">Ready</span>
+URL:       <span class="tok-str">https://pr-42.preview.example.com</span>
+Header:    <span class="tok-flag">x-preview-id: pr-42</span>
+Postgres:  <span class="tok-key">prev_pr_42</span> <span class="tok-dim">(clone)</span>
+Redis:     <span class="tok-key">redis-prev-pr-42</span> <span class="tok-dim">(ephemeral)</span>
+Expires:   <span class="tok-dim">2026-12-26T14:00:00Z</span></pre>
           </div>
 
           <div class="term-panel" data-term-panel="json">
-<pre><span class="tok-dim"># Run with --json for CI pipelines &amp; autonomous coding agents</span>
-<span class="tok-accent">$</span> <span class="tok-cmd">klados up</span> pr-42 <span class="tok-flag">-s</span> api <span class="tok-flag">--wait --json</span>
+<pre><span class="tok-dim"># Run with --json for CI pipelines and autonomous coding agents</span>
+<span class="tok-accent">$</span> <span class="tok-cmd">klados up</span> pr-42 <span class="tok-flag">--namespace</span> app \
+    <span class="tok-flag">--swap</span> api=registry.example.com/org/api:pr-42 \
+    <span class="tok-flag">--wait --json</span>
 
 {
   <span class="tok-key">"name"</span>: <span class="tok-str">"pr-42"</span>,
+  <span class="tok-key">"namespace"</span>: <span class="tok-str">"app"</span>,
   <span class="tok-key">"phase"</span>: <span class="tok-str">"Ready"</span>,
-  <span class="tok-key">"previewUrl"</span>: <span class="tok-str">"https://pr-42.preview.acme.dev"</span>,
+  <span class="tok-key">"previewUrl"</span>: <span class="tok-str">"https://pr-42.preview.example.com"</span>,
   <span class="tok-key">"routingHeader"</span>: <span class="tok-str">"x-preview-id: pr-42"</span>,
   <span class="tok-key">"postgresDatabase"</span>: <span class="tok-str">"prev_pr_42"</span>,
   <span class="tok-key">"expiresAt"</span>: <span class="tok-str">"2026-12-26T14:00:00Z"</span>
@@ -629,33 +633,33 @@
     </section>
 
     <!-- ====================================================================
-         SECTION 5: SIMPLE VISUAL CONTRAST (Zero Jargon Tables)
+         SECTION 5: SIMPLE VISUAL CONTRAST
          ==================================================================== -->
     <section class="section">
       <div class="container">
-        <div class="section-kicker">The Difference</div>
-        <h2 class="section-title">Why teams stop cloning namespaces.</h2>
+        <div class="section-kicker">The difference</div>
+        <h2 class="section-title">Why teams stop cloning namespaces</h2>
 
         <div class="contrast-grid">
           <div class="contrast-card contrast-old">
-            <span class="contrast-tag">The old way</span>
-            <h3>Full namespace per PR</h3>
+            <span class="contrast-tag">Full clones</span>
+            <h3>Full namespace per pull request</h3>
             <ul class="contrast-list">
-              <li><span class="mark-x">×</span> Duplicates every single microservice for a one-line change</li>
-              <li><span class="mark-x">×</span> 10–15 minute cold starts waiting on pods and database seeds</li>
+              <li><span class="mark-x">×</span> Duplicates every microservice for a one-line change</li>
+              <li><span class="mark-x">×</span> 10-15 minute cold starts waiting on pods and database seeds</li>
               <li><span class="mark-x">×</span> Multiplies your cluster compute bill by open pull requests</li>
-              <li><span class="mark-x">×</span> Forgotten preview namespaces linger until someone cleans up</li>
+              <li><span class="mark-x">×</span> Forgotten preview namespaces linger until someone deletes them</li>
             </ul>
           </div>
 
           <div class="contrast-card contrast-new">
             <span class="contrast-tag">With Klados</span>
-            <h3>Branch off your shared cluster</h3>
+            <h3>Branch from your shared cluster</h3>
             <ul class="contrast-list">
-              <li><span class="mark-ok">✓</span> Swaps only the changed service(s); everything else stays shared</li>
-              <li><span class="mark-ok">✓</span> Ready in seconds with copy-on-write Postgres and clean Redis</li>
-              <li><span class="mark-ok">✓</span> Runs on standard Kubernetes APIs with zero baseline pod hacks</li>
-              <li><span class="mark-ok">✓</span> Self-cleaning TTL prunes routes, pods, and state automatically</li>
+              <li><span class="mark-ok">✓</span> Swaps only the changed services; everything else stays shared</li>
+              <li><span class="mark-ok">✓</span> Ready in seconds with copy-on-write PostgreSQL and clean Redis</li>
+              <li><span class="mark-ok">✓</span> Runs on standard Kubernetes APIs with no baseline pod agents</li>
+              <li><span class="mark-ok">✓</span> Automatic TTL removes routes, pods, and state on expiry</li>
             </ul>
           </div>
         </div>
@@ -663,21 +667,21 @@
     </section>
 
     <!-- ====================================================================
-         SECTION 6: INSTALL & FINAL CTA
+         SECTION 6: INSTALL AND FINAL CTA
          ==================================================================== -->
     <section id="install" class="cta-section">
       <div class="container">
         <div class="cta-card">
-          <h2>Install Klados in 60 seconds.</h2>
-          <p>Drop the operator into any Kubernetes cluster, then sprout previews straight from your terminal or CI.</p>
+          <h2>Install Klados in 60 seconds</h2>
+          <p>Install the operator in any Kubernetes cluster, then create previews from your terminal or CI.</p>
 
           <div class="install-box terminal" data-term-tabs>
             <div class="terminal-bar">
               <div class="terminal-left">
                 <div class="terminal-dots"><span></span><span></span><span></span></div>
                 <div class="term-tabs" role="tablist" aria-label="Installation method">
-                  <button type="button" class="term-tab active" data-term="kubectl" role="tab">Operator · kubectl</button>
-                  <button type="button" class="term-tab" data-term="cli" role="tab">CLI · curl</button>
+                  <button type="button" class="term-tab active" data-term="kubectl" role="tab">Operator (kubectl)</button>
+                  <button type="button" class="term-tab" data-term="cli" role="tab">CLI (curl)</button>
                   <button type="button" class="term-tab" data-term="helm" role="tab">Helm</button>
                 </div>
               </div>
@@ -699,7 +703,7 @@
           </div>
 
           <div class="cta-actions">
-            <a href="docs.html" class="btn btn-primary">Read the Documentation</a>
+            <a href="docs.html" class="btn btn-primary">Read the documentation</a>
             <a href="https://github.com/spichen/klados" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">Star on GitHub</a>
           </div>
         </div>
@@ -723,12 +727,12 @@
           </svg>
           <span>klados</span>
         </a>
-        <span class="footer-etymology">κλάδος (kládos) — Greek for branch</span>
+        <span class="footer-etymology">κλάδος (kládos)—Greek for branch</span>
       </div>
       <div class="footer-links">
         <a href="docs.html">Documentation</a>
         <a href="docs.html#mesh-requirements">Architecture</a>
-        <a href="docs.html#cli-gitlab">CLI Reference</a>
+        <a href="docs.html#cli-gitlab">CLI reference</a>
         <a href="https://github.com/spichen/klados" target="_blank" rel="noopener noreferrer">GitHub</a>
       </div>
     </div>

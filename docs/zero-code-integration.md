@@ -1,12 +1,12 @@
-# Zero-Code Service Integration
+# Zero-code service integration
 
-You do **not** need to rewrite application business logic to adopt `klados`.
+You don't need to rewrite application business logic to adopt Klados.
 
 ---
 
-## 1. Custom Database, Split Connection & Multiple Redis Env Vars
+## Custom database, split connection, and multiple Redis environment variables
 
-Your services do not have to hardcode `DATABASE_URL` or `REDIS_URL`, and split Postgres connection variables are supported natively (in `PreviewEnvironment` or inside a `ServiceProfile`):
+Your services don't need to hardcode `DATABASE_URL` or `REDIS_URL`. Klados supports custom variable names, multiple URL variables, and split PostgreSQL connection variables in both `PreviewEnvironment` and `ServiceProfile` specifications:
 
 ```yaml
 spec:
@@ -17,7 +17,7 @@ spec:
       - name: core
         clusterRef: main-pg
         templateDatabase: core
-        services: ["oi-apps-core"]
+        services: ["api-service"]
         envVarName: DATABASE_URL
         envVarNames: ["MIGRATION_DATABASE_URL"]
         splitEnv:
@@ -31,28 +31,32 @@ spec:
     envVarName: REDIS_URL
     envVarNames:
       - BULLMQ_REDIS_URL
-      - TENANT_PURGE_REDIS_URL
+      - JOBS_REDIS_URL
 ```
 
-All injected DB/Redis/hook-output env vars are automatically applied to **init containers** as well as the main application container, so schema migration init containers always run against the preview database. You can also unset staging variables (`remove: true`) or inject secret/ConfigMap references (`valueFrom`) via `envOverrides`.
+All injected database, Redis, and hook-output environment variables apply automatically to init containers as well as the main application container, so schema migration init containers run against the preview database. You can also unset baseline variables (`remove: true`) or inject `Secret` or `ConfigMap` references (`valueFrom`) with `envOverrides`.
 
 ---
 
-## 2. W3C `baggage` & Header Propagation for Multi-Hop Cilium GAMMA Routing
+## W3C `baggage` and header propagation for multi-hop GAMMA routing
 
-For east-west multi-hop routing (`web` → `core` → unchanged service → `preview service`) via **Cilium GAMMA** (or Istio / Linkerd), the preview routing context must be forwarded across outbound HTTP/gRPC calls.
+For east-west multi-hop routing (`web` to `api` to an unchanged service to a preview service) with Cilium, Istio, or Linkerd GAMMA, your services must forward the preview routing context across outbound HTTP and gRPC calls.
 
-### Recommended: W3C `baggage` + OpenTelemetry Auto-Instrumentation
+### Recommended: W3C `baggage` with OpenTelemetry auto-instrumentation
+
 Enable `routing.useBaggage: true` (`--baggage`):
-- North-south `HTTPRoute`s, Cilium GAMMA `HTTPRoute`s, and `klados-proxy` all match and inject `baggage: klados-preview=<token>` using Gateway API `RegularExpression` matching (preserving any other baggage members).
-- OpenTelemetry SDKs (Node.js, Python, Go, Java, .NET) and the **OpenTelemetry Kubernetes Operator** already propagate `traceparent` and W3C `baggage` automatically when the standard composite `TraceContextPropagator` + `W3CBaggagePropagator` is enabled (`OTEL_PROPAGATORS=tracecontext,baggage`).
-- Because `klados-proxy` injects `baggage: klados-preview=<token>` on every request to `https://mr-42.preview.staging.example.com`, browsers need **no extension** and every downstream hop in Cilium GAMMA automatically routes to the right preview Service.
 
-### Alternative: Mesh-Free Direct Service URL Rewriting
-If you do not have a GAMMA mesh or header propagation on a subset of services, set `routing.rewriteServiceUrls: true` (`--rewrite-service-urls`). Klados rewrites plain env vars referencing swapped baseline Services (e.g. `http://core:8080`, `core.staging.svc`) directly to their preview Service (`core-mr-42`).
+- North-south `HTTPRoute` resources, GAMMA `HTTPRoute` resources, and `klados-proxy` all match and inject `baggage: klados-preview=<token>` using Gateway API `RegularExpression` matching while preserving other baggage items.
+- OpenTelemetry SDKs (Node.js, Python, Go, Java, and .NET) and the OpenTelemetry Kubernetes Operator propagate `traceparent` and W3C `baggage` automatically when the composite `TraceContextPropagator` and `W3CBaggagePropagator` are enabled (`OTEL_PROPAGATORS=tracecontext,baggage`).
+- Because `klados-proxy` injects `baggage: klados-preview=<token>` on every request to `https://pr-42.preview.example.com`, browsers need no extension and every downstream hop in the GAMMA mesh routes to the matching preview `Service`.
 
-### Alternative: Node.js `NODE_OPTIONS` Preload Script
-For Node.js services without OpenTelemetry, mount a preload script via `ConfigMap` and set `NODE_OPTIONS="--require /etc/klados/propagate.cjs"`:
+### Alternative: mesh-free service URL rewriting
+
+If your cluster doesn't run a GAMMA mesh or a subset of services doesn't propagate headers, set `routing.rewriteServiceUrls: true` (`--rewrite-service-urls`). Klados rewrites plain environment variables referencing swapped baseline `Service` resources (for example, `http://api-service:8080` or `api-service.app.svc`) directly to their preview `Service` (`api-service-pr-42`).
+
+### Alternative: Node.js `NODE_OPTIONS` preload script
+
+For Node.js services without OpenTelemetry, mount a preload script from a `ConfigMap` and set `NODE_OPTIONS="--require /etc/klados/propagate.cjs"` on your baseline `Deployment` resources (inherited automatically when Klados clones them):
 
 ```js
 // /etc/klados/propagate.cjs
