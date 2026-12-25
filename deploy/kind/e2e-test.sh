@@ -208,7 +208,7 @@ kubectl -n staging get deployment web-nx-pr-42
 kubectl -n staging get deployment api-nx-pr-42
 kubectl -n staging get deployment worker-nx-pr-42
 kubectl -n staging get deployment pg-ephem-nx-pr-42
-kubectl -n staging get secret pg-ephem-nx-pr-42-auth
+kubectl -n staging get secret pg-ephem-auth-nx-pr-42
 kubectl -n staging get networkpolicy pg-ephem-nx-pr-42
 kubectl -n staging get deployment redis-prev-nx-pr-42
 kubectl -n staging get secret redis-prev-nx-pr-42-auth
@@ -445,7 +445,7 @@ kubectl -n staging exec deploy/staging-pg -- env PGPASSWORD="${REFLINK_PASS}" \
   --timeout 180s \
   --json
 
-EPHEM_PASS=$(kubectl -n staging get secret pg-ephem-pg-schema-e2e-auth -o jsonpath='{.data.password}' | base64 -d)
+EPHEM_PASS=$(kubectl -n staging get secret pg-ephem-auth-pg-schema-e2e -o jsonpath='{.data.password}' | base64 -d)
 MIG_ROWS=$(kubectl -n staging exec deploy/pg-ephem-pg-schema-e2e -- env PGPASSWORD="${EPHEM_PASS}" \
   psql -h 127.0.0.1 -U klados -d app_template -tAc "SELECT name FROM public.pgmigrations;")
 assert_contains "${MIG_ROWS}" "001_init" "ephemeral-schema copies pgmigrations rows (P16)"

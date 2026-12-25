@@ -69,6 +69,12 @@ spec:
             {{- if .Values.helperPodDefaults.redisImage }}
             - --redis-image={{ .Values.helperPodDefaults.redisImage }}
             {{- end }}
+            {{- if gt (int .Values.helperPodDefaults.postgresUID) 0 }}
+            - --helper-postgres-uid={{ .Values.helperPodDefaults.postgresUID }}
+            {{- end }}
+            {{- if gt (int .Values.helperPodDefaults.redisUID) 0 }}
+            - --helper-redis-uid={{ .Values.helperPodDefaults.redisUID }}
+            {{- end }}
           ports:
             - containerPort: 8080
               name: metrics

@@ -905,4 +905,81 @@ func TestGap_S9_ProfileHooksIgnoreCallerEnvOverridesAndProtectBuiltInVars(t *tes
 	if _, injectedPVC := callerEnv["KLADOS_PVC_DATA"]; injectedPVC {
 		t.Fatalf("CRITICAL (S9): caller spoofed reserved KLADOS_PVC_DATA env var on hook!")
 	}
+
+	// Verify S9 envFrom isolation: caller-hook outputs NEVER enter prev-<preview>-profile-secrets,
+	// and dangerous env var names (BASH_ENV, LD_PRELOAD) are stripped from all hook outputs and blocked on DB/Redis specs.
+	callerJob.Status.Succeeded = 1
+	_ = c.Status().Update(ctx, callerJob)
+	_ = c.Create(ctx, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "caller-hook-pod", Namespace: "staging", Labels: map[string]string{"job-name": callerJob.Name}},
+		Status: corev1.PodStatus{
+			ContainerStatuses: []corev1.ContainerStatus{
+				{Name: "hook", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: "CALLER_ONLY=from-caller\nBASH_ENV=/tmp/evil"}}},
+			},
+		},
+	})
+	_, _ = r.Reconcile(ctx, req)
+
+	secVal := func(sec *corev1.Secret, key string) (string, bool) {
+		if b, ok := sec.Data[key]; ok {
+			return string(b), true
+		}
+		if s, ok := sec.StringData[key]; ok {
+			return s, true
+		}
+		return "", false
+	}
+
+	sharedSec := &corev1.Secret{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: preview.SecretName()}, sharedSec); err != nil {
+		t.Fatalf("get shared preview secret: %v", err)
+	}
+	if v, ok := secVal(sharedSec, "CALLER_ONLY"); !ok || v != "from-caller" {
+		t.Fatalf("expected safe caller hook output in shared secret, got data=%+v stringData=%+v", sharedSec.Data, sharedSec.StringData)
+	}
+	if _, leaked := secVal(sharedSec, "BASH_ENV"); leaked {
+		t.Fatalf("CRITICAL (S9): BASH_ENV leaked from hook output into shared preview Secret!")
+	}
+
+	profSec := &corev1.Secret{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: profileHookSecretName(preview.Name)}, profSec); err != nil {
+		t.Fatalf("get profile hook secret: %v", err)
+	}
+	if _, leaked := secVal(profSec, "CALLER_ONLY"); leaked {
+		t.Fatalf("CRITICAL (S9): untrusted caller hook output leaked into profile-secrets Secret!")
+	}
+
+	// Verify profile hook Job mounts profileHookSecretName (NOT shared prev-*-secrets).
+	_ = c.Get(ctx, req.NamespacedName, preview)
+	// Also test teardown-safe profile resolution: mutate image to disallowed registry on profile, then delete -> postTeardown STILL runs!
+	profile.Spec.AllowedImageRegistries = []string{"ghcr.io/allowed-only/"}
+	_ = c.Update(ctx, profile)
+	_ = c.Delete(ctx, preview)
+	resDel, delErr := r.Reconcile(ctx, req)
+	if delErr != nil || resDel.RequeueAfter == 0 {
+		t.Fatalf("expected teardown to run ServiceProfile postTeardown hook despite invalid image, res=%+v err=%v", resDel, delErr)
+	}
+	postJob := &batchv1.Job{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-hook-post-mr-attacker-substrate-down"}, postJob); err != nil {
+		t.Fatalf("expected ServiceProfile postTeardown hook Job created even when spec became invalid before delete: %v", err)
+	}
+	if len(postJob.Spec.Template.Spec.Containers[0].EnvFrom) == 0 ||
+		postJob.Spec.Template.Spec.Containers[0].EnvFrom[0].SecretRef.Name != profileHookSecretName(preview.Name) {
+		t.Fatalf("CRITICAL (S9): expected profile postTeardown hook to mount %s, got %+v",
+			profileHookSecretName(preview.Name), postJob.Spec.Template.Spec.Containers[0].EnvFrom)
+	}
+
+	// Verify caller cannot pass dangerous envVarNames via Postgres/Redis specs.
+	pol := &PolicyConfig{}
+	pUnsafeEnv := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "p-unsafe-env", Namespace: "staging"},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			TargetService: "core",
+			Redis:         &previewv1alpha1.RedisSpec{EnvVarNames: []string{"BASH_ENV"}},
+		},
+	}
+	if reason, err := pol.ValidateResolved(ctx, c, pUnsafeEnv, nil); err == nil || reason != "UnsafeEnvVarName" {
+		t.Fatalf("CRITICAL (S9): expected UnsafeEnvVarName for redis.envVarNames=[BASH_ENV], got reason=%q err=%v", reason, err)
+	}
 }

@@ -282,10 +282,13 @@ func TestGap_P14_P16_P17_SerialIdentityExclusionPgmigrationsAndNonRootPostgres(t
 
 	// P17: ephemeral Postgres Deployment and SQL helper Jobs must run as non-root postgres UID/GID with matching FSGroup
 	// so official Postgres images skip root chown/su-exec when capabilities are dropped.
-	if got := postgresContainerUIDGID("postgres:18-alpine"); got != 70 {
+	if got := postgresContainerUIDGID("postgres:18-alpine", nil); got != 70 {
 		t.Fatalf("expected UID 70 for alpine postgres, got %d", got)
 	}
-	if got := postgresContainerUIDGID("postgres:18"); got != 999 {
+	if got := postgresContainerUIDGID("ghcr.io/cloudnative-pg/postgresql:18", nil); got != 26 {
+		t.Fatalf("expected UID 26 for CloudNativePG postgres, got %d", got)
+	}
+	if got := postgresContainerUIDGID("postgres:18", nil); got != 999 {
 		t.Fatalf("expected UID 999 for Debian postgres, got %d", got)
 	}
 

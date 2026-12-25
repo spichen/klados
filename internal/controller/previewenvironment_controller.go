@@ -393,14 +393,29 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		preview.Status.RedisDbIndex = nil
 	}
 
+	// Build trusted profile-hook secret data (DB/Redis + persisted profile-hook outputs ONLY, never caller hook outputs - S9).
+	profileSecretData := make(map[string]string, len(secretData))
+	for k, v := range secretData {
+		profileSecretData[k] = v
+	}
+	for k, v := range loadPersistedHookOutputs(ctx, r.Client, ns, profileHookSecretName(preview.Name), preview.Status.HookOutputKeys) {
+		if !isUnsafeInjectedEnvName(k) {
+			profileSecretData[k] = v
+		}
+	}
+
 	// Preserve previously collected hook outputs across reconciles (even after Once hook Jobs are TTL-deleted - X3/X4).
 	allHookOutputs := loadPersistedHookOutputs(ctx, r.Client, ns, preview.SecretName(), preview.Status.HookOutputKeys)
 	for k, v := range allHookOutputs {
+		if isUnsafeInjectedEnvName(k) {
+			delete(allHookOutputs, k)
+			continue
+		}
 		secretData[k] = v
 		globalSecretEnvs[k] = k
 	}
 
-	// 9. Reconcile shared per-preview Secret before preProvision hooks so hooks can read DB/Redis URLs.
+	// 9. Reconcile shared per-preview Secrets before preProvision hooks so hooks can read DB/Redis URLs.
 	hasSecret := len(secretData) > 0
 	if hasSecret {
 		if err := reconcileSecret(ctx, r.Client, r.Scheme, preview, secretData); err != nil {
@@ -408,6 +423,12 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 				return ctrl.Result{}, err
 			}
 			return ctrl.Result{}, fmt.Errorf("reconcile secret: %w", err)
+		}
+		if err := reconcileNamedSecret(ctx, r.Client, r.Scheme, preview, profileHookSecretName(preview.Name), profileSecretData); err != nil {
+			if apierrors.IsConflict(err) {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{}, fmt.Errorf("reconcile profile hook secret: %w", err)
 		}
 	}
 
@@ -420,18 +441,21 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 
 	// 10. Run preProvision lifecycle hooks (X1, X3, X4, S9) and collect dynamic key/value outputs into preview Secret & ConfigMaps!
 	if resolved.Hooks != nil && len(resolved.Hooks.PreProvision) > 0 {
-		hooksDone, hookOutputs, newlyCompleted, hookMsg, hookErr := reconcileHooks(
+		hooksDone, hookOutRes, newlyCompleted, hookMsg, hookErr := reconcileHooks(
 			ctx, r.Client, r.Scheme, r.PodDefaults, preview, "pre",
 			resolved.Hooks.PreProvision, hasSecret, preview.Status.CompletedHooks, pvcEnvs, resolved.ProfileHookNames,
 		)
 		if len(newlyCompleted) > 0 {
 			preview.Status.CompletedHooks = mergeUniqueStrings(preview.Status.CompletedHooks, newlyCompleted)
 		}
-		if len(hookOutputs) > 0 {
-			for k, v := range hookOutputs {
+		if len(hookOutRes.All) > 0 {
+			for k, v := range hookOutRes.All {
 				allHookOutputs[k] = v
 				secretData[k] = v
 				globalSecretEnvs[k] = k
+			}
+			for k, v := range hookOutRes.Profile {
+				profileSecretData[k] = v
 			}
 			outputKeys := make([]string, 0, len(allHookOutputs))
 			for k := range allHookOutputs {
@@ -445,6 +469,12 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 					return ctrl.Result{}, err
 				}
 				return ctrl.Result{}, fmt.Errorf("reconcile secret with hook outputs: %w", err)
+			}
+			if err := reconcileNamedSecret(ctx, r.Client, r.Scheme, preview, profileHookSecretName(preview.Name), profileSecretData); err != nil {
+				if apierrors.IsConflict(err) {
+					return ctrl.Result{}, err
+				}
+				return ctrl.Result{}, fmt.Errorf("reconcile profile secret with hook outputs: %w", err)
 			}
 		}
 		if hookErr != nil {
@@ -638,8 +668,9 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		r.recordEvent(preview, corev1.EventTypeNormal, "Terminating", "Tearing down PreviewEnvironment resources")
 	}
 
-	// Best-effort resolve profiles so profile-attached postTeardown hooks & Postgres/Redis are also torn down cleanly.
-	resolved, _, _ := resolvePreviewWithProfiles(ctx, r.Client, preview)
+	// Resolve profiles in teardown-safe mode (ignoring caller policy/image validation errors)
+	// so profile-attached postTeardown hooks & Postgres/Redis always tear down cleanly.
+	resolved := resolvePreviewForTeardown(ctx, r.Client, preview)
 	effectivePreview := preview.DeepCopy()
 	var effectiveHooks *previewv1alpha1.HooksSpec
 	effectiveServices := preview.EffectiveServices()

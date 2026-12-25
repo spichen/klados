@@ -279,7 +279,7 @@ func (p *EphemeralProvisioner) Provision(ctx context.Context, c client.Client, p
 
 	// Run ephemeral Redis as non-root UID/GID 999 with matching fsGroup so it starts cleanly
 	// with all Linux capabilities dropped regardless of auth mode (P17).
-	redisUID := int64(999)
+	redisUID := p.PodDefaults.EffectiveRedisUID()
 	runAsNonRoot := true
 	cmd, args, env := buildRedisContainerCommand(spec, port, useAuth, EphemeralAuthSecretName(preview.Name))
 	podSpec := corev1.PodSpec{

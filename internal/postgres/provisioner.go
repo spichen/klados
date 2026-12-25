@@ -37,13 +37,9 @@ var (
 	validPGTableRegex      = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_.-]{0,127}$`)
 )
 
-// postgresContainerUIDGID returns the standard non-root UID/GID for the official Postgres
-// container image (70 on Alpine images, 999 on Debian-based images) (P17).
-func postgresContainerUIDGID(image string) int64 {
-	if strings.Contains(strings.ToLower(image), "alpine") {
-		return 70
-	}
-	return 999
+// postgresContainerUIDGID returns the non-root UID/GID for Postgres helper pods (P17).
+func postgresContainerUIDGID(image string, defaults *poddefaults.Config) int64 {
+	return defaults.EffectivePostgresUID(image)
 }
 
 // ValidatePGIdentifier ensures a PostgreSQL database/role identifier contains only safe characters (S8).

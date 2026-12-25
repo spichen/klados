@@ -26,6 +26,13 @@ func hookOutputSecretName(previewName string) string {
 	return safeResourceName("prev", previewName, "hook-outputs")
 }
 
+// profileHookSecretName returns the trusted per-preview Secret mounted into ServiceProfile hooks.
+// It contains ONLY Klados-provisioned DB/Redis URLs and outputs from trusted ServiceProfile hooks
+// (never outputs from untrusted caller hooks) (S9).
+func profileHookSecretName(previewName string) string {
+	return safeResourceName("prev", previewName, "profile-secrets")
+}
+
 func hookJobName(phase, previewName, hookName string, generation int64, runPolicy string) string {
 	if strings.EqualFold(runPolicy, "OnUpdate") && generation > 0 {
 		return safeResourceName("prev-hook", phase, previewName, hookName, fmt.Sprintf("g%d", generation))
@@ -43,13 +50,39 @@ func hookCompletionKey(phase, hookName string, generation int64, runPolicy strin
 // isReservedHookEnv identifies Klados-managed hook environment variables that neither
 // callers nor hook definitions may overwrite or remove (S9).
 func isReservedHookEnv(name string) bool {
-	switch name {
+	upper := strings.ToUpper(strings.TrimSpace(name))
+	switch upper {
 	case "PREVIEW_ID", "PREVIEW_NAMESPACE", "BASE_NAMESPACE",
 		"KLADOS_HOOK_PHASE", "KLADOS_HOOK_NAME",
 		"KLADOS_OUTPUT_FILE", "KLADOS_OUTPUT_SECRET":
 		return true
 	}
-	return strings.HasPrefix(name, "KLADOS_PVC_")
+	return strings.HasPrefix(upper, "KLADOS_PVC_")
+}
+
+// isUnsafeInjectedEnvName rejects reserved Klados env vars and shell/runtime hijack env vars
+// (e.g. BASH_ENV, LD_PRELOAD, PATH, NODE_OPTIONS, KUBECONFIG) from caller-chosen DB/Redis env
+// names and hook outputs that get injected into preview Secrets and hook Jobs (S9).
+func isUnsafeInjectedEnvName(name string) bool {
+	if isReservedHookEnv(name) {
+		return true
+	}
+	upper := strings.ToUpper(strings.TrimSpace(name))
+	switch upper {
+	case "BASH_ENV", "ENV", "IFS", "PATH", "CDPATH", "GLOBIGNORE", "SHELLOPTS", "BASHOPTS",
+		"LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
+		"KUBECONFIG", "NODE_OPTIONS", "PYTHONPATH", "PYTHONSTARTUP", "PERL5OPT", "PERL5LIB",
+		"RUBYOPT", "GCONV_PATH", "TMPDIR", "GIT_SSH_COMMAND",
+		"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR":
+		return true
+	}
+	return strings.HasPrefix(upper, "BASH_FUNC_")
+}
+
+// hookOutputsResult separates trusted ServiceProfile hook outputs from caller-defined hook outputs (S9).
+type hookOutputsResult struct {
+	All     map[string]string
+	Profile map[string]string
 }
 
 // reconcileHooks runs a slice of HookJobSpecs sequentially in baseNamespace (X1).
@@ -69,12 +102,13 @@ func reconcileHooks(
 	completedHooks []string,
 	extraEnv map[string]string,
 	profileHookNames map[string]struct{},
-) (bool, map[string]string, []string, string, error) {
+) (bool, hookOutputsResult, []string, string, error) {
 	if len(hooks) == 0 {
-		return true, nil, nil, "", nil
+		return true, hookOutputsResult{}, nil, "", nil
 	}
 	ns := preview.Spec.BaseNamespace
 	collectedOutputs := map[string]string{}
+	profileOutputs := map[string]string{}
 	completedSet := make(map[string]struct{}, len(completedHooks))
 	for _, k := range completedHooks {
 		completedSet[k] = struct{}{}
@@ -82,6 +116,7 @@ func reconcileHooks(
 	var newlyCompleted []string
 
 	for _, h := range hooks {
+		_, isProfileHook := profileHookNames[phase+":"+h.Name]
 		compKey := hookCompletionKey(phase, h.Name, preview.Generation, h.RunPolicy)
 		if _, alreadyDone := completedSet[compKey]; alreadyDone {
 			// Already recorded as completed in Status.CompletedHooks — never re-run after Job TTL expiry (X3).
@@ -89,7 +124,13 @@ func reconcileHooks(
 			if phase == "pre" {
 				jobName := hookJobName(phase, preview.Name, h.Name, preview.Generation, h.RunPolicy)
 				for k, v := range collectHookJobOutputs(ctx, c, ns, jobName) {
+					if isUnsafeInjectedEnvName(k) {
+						continue
+					}
 					collectedOutputs[k] = v
+					if isProfileHook {
+						profileOutputs[k] = v
+					}
 				}
 			}
 			continue
@@ -99,21 +140,26 @@ func reconcileHooks(
 		existing := &batchv1.Job{}
 		err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: jobName}, existing)
 		if apierrors.IsNotFound(err) {
-			_, isProfileHook := profileHookNames[phase+":"+h.Name]
 			job := buildHookJob(ns, jobName, phase, preview, h, hasPreviewSecret, isProfileHook, extraEnv, defaults, scheme)
 			if createErr := c.Create(ctx, job); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
-				return false, collectedOutputs, newlyCompleted, "", fmt.Errorf("create %s hook job %s: %w", phase, jobName, createErr)
+				return false, hookOutputsResult{All: collectedOutputs, Profile: profileOutputs}, newlyCompleted, "", fmt.Errorf("create %s hook job %s: %w", phase, jobName, createErr)
 			}
-			return false, collectedOutputs, newlyCompleted, fmt.Sprintf("Running %s hook %q (Job %s)", phase, h.Name, jobName), nil
+			return false, hookOutputsResult{All: collectedOutputs, Profile: profileOutputs}, newlyCompleted, fmt.Sprintf("Running %s hook %q (Job %s)", phase, h.Name, jobName), nil
 		} else if err != nil {
-			return false, collectedOutputs, newlyCompleted, "", err
+			return false, hookOutputsResult{All: collectedOutputs, Profile: profileOutputs}, newlyCompleted, "", err
 		}
 
 		if existing.Status.Succeeded > 0 {
 			if phase == "pre" {
 				out := collectHookJobOutputs(ctx, c, ns, jobName)
 				for k, v := range out {
+					if isUnsafeInjectedEnvName(k) {
+						continue
+					}
 					collectedOutputs[k] = v
+					if isProfileHook {
+						profileOutputs[k] = v
+					}
 				}
 			}
 			newlyCompleted = append(newlyCompleted, compKey)
@@ -127,26 +173,46 @@ func reconcileHooks(
 				completedSet[compKey] = struct{}{}
 				continue
 			}
-			return false, collectedOutputs, newlyCompleted, "", fmt.Errorf("%s hook %q (Job %s) failed", phase, h.Name, jobName)
+			return false, hookOutputsResult{All: collectedOutputs, Profile: profileOutputs}, newlyCompleted, "", fmt.Errorf("%s hook %q (Job %s) failed", phase, h.Name, jobName)
 		}
 
-		return false, collectedOutputs, newlyCompleted, fmt.Sprintf("Waiting for %s hook %q (Job %s) to complete", phase, h.Name, jobName), nil
+		return false, hookOutputsResult{All: collectedOutputs, Profile: profileOutputs}, newlyCompleted, fmt.Sprintf("Waiting for %s hook %q (Job %s) to complete", phase, h.Name, jobName), nil
 	}
 
 	// Also merge optional prev-<preview>-hook-outputs Secret (for hooks writing >4KiB outputs directly).
+	// If any caller-defined preProvision hook exists, treat this shared Secret as caller-scoped (not profile-trusted).
 	if phase == "pre" {
+		hasCallerPreHook := false
+		for _, h := range hooks {
+			if _, isProf := profileHookNames["pre:"+h.Name]; !isProf {
+				hasCallerPreHook = true
+				break
+			}
+		}
 		outSec := &corev1.Secret{}
 		if err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: hookOutputSecretName(preview.Name)}, outSec); err == nil {
 			for k, v := range outSec.Data {
+				if isUnsafeInjectedEnvName(k) {
+					continue
+				}
 				collectedOutputs[k] = string(v)
+				if !hasCallerPreHook {
+					profileOutputs[k] = string(v)
+				}
 			}
 			for k, v := range outSec.StringData {
+				if isUnsafeInjectedEnvName(k) {
+					continue
+				}
 				collectedOutputs[k] = v
+				if !hasCallerPreHook {
+					profileOutputs[k] = v
+				}
 			}
 		}
 	}
 
-	return true, collectedOutputs, newlyCompleted, fmt.Sprintf("All %d %s hook(s) completed", len(hooks), phase), nil
+	return true, hookOutputsResult{All: collectedOutputs, Profile: profileOutputs}, newlyCompleted, fmt.Sprintf("All %d %s hook(s) completed", len(hooks), phase), nil
 }
 
 // collectHookJobOutputs reads structured KEY=VALUE or JSON outputs from the succeeded Job pod's
@@ -219,6 +285,9 @@ func cleanupHookJobs(ctx context.Context, c client.Client, preview *previewv1alp
 		}
 	}
 	if err := c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: hookOutputSecretName(preview.Name)}}); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	if err := c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: profileHookSecretName(preview.Name)}}); err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
 	return nil
@@ -295,9 +364,15 @@ func buildHookJob(
 	var envFrom []corev1.EnvFromSource
 	if hasPreviewSecret {
 		opt := true
+		secName := preview.SecretName()
+		if isProfileHook {
+			// Profile hooks mount ONLY the trusted profile-secrets Secret (DB/Redis + profile hook outputs),
+			// never caller hook outputs (S9).
+			secName = profileHookSecretName(preview.Name)
+		}
 		envFrom = append(envFrom, corev1.EnvFromSource{
 			SecretRef: &corev1.SecretEnvSource{
-				LocalObjectReference: corev1.LocalObjectReference{Name: preview.SecretName()},
+				LocalObjectReference: corev1.LocalObjectReference{Name: secName},
 				Optional:             &opt,
 			},
 		})

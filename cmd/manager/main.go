@@ -63,6 +63,8 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 		helperTolerationsJSON   string
 		postgresImage           string
 		redisImage              string
+		helperPostgresUID       int64
+		helperRedisUID          int64
 	)
 
 	fs := flag.NewFlagSet("klados-operator", flag.ContinueOnError)
@@ -86,6 +88,8 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 	fs.StringVar(&helperTolerationsJSON, "helper-tolerations", "", "JSON array of Kubernetes Toleration objects applied to helper pods.")
 	fs.StringVar(&postgresImage, "postgres-image", "", "Default container image for Postgres SQL helper jobs (overrides KLADOS_POSTGRES_IMAGE).")
 	fs.StringVar(&redisImage, "redis-image", "", "Default container image for ephemeral Redis pods (overrides KLADOS_REDIS_IMAGE).")
+	fs.Int64Var(&helperPostgresUID, "helper-postgres-uid", 0, "Optional non-root UID/GID override for Postgres helper pods (0 = auto-detect: 70 Alpine, 26 CloudNativePG, 999 Debian).")
+	fs.Int64Var(&helperRedisUID, "helper-redis-uid", 0, "Optional non-root UID/GID override for ephemeral Redis pods (0 = default 999).")
 
 	// Production JSON logging by default (M11); developers can pass --zap-devel=true locally.
 	opts := zap.Options{Development: false}
@@ -112,6 +116,12 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 		Tolerations:      tolerations,
 		PostgresImage:    postgresImage,
 		RedisImage:       redisImage,
+	}
+	if helperPostgresUID > 0 {
+		defaultsCfg.PostgresUID = &helperPostgresUID
+	}
+	if helperRedisUID > 0 {
+		defaultsCfg.RedisUID = &helperRedisUID
 	}
 
 	policyCfg := &controller.PolicyConfig{

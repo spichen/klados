@@ -38,6 +38,9 @@ helperPodDefaults:
   tolerations: []
   postgresImage: ""
   redisImage: ""
+  # Optional non-root UID/GID overrides for mirrored/custom Postgres or Redis images (0 = auto-detect).
+  postgresUID: 0
+  redisUID: 0
 
 # Native Kubernetes ValidatingAdmissionPolicy (CEL, K8s 1.30+) to reject cross-namespace/invalid specs at admission time.
 admissionPolicy:

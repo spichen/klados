@@ -200,8 +200,11 @@ func fetchBaselineWorkload(
 
 // reconcileSecret creates or updates the shared per-preview Secret holding Postgres/Redis connection credentials.
 func reconcileSecret(ctx context.Context, c client.Client, scheme *runtime.Scheme, preview *previewv1alpha1.PreviewEnvironment, secretData map[string]string) error {
+	return reconcileNamedSecret(ctx, c, scheme, preview, preview.SecretName(), secretData)
+}
+
+func reconcileNamedSecret(ctx context.Context, c client.Client, scheme *runtime.Scheme, preview *previewv1alpha1.PreviewEnvironment, name string, secretData map[string]string) error {
 	ns := preview.Spec.BaseNamespace
-	name := preview.SecretName()
 
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		existing := &corev1.Secret{}

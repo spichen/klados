@@ -224,7 +224,7 @@ func (p *EphemeralSchemaProvisioner) ensureEphemeralServer(
 	// Run as the image's non-root postgres user with a matching fsGroup so official Postgres
 	// images skip root chown/su-exec in docker-entrypoint.sh and start cleanly with all Linux
 	// capabilities dropped (P17).
-	uid := postgresContainerUIDGID(image)
+	uid := postgresContainerUIDGID(image, opts.PodDefaults)
 	runAsNonRoot := true
 
 	replicas := int32(1)

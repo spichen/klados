@@ -43,6 +43,27 @@ func resolvePreviewWithProfiles(
 	c client.Client,
 	preview *previewv1alpha1.PreviewEnvironment,
 ) (*ResolvedPreview, string, error) {
+	return resolveProfiles(ctx, c, preview, false)
+}
+
+// resolvePreviewForTeardown best-effort resolves ServiceProfiles during deletion, ignoring caller
+// policy/image/lock validation errors so profile-attached postTeardown hooks and DB/Redis resources
+// always tear down cleanly even if the caller mutated the spec into an invalid state before deleting.
+func resolvePreviewForTeardown(
+	ctx context.Context,
+	c client.Client,
+	preview *previewv1alpha1.PreviewEnvironment,
+) *ResolvedPreview {
+	resolved, _, _ := resolveProfiles(ctx, c, preview, true)
+	return resolved
+}
+
+func resolveProfiles(
+	ctx context.Context,
+	c client.Client,
+	preview *previewv1alpha1.PreviewEnvironment,
+	forTeardown bool,
+) (*ResolvedPreview, string, error) {
 	rawServices := preview.EffectiveServices()
 	resolved := &ResolvedPreview{
 		MatchedProfiles:    make(map[string]*previewv1alpha1.ServiceProfile),
@@ -83,10 +104,14 @@ func resolvePreviewWithProfiles(
 		if err != nil {
 			// Fail CLOSED on RBAC (IsForbidden); only tolerate NotFound or unregistered CRD.
 			if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) || runtime.IsNotRegisteredError(err) {
-				if callerSvc.ProfileRef != "" && apierrors.IsNotFound(err) {
+				if !forTeardown && callerSvc.ProfileRef != "" && apierrors.IsNotFound(err) {
 					return nil, "ProfileNotFound", fmt.Errorf("ServiceProfile %s/%s not found", ns, callerSvc.ProfileRef)
 				}
 				resolved.UnmatchedServices = append(resolved.UnmatchedServices, callerSvc.TargetService)
+				resolved.Services = append(resolved.Services, callerSvc)
+				continue
+			}
+			if forTeardown {
 				resolved.Services = append(resolved.Services, callerSvc)
 				continue
 			}
@@ -95,23 +120,25 @@ func resolvePreviewWithProfiles(
 
 		resolved.MatchedProfiles[callerSvc.TargetService] = profile
 
-		// Enforce profile cloneability (X2).
-		if !profile.Spec.IsCloneable() {
-			return nil, "ServiceNotCloneable", fmt.Errorf("ServiceProfile %s/%s marks service %q as not cloneable", ns, profile.Name, callerSvc.TargetService)
-		}
-
-		// Enforce per-profile image registry allowlist (S1).
-		// Empty callerSvc.Image inherits the baseline workload's existing image.
-		if len(profile.Spec.AllowedImageRegistries) > 0 {
-			pol := &PolicyConfig{AllowedImageRegistries: profile.Spec.AllowedImageRegistries}
-			if callerSvc.Image != "" && !pol.isImageAllowed(callerSvc.Image) {
-				return nil, "ImageNotAllowed", fmt.Errorf("image %q violates ServiceProfile %s/%s allowedImageRegistries %v",
-					callerSvc.Image, ns, profile.Name, profile.Spec.AllowedImageRegistries)
+		// Enforce profile cloneability (X2) and per-profile image allowlist (S1) during normal reconcile.
+		if !forTeardown {
+			if !profile.Spec.IsCloneable() {
+				return nil, "ServiceNotCloneable", fmt.Errorf("ServiceProfile %s/%s marks service %q as not cloneable", ns, profile.Name, callerSvc.TargetService)
 			}
-			for _, co := range callerSvc.Containers {
-				if co.Image != "" && !pol.isImageAllowed(co.Image) {
-					return nil, "ImageNotAllowed", fmt.Errorf("container %q image %q violates ServiceProfile %s/%s allowedImageRegistries %v",
-						co.Name, co.Image, ns, profile.Name, profile.Spec.AllowedImageRegistries)
+
+			// Enforce per-profile image registry allowlist (S1).
+			// Empty callerSvc.Image inherits the baseline workload's existing image.
+			if len(profile.Spec.AllowedImageRegistries) > 0 {
+				pol := &PolicyConfig{AllowedImageRegistries: profile.Spec.AllowedImageRegistries}
+				if callerSvc.Image != "" && !pol.isImageAllowed(callerSvc.Image) {
+					return nil, "ImageNotAllowed", fmt.Errorf("image %q violates ServiceProfile %s/%s allowedImageRegistries %v",
+						callerSvc.Image, ns, profile.Name, profile.Spec.AllowedImageRegistries)
+				}
+				for _, co := range callerSvc.Containers {
+					if co.Image != "" && !pol.isImageAllowed(co.Image) {
+						return nil, "ImageNotAllowed", fmt.Errorf("container %q image %q violates ServiceProfile %s/%s allowedImageRegistries %v",
+							co.Name, co.Image, ns, profile.Name, profile.Spec.AllowedImageRegistries)
+					}
 				}
 			}
 		}
@@ -137,7 +164,7 @@ func resolvePreviewWithProfiles(
 
 		// Merge profile Postgres databases (auto-scoping to the expanded workloads if DB.Services is empty).
 		if profile.Spec.Postgres != nil && profile.Spec.Postgres.IsEnabled() {
-			if locked && preview.Spec.Postgres != nil && preview.Spec.Postgres.Enabled != nil && !*preview.Spec.Postgres.Enabled {
+			if !forTeardown && locked && preview.Spec.Postgres != nil && preview.Spec.Postgres.Enabled != nil && !*preview.Spec.Postgres.Enabled {
 				return nil, "ProfileOverrideLocked", fmt.Errorf("ServiceProfile %s/%s locks Postgres isolation; caller cannot set spec.postgres.enabled=false", ns, profile.Name)
 			}
 			resolved.Postgres = mergePostgresSpecs(resolved.Postgres, profile.Spec.Postgres, expandedTargetNames, locked)
@@ -145,7 +172,7 @@ func resolvePreviewWithProfiles(
 
 		// Merge profile Redis settings (e.g. extra envVarNames like JOBS_REDIS_URL).
 		if profile.Spec.Redis != nil {
-			if locked && profile.Spec.Redis.IsEnabled() && preview.Spec.Redis != nil && preview.Spec.Redis.Enabled != nil && !*preview.Spec.Redis.Enabled {
+			if !forTeardown && locked && profile.Spec.Redis.IsEnabled() && preview.Spec.Redis != nil && preview.Spec.Redis.Enabled != nil && !*preview.Spec.Redis.Enabled {
 				return nil, "ProfileOverrideLocked", fmt.Errorf("ServiceProfile %s/%s locks Redis isolation; caller cannot set spec.redis.enabled=false", ns, profile.Name)
 			}
 			resolved.Redis = mergeRedisSpecs(resolved.Redis, profile.Spec.Redis, locked)
@@ -331,7 +358,7 @@ func mergeRedisSpecs(existing, profileRedis *previewv1alpha1.RedisSpec, locked b
 	}
 
 	// When locked=true, profile isolation controls (Mode, Auth, NetworkPolicy, Image, ServiceRef,
-	// TLS, Resources, MaxMemory, ExtraArgs) win over caller overrides while preserving extra env names.
+	// TLS, Resources, MaxMemory, ExtraArgs) win over caller overrides while preserving safe extra env names.
 	var base, extra *previewv1alpha1.RedisSpec
 	if locked && profileRedis.IsEnabled() {
 		base = profileRedis.DeepCopy()
@@ -349,7 +376,7 @@ func mergeRedisSpecs(existing, profileRedis *previewv1alpha1.RedisSpec, locked b
 		seen[n] = struct{}{}
 	}
 	addEnv := func(name string) {
-		if name == "" {
+		if name == "" || isUnsafeInjectedEnvName(name) {
 			return
 		}
 		if _, ok := seen[name]; !ok {

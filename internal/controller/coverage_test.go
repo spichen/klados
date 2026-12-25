@@ -84,7 +84,7 @@ func TestHooks_OnUpdateFailuresOutputsAndCleanup(t *testing.T) {
 	done, outputs, newly, _, err := reconcileHooks(ctx, c, scheme, nil, preview, "pre",
 		[]previewv1alpha1.HookJobSpec{{Name: "fail-hook", Image: "img:h", ContinueOnFailure: true}},
 		false, nil, nil, nil)
-	if err != nil || !done || len(newly) != 1 || outputs["BIG_KEY"] != "big-val" || outputs["STR_KEY"] != "str-val" {
+	if err != nil || !done || len(newly) != 1 || outputs.All["BIG_KEY"] != "big-val" || outputs.All["STR_KEY"] != "str-val" {
 		t.Fatalf("ContinueOnFailure hook failed: done=%v newly=%v out=%v err=%v", done, newly, outputs, err)
 	}
 

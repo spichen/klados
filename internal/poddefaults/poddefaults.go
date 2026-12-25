@@ -17,6 +17,8 @@ type Config struct {
 	Tolerations      []corev1.Toleration
 	PostgresImage    string
 	RedisImage       string
+	PostgresUID      *int64
+	RedisUID         *int64
 }
 
 // Apply merges configured pod defaults onto a target PodSpec without clobbering existing fields.
@@ -108,6 +110,32 @@ func (c *Config) EffectivePostgresImage(fallback string) string {
 		return envImg
 	}
 	return fallback
+}
+
+// EffectivePostgresUID returns the non-root UID/GID for Postgres helper pods (P17).
+// Uses an explicit override when configured, otherwise auto-detects: 70 for Alpine,
+// 26 for CloudNativePG images, and 999 for Debian/other official Postgres images.
+func (c *Config) EffectivePostgresUID(image string) int64 {
+	if c != nil && c.PostgresUID != nil && *c.PostgresUID > 0 {
+		return *c.PostgresUID
+	}
+	lower := strings.ToLower(image)
+	switch {
+	case strings.Contains(lower, "alpine"):
+		return 70
+	case strings.Contains(lower, "cloudnative-pg"):
+		return 26
+	default:
+		return 999
+	}
+}
+
+// EffectiveRedisUID returns the non-root UID/GID for ephemeral Redis pods (default 999) (P17).
+func (c *Config) EffectiveRedisUID() int64 {
+	if c != nil && c.RedisUID != nil && *c.RedisUID > 0 {
+		return *c.RedisUID
+	}
+	return 999
 }
 
 // EffectiveRedisImage resolves the ephemeral Redis image from spec override, config,

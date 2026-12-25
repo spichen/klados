@@ -153,6 +153,11 @@ func (p *PolicyConfig) ValidateResolved(
 		}
 	}
 
+	// 5. Callers must never inject reserved or shell/runtime-hijacking env var names via DB/Redis specs (S9).
+	if reason, err := validateCallerInjectedEnvNames(preview); err != nil {
+		return reason, err
+	}
+
 	// Cross-namespace check — allowed ONLY if static flag allows it AND no CRD policy denies it.
 	allowCrossNS := p.AllowCrossNamespace
 	for _, pol := range policies[1:] {
@@ -641,6 +646,73 @@ func ParseCSVList(raw string) []string {
 		}
 	}
 	return out
+}
+
+func validateCallerInjectedEnvNames(preview *previewv1alpha1.PreviewEnvironment) (string, error) {
+	check := func(field, name string) error {
+		if name != "" && isUnsafeInjectedEnvName(name) {
+			return fmt.Errorf("%s %q is a reserved or unsafe environment variable name", field, name)
+		}
+		return nil
+	}
+	if preview.Spec.Postgres != nil {
+		pg := preview.Spec.Postgres
+		if err := check("spec.postgres.envVarName", pg.EnvVarName); err != nil {
+			return "UnsafeEnvVarName", err
+		}
+		for _, n := range pg.EnvVarNames {
+			if err := check("spec.postgres.envVarNames", n); err != nil {
+				return "UnsafeEnvVarName", err
+			}
+		}
+		if pg.SplitEnv != nil {
+			for _, pair := range [][2]string{
+				{"spec.postgres.splitEnv.hostEnv", pg.SplitEnv.HostEnv},
+				{"spec.postgres.splitEnv.portEnv", pg.SplitEnv.PortEnv},
+				{"spec.postgres.splitEnv.userEnv", pg.SplitEnv.UserEnv},
+				{"spec.postgres.splitEnv.passwordEnv", pg.SplitEnv.PasswordEnv},
+				{"spec.postgres.splitEnv.databaseEnv", pg.SplitEnv.DatabaseEnv},
+			} {
+				if err := check(pair[0], pair[1]); err != nil {
+					return "UnsafeEnvVarName", err
+				}
+			}
+		}
+		for _, db := range pg.Databases {
+			if err := check("spec.postgres.databases[].envVarName", db.EnvVarName); err != nil {
+				return "UnsafeEnvVarName", err
+			}
+			for _, n := range db.EnvVarNames {
+				if err := check("spec.postgres.databases[].envVarNames", n); err != nil {
+					return "UnsafeEnvVarName", err
+				}
+			}
+			if db.SplitEnv != nil {
+				for _, pair := range [][2]string{
+					{"spec.postgres.databases[].splitEnv.hostEnv", db.SplitEnv.HostEnv},
+					{"spec.postgres.databases[].splitEnv.portEnv", db.SplitEnv.PortEnv},
+					{"spec.postgres.databases[].splitEnv.userEnv", db.SplitEnv.UserEnv},
+					{"spec.postgres.databases[].splitEnv.passwordEnv", db.SplitEnv.PasswordEnv},
+					{"spec.postgres.databases[].splitEnv.databaseEnv", db.SplitEnv.DatabaseEnv},
+				} {
+					if err := check(pair[0], pair[1]); err != nil {
+						return "UnsafeEnvVarName", err
+					}
+				}
+			}
+		}
+	}
+	if preview.Spec.Redis != nil {
+		if err := check("spec.redis.envVarName", preview.Spec.Redis.EnvVarName); err != nil {
+			return "UnsafeEnvVarName", err
+		}
+		for _, n := range preview.Spec.Redis.EnvVarNames {
+			if err := check("spec.redis.envVarNames", n); err != nil {
+				return "UnsafeEnvVarName", err
+			}
+		}
+	}
+	return "", nil
 }
 
 func generateHeaderToken() (string, error) {

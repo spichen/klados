@@ -579,7 +579,7 @@ func (p *ReflinkProvisioner) buildSQLJob(
 	env = append(env, extraEnv...)
 
 	pgImg := p.postgresImage(opts.PodDefaults)
-	uid := postgresContainerUIDGID(pgImg)
+	uid := postgresContainerUIDGID(pgImg, opts.PodDefaults)
 	runAsNonRoot := true
 	podSpec := corev1.PodSpec{
 		RestartPolicy: corev1.RestartPolicyNever,
