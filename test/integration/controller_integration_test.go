@@ -520,8 +520,8 @@ func TestIntegration_ServiceProfilePolicyMergeAndDynamicWatch(t *testing.T) {
 	policy := &previewv1alpha1.KladosPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "strict-policy", Namespace: ns},
 		Spec: previewv1alpha1.KladosPolicySpec{
-			AllowedImageRegistries: []string{"ghcr.io/allowed-only/"},
-			AllowedPostgresModes:   []previewv1alpha1.PostgresMode{previewv1alpha1.PostgresModeEphemeralSchema},
+			AllowedImageRegistries:  []string{"ghcr.io/allowed-only/"},
+			AllowedPostgresModes:    []previewv1alpha1.PostgresMode{previewv1alpha1.PostgresModeEphemeralSchema},
 			MaxPreviewsPerNamespace: 5,
 		},
 	}
@@ -670,9 +670,9 @@ func TestIntegration_PostgresReflinkAndSnapshotOnRealAPIServer(t *testing.T) {
 				"name":      "app-pg-data-snap-1",
 				"namespace": ns,
 				"labels": map[string]any{
-					"cnpg.io/cluster":     "app-pg",
-					"cnpg.io/backupName":  "backup-1",
-					"cnpg.io/pvcRole":     "PG_DATA",
+					"cnpg.io/cluster":    "app-pg",
+					"cnpg.io/backupName": "backup-1",
+					"cnpg.io/pvcRole":    "PG_DATA",
 				},
 			},
 			"spec": map[string]any{"source": map[string]any{"persistentVolumeClaimName": "app-pg-1"}},
