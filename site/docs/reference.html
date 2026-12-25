@@ -222,7 +222,13 @@ spec:
             sharedName: sessions # optional: services using the same name mount one PVC
   redis:
     mode: ephemeral
-    envVarNames: ["JOBS_REDIS_URL"]</pre>
+    envVarNames: ["JOBS_REDIS_URL"]
+  hooks:
+    postTeardown:
+      - name: external-cleanup
+        image: registry.example.com/org/cleanup:1
+        serviceAccountName: core-preview-hooks
+        tokenAudience: api.external-env.svc # optional: mounts a token at /var/run/secrets/klados/token</pre>
         </div>
       </section>
 

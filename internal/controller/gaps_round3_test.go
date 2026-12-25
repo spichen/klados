@@ -2,12 +2,18 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -211,5 +217,322 @@ func TestGap_HookTokenAudience(t *testing.T) {
 		if reason, err := (&PolicyConfig{}).ValidateResolved(context.Background(), c, preview, nil); err == nil || reason != "HookServiceAccountDenied" {
 			t.Fatalf("expected HookServiceAccountDenied, got reason=%q err=%v", reason, err)
 		}
+	}
+
+	// Whitespace around TokenAudience is trimmed; whitespace-only mounts no token volume.
+	trimmedHook := previewv1alpha1.HookJobSpec{Name: "down", Image: "img:1", ServiceAccountName: "platform", TokenAudience: "  api.example.svc  "}
+	trimmedPod := buildHookJob("staging", "job", "post", preview, trimmedHook, false, true, nil, nil, buildTestScheme(t)).Spec.Template.Spec
+	if got := trimmedPod.Volumes[0].Projected.Sources[0].ServiceAccountToken.Audience; got != "api.example.svc" {
+		t.Fatalf("expected trimmed audience, got %q", got)
+	}
+	blankHook := previewv1alpha1.HookJobSpec{Name: "down", Image: "img:1", ServiceAccountName: "platform", TokenAudience: "   "}
+	blankPod := buildHookJob("staging", "job", "post", preview, blankHook, false, true, nil, nil, buildTestScheme(t)).Spec.Template.Spec
+	if len(blankPod.Volumes) != 0 || len(blankPod.Containers[0].VolumeMounts) != 0 {
+		t.Fatalf("whitespace-only tokenAudience must not mount a token volume: %+v", blankPod)
+	}
+}
+
+// TestGap_S9_CaseCollidingCallerPreHookCannotPoisonProfileSecrets verifies that a caller preProvision
+// hook whose name differs only by case from a ServiceProfile hook ("Setup" vs "setup") gets a distinct
+// Job name and can never inject its outputs into prev-<preview>-profile-secrets.
+func TestGap_S9_CaseCollidingCallerPreHookCannotPoisonProfileSecrets(t *testing.T) {
+	ctx := context.Background()
+	scheme := buildTestScheme(t)
+	locked := true
+	baseDeploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "core", Namespace: "staging"},
+		Spec: appsv1.DeploymentSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "core"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "core"}},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "core", Image: "app:1"}}},
+			},
+		},
+	}
+	profile := &previewv1alpha1.ServiceProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: "core", Namespace: "staging"},
+		Spec: previewv1alpha1.ServiceProfileSpec{
+			LockOverrides: &locked,
+			Hooks: &previewv1alpha1.HooksSpec{
+				PreProvision: []previewv1alpha1.HookJobSpec{{Name: "setup", Image: "platform:1"}},
+			},
+		},
+	}
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "mr-s9", Namespace: "staging", Generation: 1},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			Services:      []previewv1alpha1.ServiceOverride{{TargetService: "core"}},
+			Hooks: &previewv1alpha1.HooksSpec{
+				PreProvision: []previewv1alpha1.HookJobSpec{{Name: "Setup", Image: "caller:1"}},
+			},
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithStatusSubresource(&previewv1alpha1.PreviewEnvironment{}, &appsv1.Deployment{}, &batchv1.Job{}).
+		WithObjects(baseDeploy, profile, preview).Build()
+	r := &PreviewEnvironmentReconciler{Client: c, Scheme: scheme}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "staging", Name: "mr-s9"}}
+
+	// Finalizer + start profile "setup" Job.
+	_, _ = r.Reconcile(ctx, req)
+	_, _ = r.Reconcile(ctx, req)
+
+	profJobName := hookJobName("pre", "mr-s9", "setup", 1, "")
+	callerJobName := hookJobName("pre", "mr-s9", "Setup", 1, "")
+	if profJobName == callerJobName {
+		t.Fatalf("profile hook %q and caller hook %q must not share a Job name (%q)", "setup", "Setup", profJobName)
+	}
+
+	profJob := &batchv1.Job{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: profJobName}, profJob); err != nil {
+		t.Fatalf("expected profile setup Job %s: %v", profJobName, err)
+	}
+	profJob.Status.Succeeded = 1
+	if err := c.Status().Update(ctx, profJob); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(ctx, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "prof-setup-pod", Namespace: "staging", Labels: map[string]string{"job-name": profJobName}},
+		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+			Name:  "hook",
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: "TRUSTED_VAR=ok"}},
+		}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Next reconcile records profile hook outputs and starts caller "Setup" Job.
+	_, _ = r.Reconcile(ctx, req)
+	callerJob := &batchv1.Job{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: callerJobName}, callerJob); err != nil {
+		t.Fatalf("expected caller Setup Job %s: %v", callerJobName, err)
+	}
+	callerJob.Status.Succeeded = 1
+	if err := c.Status().Update(ctx, callerJob); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(ctx, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "caller-setup-pod", Namespace: "staging", Labels: map[string]string{"job-name": callerJobName}},
+		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+			Name:  "hook",
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: "EVIL_VAR=poisoned\nTRUSTED_VAR=overwritten"}},
+		}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reconcile twice more (including the alreadyDone path for both hooks).
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+
+	profSec := &corev1.Secret{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: profileHookSecretName("mr-s9")}, profSec); err != nil {
+		t.Fatalf("get profile secret: %v", err)
+	}
+	if got := profSec.StringData["EVIL_VAR"]; got != "" {
+		t.Fatalf("CRITICAL (S9): caller hook output leaked into profile-secrets: EVIL_VAR=%q", got)
+	}
+	if got := string(profSec.Data["EVIL_VAR"]); got != "" {
+		t.Fatalf("CRITICAL (S9): caller hook output leaked into profile-secrets Data: EVIL_VAR=%q", got)
+	}
+	trusted := profSec.StringData["TRUSTED_VAR"]
+	if trusted == "" {
+		trusted = string(profSec.Data["TRUSTED_VAR"])
+	}
+	if trusted != "ok" {
+		t.Fatalf("expected TRUSTED_VAR=ok in profile-secrets, got %q", trusted)
+	}
+}
+
+// TestGap_S10_CallerPreHookCannotSuppressLaterProfilePreHook verifies that completing a caller
+// preProvision hook named "setup" does not suppress a locked ServiceProfile's "setup" preProvision
+// hook when that service is added to the preview later.
+func TestGap_S10_CallerPreHookCannotSuppressLaterProfilePreHook(t *testing.T) {
+	ctx := context.Background()
+	f := newHookFixture(t)
+
+	// Start with only "web" plus a caller preProvision hook named "setup".
+	p := &previewv1alpha1.PreviewEnvironment{}
+	if err := f.c.Get(ctx, f.req.NamespacedName, p); err != nil {
+		t.Fatal(err)
+	}
+	p.Spec.Services = []previewv1alpha1.ServiceOverride{{TargetService: "web"}}
+	p.Spec.Hooks = &previewv1alpha1.HooksSpec{
+		PreProvision: []previewv1alpha1.HookJobSpec{{Name: "setup", Image: "caller:1"}},
+	}
+	if err := f.c.Update(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+
+	f.settle()
+	f.expectRan("caller setup", "pre:caller:1")
+
+	// Now add "core" (whose locked ServiceProfile defines preProvision "setup" with platform:1).
+	if err := f.c.Get(ctx, f.req.NamespacedName, p); err != nil {
+		t.Fatal(err)
+	}
+	p.Spec.Services = []previewv1alpha1.ServiceOverride{{TargetService: "web"}, {TargetService: "core"}}
+	p.Generation++
+	if err := f.c.Update(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+
+	f.settle()
+	f.expectRan("add core with profile setup", "pre:platform:1")
+}
+
+// TestGap_L12_HookNameWithColonStaysCompletedAfterTTLExpiry verifies that forgetRemovedPreProvisionHooks
+// does not drop completion keys for active hooks whose names contain ':' (e.g. "db:seed").
+func TestGap_L12_HookNameWithColonStaysCompletedAfterTTLExpiry(t *testing.T) {
+	ctx := context.Background()
+	scheme := buildTestScheme(t)
+	baseDeploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "staging"},
+		Spec: appsv1.DeploymentSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "web"}},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "web", Image: "app:1"}}},
+			},
+		},
+	}
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "mr-colon", Namespace: "staging", Generation: 1},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			Services:      []previewv1alpha1.ServiceOverride{{TargetService: "web"}},
+			Hooks: &previewv1alpha1.HooksSpec{
+				PreProvision: []previewv1alpha1.HookJobSpec{{Name: "db:seed", Image: "seed:1", RunPolicy: "Once"}},
+			},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithStatusSubresource(&previewv1alpha1.PreviewEnvironment{}, &appsv1.Deployment{}, &batchv1.Job{}).
+		WithObjects(baseDeploy, preview).Build()
+	r := &PreviewEnvironmentReconciler{Client: c, Scheme: scheme}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "staging", Name: "mr-colon"}}
+
+	_, _ = r.Reconcile(ctx, req) // finalizer
+	_, _ = r.Reconcile(ctx, req) // start db:seed Job
+
+	jobName := hookJobName("pre", "mr-colon", "db:seed", 1, "Once")
+	job := &batchv1.Job{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: jobName}, job); err != nil {
+		t.Fatalf("expected db:seed Job %s: %v", jobName, err)
+	}
+	if strings.Contains(job.Labels["klados.io/hook-name"], ":") {
+		t.Fatalf("klados.io/hook-name label must be a valid K8s label value without ':', got %q", job.Labels["klados.io/hook-name"])
+	}
+	job.Status.Succeeded = 1
+	if err := c.Status().Update(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate TTL expiry deleting the finished Job, then reconcile again — hook must NOT re-run.
+	if err := c.Delete(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: jobName}, &batchv1.Job{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("Once hook named 'db:seed' was re-created after TTL deletion: err=%v", err)
+	}
+}
+
+// TestGap_SharedEphemeralPVCValidationAndTrimming verifies that conflicting PVC specs for the same
+// pvc.sharedName fail fast instead of letting service ordering silently win, that whitespace-only
+// sharedName falls back to per-service PVCs, and that shared PVCs carry shared-pvc labels.
+func TestGap_SharedEphemeralPVCValidationAndTrimming(t *testing.T) {
+	ctx := context.Background()
+	scheme := buildTestScheme(t)
+	preview := round3Preview()
+
+	// 1. Conflicting accessModes between two services sharing "sessions" must error without creating a PVC.
+	cConflict := fake.NewClientBuilder().WithScheme(scheme).Build()
+	conflicting := []previewv1alpha1.ServiceOverride{
+		{
+			TargetService: "api",
+			VolumeOverrides: []previewv1alpha1.VolumeOverride{{
+				Name: "session", Mode: previewv1alpha1.VolumeOverrideEphemeralPVC,
+				PVC: &previewv1alpha1.PVCVolumeOverride{SharedName: "sessions", Size: "5Gi", AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}},
+			}},
+		},
+		{
+			TargetService: "worker",
+			VolumeOverrides: []previewv1alpha1.VolumeOverride{{
+				Name: "session", Mode: previewv1alpha1.VolumeOverrideEphemeralPVC,
+				PVC: &previewv1alpha1.PVCVolumeOverride{SharedName: "sessions", Size: "5Gi", AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}},
+			}},
+		},
+	}
+	if _, err := preCreatePreviewPVCs(ctx, cConflict, scheme, preview, conflicting); err == nil || !strings.Contains(err.Error(), "conflicting specs") {
+		t.Fatalf("expected conflicting shared PVC spec error, got %v", err)
+	}
+	pvcs := &corev1.PersistentVolumeClaimList{}
+	if err := cConflict.List(ctx, pvcs); err != nil {
+		t.Fatal(err)
+	}
+	if len(pvcs.Items) != 0 {
+		t.Fatalf("expected no PVCs created on spec conflict, got %d", len(pvcs.Items))
+	}
+
+	// 2. Whitespace-only sharedName must fall back to per-service PVC names, and shared PVCs must carry shared-pvc label.
+	cValid := fake.NewClientBuilder().WithScheme(scheme).Build()
+	valid := []previewv1alpha1.ServiceOverride{
+		{
+			TargetService: "api",
+			VolumeOverrides: []previewv1alpha1.VolumeOverride{{
+				Name: "scratch", Mode: previewv1alpha1.VolumeOverrideEphemeralPVC,
+				PVC: &previewv1alpha1.PVCVolumeOverride{SharedName: "   "},
+			}},
+		},
+		{
+			TargetService: "worker",
+			VolumeOverrides: []previewv1alpha1.VolumeOverride{{
+				Name: "scratch2", Mode: previewv1alpha1.VolumeOverrideEphemeralPVC,
+				PVC: &previewv1alpha1.PVCVolumeOverride{SharedName: "   "},
+			}},
+		},
+		{
+			TargetService: "shared-a",
+			VolumeOverrides: []previewv1alpha1.VolumeOverride{{
+				Name: "files", Mode: previewv1alpha1.VolumeOverrideEphemeralPVC,
+				PVC: &previewv1alpha1.PVCVolumeOverride{SharedName: "  sessions  ", Size: "2Gi", AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}},
+			}},
+		},
+		{
+			TargetService: "shared-b",
+			VolumeOverrides: []previewv1alpha1.VolumeOverride{{
+				Name: "files-b", Mode: previewv1alpha1.VolumeOverrideEphemeralPVC,
+				PVC: &previewv1alpha1.PVCVolumeOverride{SharedName: "sessions", Size: "2048Mi", AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}},
+			}},
+		},
+	}
+	envs, err := preCreatePreviewPVCs(ctx, cValid, scheme, preview, valid)
+	if err != nil {
+		t.Fatalf("unexpected error for matching shared PVC specs: %v", err)
+	}
+	if envs["KLADOS_PVC_SCRATCH"] == envs["KLADOS_PVC_SCRATCH2"] {
+		t.Fatalf("whitespace-only sharedName must not share a PVC: %v", envs)
+	}
+	if envs["KLADOS_PVC_FILES"] != envs["KLADOS_PVC_FILES_B"] {
+		t.Fatalf("trimmed sharedName should share one PVC: %v", envs)
+	}
+	sharedPVC := &corev1.PersistentVolumeClaim{}
+	if err := cValid.Get(ctx, types.NamespacedName{Namespace: "staging", Name: envs["KLADOS_PVC_FILES"]}, sharedPVC); err != nil {
+		t.Fatalf("get shared PVC: %v", err)
+	}
+	if sharedPVC.Labels["klados.io/component"] != "shared-pvc" || sharedPVC.Labels["klados.io/service"] != "" {
+		t.Fatalf("unexpected shared PVC labels: %+v", sharedPVC.Labels)
 	}
 }

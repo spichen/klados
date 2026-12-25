@@ -171,7 +171,17 @@ func loadRESTConfig(kubeconfigPath string) (*rest.Config, error) {
 		loadingRules.ExplicitPath = kubeconfigPath
 	}
 	configOverrides := &clientcmd.ConfigOverrides{}
-	return clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, configOverrides).ClientConfig()
+	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, configOverrides).ClientConfig()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.QPS == 0 {
+		cfg.QPS = 50
+	}
+	if cfg.Burst == 0 {
+		cfg.Burst = 100
+	}
+	return cfg, nil
 }
 
 func newKubeClient(kubeconfigPath string) (client.Client, *kubernetes.Clientset, error) {

@@ -1541,10 +1541,107 @@ func setPodVolume(podSpec *corev1.PodSpec, idx int, name string, src corev1.Volu
 }
 
 func ephemeralPVCName(previewName, targetService string, ov previewv1alpha1.VolumeOverride) string {
-	if ov.PVC != nil && ov.PVC.SharedName != "" {
-		return safeResourceName("pvc-shared", ov.PVC.SharedName, previewName)
+	if ov.PVC != nil {
+		if shared := strings.TrimSpace(ov.PVC.SharedName); shared != "" {
+			return safeResourceName("pvc-shared", shared, previewName)
+		}
 	}
 	return safeResourceName("pvc", targetService, ov.Name, previewName)
+}
+
+type normalizedPVCSpec struct {
+	service      string
+	sharedName   string
+	size         resource.Quantity
+	storageClass string
+	accessModes  []corev1.PersistentVolumeAccessMode
+}
+
+func normalizeEphemeralPVCSpec(cfg *previewv1alpha1.PVCVolumeOverride) (resource.Quantity, string, []corev1.PersistentVolumeAccessMode, error) {
+	sizeStr := "1Gi"
+	modes := []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
+	storageClass := ""
+	if cfg != nil {
+		if cfg.Size != "" {
+			sizeStr = cfg.Size
+		}
+		if len(cfg.AccessModes) > 0 {
+			modes = append([]corev1.PersistentVolumeAccessMode(nil), cfg.AccessModes...)
+		}
+		if cfg.StorageClassName != nil {
+			storageClass = *cfg.StorageClassName
+		}
+	}
+	qty, err := resource.ParseQuantity(sizeStr)
+	if err != nil {
+		return resource.Quantity{}, "", nil, fmt.Errorf("invalid ephemeral PVC size %q: %w", sizeStr, err)
+	}
+	// Deduplicate and sort access modes for order-independent equality comparison.
+	seen := make(map[corev1.PersistentVolumeAccessMode]struct{}, len(modes))
+	normModes := make([]corev1.PersistentVolumeAccessMode, 0, len(modes))
+	for _, m := range modes {
+		if _, ok := seen[m]; !ok {
+			seen[m] = struct{}{}
+			normModes = append(normModes, m)
+		}
+	}
+	sort.Slice(normModes, func(i, j int) bool { return normModes[i] < normModes[j] })
+	return qty, storageClass, normModes, nil
+}
+
+func sameAccessModes(a, b []corev1.PersistentVolumeAccessMode) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// validateSharedEphemeralPVCs ensures every volumeOverride sharing a pvc.sharedName specifies the
+// same size, storageClassName, and accessModes so service ordering cannot silently downgrade a
+// shared PVC (e.g., creating ReadWriteOnce when another service requires ReadWriteMany).
+func validateSharedEphemeralPVCs(preview *previewv1alpha1.PreviewEnvironment, services []previewv1alpha1.ServiceOverride) error {
+	seen := map[string]normalizedPVCSpec{}
+	for _, svc := range services {
+		for _, ov := range mergeVolumeOverrides(preview.Spec.VolumeOverrides, svc.VolumeOverrides) {
+			if ov.Mode != previewv1alpha1.VolumeOverrideEphemeralPVC || ov.PVC == nil {
+				continue
+			}
+			shared := strings.TrimSpace(ov.PVC.SharedName)
+			if shared == "" {
+				continue
+			}
+			pvcName := ephemeralPVCName(preview.Name, svc.TargetService, ov)
+			qty, sc, modes, err := normalizeEphemeralPVCSpec(ov.PVC)
+			if err != nil {
+				return err
+			}
+			if prev, exists := seen[pvcName]; exists {
+				if prev.size.Cmp(qty) != 0 || prev.storageClass != sc || !sameAccessModes(prev.accessModes, modes) {
+					return fmt.Errorf(
+						"shared ephemeralPVC %q (%s) has conflicting specs between service %q and service %q: size (%s vs %s), storageClass (%q vs %q), accessModes (%v vs %v)",
+						shared, pvcName, prev.service, svc.TargetService,
+						prev.size.String(), qty.String(),
+						prev.storageClass, sc,
+						prev.accessModes, modes,
+					)
+				}
+				continue
+			}
+			seen[pvcName] = normalizedPVCSpec{
+				service:      svc.TargetService,
+				sharedName:   shared,
+				size:         qty,
+				storageClass: sc,
+				accessModes:  modes,
+			}
+		}
+	}
+	return nil
 }
 
 // collectPreviewPVCEnvVars computes the deterministic KLADOS_PVC_<VOL>=<pvcName> env vars
@@ -1575,6 +1672,9 @@ func preCreatePreviewPVCs(
 	preview *previewv1alpha1.PreviewEnvironment,
 	services []previewv1alpha1.ServiceOverride,
 ) (map[string]string, error) {
+	if err := validateSharedEphemeralPVCs(preview, services); err != nil {
+		return nil, err
+	}
 	for _, svc := range services {
 		for _, ov := range mergeVolumeOverrides(preview.Spec.VolumeOverrides, svc.VolumeOverrides) {
 			if ov.Mode != previewv1alpha1.VolumeOverrideEphemeralPVC {
@@ -1611,6 +1711,7 @@ func reconcileEphemeralPVC(
 	sizeStr := "1Gi"
 	accessModes := []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
 	var storageClass *string
+	isShared := false
 	if cfg != nil {
 		if cfg.Size != "" {
 			sizeStr = cfg.Size
@@ -1619,17 +1720,24 @@ func reconcileEphemeralPVC(
 			accessModes = append([]corev1.PersistentVolumeAccessMode(nil), cfg.AccessModes...)
 		}
 		storageClass = cfg.StorageClassName
+		isShared = strings.TrimSpace(cfg.SharedName) != ""
 	}
 	qty, parseErr := resource.ParseQuantity(sizeStr)
 	if parseErr != nil {
 		return fmt.Errorf("invalid ephemeral PVC size %q: %w", sizeStr, parseErr)
 	}
 
+	pvcLabels := previewManagedLabels(preview.Name, targetService)
+	if isShared {
+		pvcLabels = previewEnvLabels(preview.Name)
+		pvcLabels["klados.io/component"] = "shared-pvc"
+	}
+
 	pvc := &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      pvcName,
 			Namespace: ns,
-			Labels:    previewManagedLabels(preview.Name, targetService),
+			Labels:    pvcLabels,
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      accessModes,

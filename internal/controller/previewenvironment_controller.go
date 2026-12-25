@@ -457,7 +457,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	if resolved.Hooks != nil {
 		currentPreHooks = resolved.Hooks.PreProvision
 	}
-	if err := forgetRemovedPreProvisionHooks(ctx, r.Client, preview, currentPreHooks); err != nil {
+	if err := forgetRemovedPreProvisionHooks(ctx, r.Client, preview, currentPreHooks, resolved.ProfileHookNames); err != nil {
 		return ctrl.Result{}, fmt.Errorf("forget removed preProvision hooks: %w", err)
 	}
 
@@ -586,7 +586,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		for _, reg := range staleTeardown {
 			staleSpecs = append(staleSpecs, *reg.Hook.DeepCopy())
 			staleDropNames[reg.Hook.Name] = struct{}{}
-			staleDropKeys[hookCompletionKey("post", reg.Hook.Name, preview.Generation, reg.Hook.RunPolicy)] = struct{}{}
+			staleDropKeys[hookCompletionKeyForOrigin("post", reg.Hook.Name, preview.Generation, reg.Hook.RunPolicy, reg.FromProfile)] = struct{}{}
 			if reg.FromProfile {
 				staleProfNames["post:"+reg.Hook.Name] = struct{}{}
 			}
