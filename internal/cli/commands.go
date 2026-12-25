@@ -116,7 +116,7 @@ func newLogsCmd(gf *globalFlags) *cobra.Command {
 			}
 
 			pods, err := cs.CoreV1().Pods(p.Spec.BaseNamespace).List(cmd.Context(), metav1.ListOptions{
-				LabelSelector: fmt.Sprintf("klados.dev/environment=%s,klados.dev/service=%s", p.Name, targetService),
+				LabelSelector: fmt.Sprintf("klados.io/environment=%s,klados.io/service=%s", p.Name, targetService),
 			})
 			if err != nil {
 				return err

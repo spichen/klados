@@ -58,7 +58,7 @@ func main() {
 		Metrics:                metricsserver.Options{BindAddress: metricsAddr},
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
-		LeaderElectionID:       "klados.klados.dev",
+		LeaderElectionID:       "klados.klados.io",
 	}
 	if watchNamespace != "" {
 		mgrOpts.Cache = cache.Options{

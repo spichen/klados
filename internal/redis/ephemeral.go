@@ -52,8 +52,8 @@ func effectiveEphemeralImage(spec *previewv1alpha1.RedisSpec) string {
 
 func ephemeralSelectorLabels(previewName string) map[string]string {
 	return map[string]string{
-		"klados.dev/environment": previewName,
-		"klados.dev/component":   "redis",
+		"klados.io/environment": previewName,
+		"klados.io/component":   "redis",
 	}
 }
 

@@ -223,7 +223,7 @@ func buildVolumeSnapshot(namespace, name, previewName, sourcePVC string) *unstru
 				"namespace": namespace,
 				"labels": map[string]interface{}{
 					"app.kubernetes.io/managed-by": "klados",
-					"klados.dev/environment":      previewName,
+					"klados.io/environment":      previewName,
 				},
 			},
 			"spec": map[string]interface{}{
@@ -246,7 +246,7 @@ func buildCNPGCluster(namespace, name, previewName, snapshotName string) *unstru
 				"namespace": namespace,
 				"labels": map[string]interface{}{
 					"app.kubernetes.io/managed-by": "klados",
-					"klados.dev/environment":      previewName,
+					"klados.io/environment":      previewName,
 				},
 			},
 			"spec": map[string]interface{}{

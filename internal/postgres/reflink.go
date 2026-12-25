@@ -169,7 +169,7 @@ func (p *ReflinkProvisioner) buildSQLJob(namespace, jobName, previewName, host, 
 			Namespace: namespace,
 			Labels: map[string]string{
 				"app.kubernetes.io/managed-by": "klados",
-				"klados.dev/environment":      previewName,
+				"klados.io/environment":      previewName,
 			},
 		},
 		Spec: batchv1.JobSpec{
@@ -179,7 +179,7 @@ func (p *ReflinkProvisioner) buildSQLJob(namespace, jobName, previewName, host, 
 				ObjectMeta: metav1.ObjectMeta{
 					Labels: map[string]string{
 						"app.kubernetes.io/managed-by": "klados",
-						"klados.dev/environment":      previewName,
+						"klados.io/environment":      previewName,
 					},
 				},
 				Spec: corev1.PodSpec{

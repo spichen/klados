@@ -17,14 +17,14 @@ import (
 func previewEnvLabels(previewName string) map[string]string {
 	return map[string]string{
 		"app.kubernetes.io/managed-by": "klados",
-		"klados.dev/environment":      previewName,
+		"klados.io/environment":      previewName,
 	}
 }
 
 func previewSelectorLabels(previewName, targetService string) map[string]string {
 	return map[string]string{
-		"klados.dev/environment": previewName,
-		"klados.dev/service":     targetService,
+		"klados.io/environment": previewName,
+		"klados.io/service":     targetService,
 	}
 }
 

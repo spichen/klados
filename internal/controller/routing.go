@@ -222,7 +222,7 @@ func reconcileMeshRoute(
 	serviceKind := gatewayv1.Kind("Service")
 	exact := gatewayv1.HeaderMatchExact
 	labels := previewManagedLabels(preview.Name, svc.TargetService)
-	labels["klados.dev/route-type"] = "gamma-mesh"
+	labels["klados.io/route-type"] = "gamma-mesh"
 
 	desired := &gatewayv1.HTTPRoute{
 		ObjectMeta: metav1.ObjectMeta{

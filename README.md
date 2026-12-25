@@ -92,7 +92,7 @@ See [deploy/gitlab/.gitlab-ci.preview.yml](deploy/gitlab/.gitlab-ci.preview.yml)
 
 ## Project Layout
 
-- `api/v1alpha1/` — `PreviewEnvironment` CRD Go types (`klados.dev/v1alpha1`, shortName `prev`)
+- `api/v1alpha1/` — `PreviewEnvironment` CRD Go types (`klados.io/v1alpha1`, shortName `prev`)
 - `cmd/manager/` — `klados-operator` Kubernetes controller manager binary
 - `cmd/klados/` — `klados` CLI binary
 - `internal/controller/` — Reconciler, Deployment/Service cloning, Gateway API `HTTPRoute` patching, TTL reaper

@@ -13,7 +13,7 @@ echo "==> Installing Gateway API CRDs (v1.2.1)"
 kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/standard-install.yaml
 
 echo "==> Installing PreviewEnvironment CRD"
-kubectl apply -f config/crd/klados.dev_previewenvironments.yaml
+kubectl apply -f config/crd/klados.io_previewenvironments.yaml
 
 echo "==> Creating staging namespace and demo workloads (api-service, redis, HTTPRoute)"
 kubectl apply -f deploy/kind/staging-demo.yaml

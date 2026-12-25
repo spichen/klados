@@ -1,4 +1,4 @@
-apiVersion: klados.dev/v1alpha1
+apiVersion: klados.io/v1alpha1
 kind: PreviewEnvironment
 metadata:
   name: pr-42

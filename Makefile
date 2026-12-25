@@ -26,7 +26,7 @@ docker-build:
 	docker build -t $(IMG) .
 
 install-crd:
-	kubectl apply -f config/crd/klados.dev_previewenvironments.yaml
+	kubectl apply -f config/crd/klados.io_previewenvironments.yaml
 
 deploy: install-crd
 	kubectl apply -f config/rbac/rbac.yaml

@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	FinalizerName       = "klados.dev/finalizer"
+	FinalizerName       = "klados.io/finalizer"
 	requeueProvisioning = 3 * time.Second
 )
 

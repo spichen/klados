@@ -1,9 +1,9 @@
 # CRD, CLI & GitLab CI Reference
 
-## `PreviewEnvironment` CRD (`klados.dev/v1alpha1`, shortName: `prev`)
+## `PreviewEnvironment` CRD (`klados.io/v1alpha1`, shortName: `prev`)
 
 ```yaml
-apiVersion: klados.dev/v1alpha1
+apiVersion: klados.io/v1alpha1
 kind: PreviewEnvironment
 metadata:
   name: mr-42
