@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>klados — Branch your staging cluster, never clone it</title>
-  <meta name="description" content="Open-source Kubernetes preview environments. Swap only the services you changed—with isolated Postgres branches and clean Redis—right inside your staging cluster." />
+  <title>klados — Ephemeral preview environments for Kubernetes</title>
+  <meta name="description" content="Ephemeral preview environments for Kubernetes. Swap only the services you changed—with isolated Postgres branches and clean Redis—right inside your existing cluster." />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -61,11 +61,11 @@
         <div class="hero-copy">
           <div class="eyebrow">
             <span class="eyebrow-dot" aria-hidden="true"></span>
-            <span>Open-source Kubernetes operator</span>
+            <span>Ephemeral preview environments for Kubernetes</span>
           </div>
 
           <h1>
-            Branch staging.<br />
+            Branch your cluster.<br />
             <span class="hero-accent">
               Never clone it.
               <svg viewBox="0 0 320 16" fill="none" preserveAspectRatio="none" aria-hidden="true">
@@ -107,7 +107,7 @@
 
         <!-- Custom Hand-Crafted Editorial Axolotl Mascot -->
         <div class="hero-art">
-          <svg id="klados-mascot" class="mascot-svg" viewBox="0 0 520 460" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Klad the Klados Axolotl mascot grafting a jade preview pod onto a staging cluster branch">
+          <svg id="klados-mascot" class="mascot-svg" viewBox="0 0 520 460" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Klad the Klados Axolotl mascot grafting a jade preview pod onto a shared cluster branch">
             <!-- Soft studio backdrop circle -->
             <circle cx="268" cy="222" r="186" fill="#F1E9DC"/>
             <circle cx="268" cy="222" r="186" stroke="#DFD4C2" stroke-width="1.5" stroke-dasharray="6 8"/>
@@ -157,7 +157,7 @@
               <text x="88" y="406" text-anchor="middle" fill="#5A6475" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">auth</text>
               <text x="166" y="406" text-anchor="middle" fill="#5A6475" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">web</text>
               <text x="336" y="406" text-anchor="middle" fill="#0D9468" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700">pr-42 branch</text>
-              <text x="438" y="406" text-anchor="middle" fill="#5A6475" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">staging</text>
+              <text x="438" y="406" text-anchor="middle" fill="#5A6475" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">baseline</text>
             </g>
 
             <!-- SPROUTED JADE BRANCH FROM TRUNK -->
@@ -309,7 +309,7 @@
           <div>
             <div class="stage-kicker">Interactive Simulator</div>
             <h2>Watch a branch come alive.</h2>
-            <p>Toggle which services your pull request changes, then fire a request. Everything untouched stays shared on staging.</p>
+            <p>Toggle which services your pull request changes, then fire a request. Everything untouched stays shared on the baseline cluster.</p>
           </div>
         </div>
 
@@ -331,7 +331,7 @@
 
             <div class="sim-group">
               <div class="sim-mode-toggle" role="group" aria-label="Request target">
-                <button type="button" class="mode-btn" data-mode="staging">Staging</button>
+                <button type="button" class="mode-btn" data-mode="staging">Baseline</button>
                 <button type="button" class="mode-btn active" data-mode="preview">PR #42</button>
               </div>
               <button type="button" class="sim-action-btn sim-send" id="sim-send-btn">Send request ↗</button>
@@ -355,7 +355,7 @@
 
               <!-- Region Backgrounds -->
               <rect x="278" y="18" width="684" height="122" rx="14" fill="rgba(255,255,255,0.025)" stroke="rgba(255,255,255,0.09)" stroke-dasharray="5 5"/>
-              <text x="294" y="40" fill="#7F8CA3" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">SHARED STAGING CLUSTER (UNTOUCHED)</text>
+              <text x="294" y="40" fill="#7F8CA3" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">SHARED BASELINE CLUSTER (UNTOUCHED)</text>
 
               <g id="sim-branch-zone">
                 <rect x="278" y="168" width="684" height="152" rx="14" fill="rgba(45,212,160,0.045)" stroke="rgba(45,212,160,0.34)"/>
@@ -427,8 +427,8 @@
 
               <g id="node-db-base" class="sim-node" transform="translate(814 58)">
                 <rect width="132" height="64" rx="10" fill="#181F2E" stroke="#3B4559" stroke-width="1.5"/>
-                <text x="66" y="28" text-anchor="middle" fill="#CBD5E1" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600">staging-pg</text>
-                <text x="66" y="47" text-anchor="middle" fill="#7F8CA3" font-family="JetBrains Mono, monospace" font-size="10.5">+ staging-redis</text>
+                <text x="66" y="28" text-anchor="middle" fill="#CBD5E1" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600">baseline-pg</text>
+                <text x="66" y="47" text-anchor="middle" fill="#7F8CA3" font-family="JetBrains Mono, monospace" font-size="10.5">+ baseline-redis</text>
               </g>
 
               <!-- PREVIEW BRANCH ROW (PR #42) -->
@@ -491,13 +491,13 @@
       <div class="container">
         <div class="section-kicker">Why Klados</div>
         <h2 class="section-title">Everything a preview needs.<br />Nothing it doesn't.</h2>
-        <p class="section-sub">Built on standard Kubernetes primitives so platform teams stay in control and developers ship without waiting on staging.</p>
+        <p class="section-sub">Built on standard Kubernetes primitives so platform teams stay in control and developers ship without waiting on shared environments.</p>
 
         <div class="pillars-grid">
           <article class="pillar">
             <div class="pillar-num">01 <span></span> PARTIAL SWAPS</div>
             <h3>Deploy only what changed.</h3>
-            <p>Swap one microservice or five inside a single preview. Unchanged services keep serving from baseline staging—no duplicated namespaces, no runaway cluster bills.</p>
+            <p>Swap one microservice or five inside a single preview. Unchanged services keep serving from your baseline—no duplicated namespaces, no runaway cluster bills.</p>
           </article>
 
           <article class="pillar">
@@ -509,7 +509,7 @@
           <article class="pillar">
             <div class="pillar-num">03 <span></span> ZERO HACKS</div>
             <h3>Pure Kubernetes, no pod agents.</h3>
-            <p>Klados never injects privileged sidecars or socket interceptors into live staging pods. Routing uses standard Gateway API and cleans itself up automatically on expiry.</p>
+            <p>Klados never injects privileged sidecars or socket interceptors into live baseline pods. Routing uses standard Gateway API and cleans itself up automatically on expiry.</p>
           </article>
         </div>
       </div>
@@ -597,14 +597,14 @@
           </div>
 
           <div class="term-panel active" data-term-panel="cli">
-<pre><span class="tok-dim"># Branch two services off staging with isolated state</span>
-<span class="tok-accent">$</span> <span class="tok-cmd">klados up</span> pr-42 <span class="tok-flag">--namespace</span> staging \
+<pre><span class="tok-dim"># Branch two services off your cluster with isolated state</span>
+<span class="tok-accent">$</span> <span class="tok-cmd">klados up</span> pr-42 <span class="tok-flag">--namespace</span> app \
     <span class="tok-flag">--swap</span> api=ghcr.io/acme/api:pr-42 \
     <span class="tok-flag">--swap</span> billing=ghcr.io/acme/billing:pr-42 \
     <span class="tok-flag">--wait</span>
 
 <span class="tok-key">✓</span> Preview <span class="tok-cmd">pr-42</span> is Ready <span class="tok-dim">(4.2s)</span>
-  URL      <span class="tok-str">https://pr-42.staging.acme.dev</span>
+  URL      <span class="tok-str">https://pr-42.preview.acme.dev</span>
   Header   <span class="tok-flag">x-preview-id: pr-42</span>
   Database <span class="tok-key">prev_pr_42</span> <span class="tok-dim">(branched)</span>
   Redis    <span class="tok-key">redis-pr-42</span> <span class="tok-dim">(ephemeral)</span>
@@ -618,7 +618,7 @@
 {
   <span class="tok-key">"name"</span>: <span class="tok-str">"pr-42"</span>,
   <span class="tok-key">"phase"</span>: <span class="tok-str">"Ready"</span>,
-  <span class="tok-key">"previewUrl"</span>: <span class="tok-str">"https://pr-42.staging.acme.dev"</span>,
+  <span class="tok-key">"previewUrl"</span>: <span class="tok-str">"https://pr-42.preview.acme.dev"</span>,
   <span class="tok-key">"routingHeader"</span>: <span class="tok-str">"x-preview-id: pr-42"</span>,
   <span class="tok-key">"postgresDatabase"</span>: <span class="tok-str">"prev_pr_42"</span>,
   <span class="tok-key">"expiresAt"</span>: <span class="tok-str">"2026-12-26T14:00:00Z"</span>
@@ -643,14 +643,14 @@
             <ul class="contrast-list">
               <li><span class="mark-x">×</span> Duplicates every single microservice for a one-line change</li>
               <li><span class="mark-x">×</span> 10–15 minute cold starts waiting on pods and database seeds</li>
-              <li><span class="mark-x">×</span> Multiplies your staging compute bill by open pull requests</li>
+              <li><span class="mark-x">×</span> Multiplies your cluster compute bill by open pull requests</li>
               <li><span class="mark-x">×</span> Forgotten preview namespaces linger until someone cleans up</li>
             </ul>
           </div>
 
           <div class="contrast-card contrast-new">
             <span class="contrast-tag">With Klados</span>
-            <h3>Branch off shared staging</h3>
+            <h3>Branch off your shared cluster</h3>
             <ul class="contrast-list">
               <li><span class="mark-ok">✓</span> Swaps only the changed service(s); everything else stays shared</li>
               <li><span class="mark-ok">✓</span> Ready in seconds with copy-on-write Postgres and clean Redis</li>

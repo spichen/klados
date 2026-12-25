@@ -147,7 +147,7 @@
       modeBtns.forEach((b) => {
         b.classList.toggle('active', b.getAttribute('data-mode') === state.mode);
       });
-      clientHdrLabel.textContent = state.mode === 'preview' && hasBranch ? 'pr-42' : 'staging';
+      clientHdrLabel.textContent = state.mode === 'preview' && hasBranch ? 'pr-42' : 'baseline';
       clientHdrLabel.setAttribute('fill', state.mode === 'preview' && hasBranch ? '#FF8E82' : '#98A3B6');
 
       // Show/hide preview branch zone & nodes
@@ -194,8 +194,8 @@
           '<span>Preview pods, Postgres branch &amp; ephemeral Redis cleanly removed.</span>';
       } else if (!hasBranch || state.mode === 'staging') {
         traceOut.innerHTML =
-          '<span class="trace-pill trace-pill-neutral">baseline staging</span>' +
-          '<span>Gateway → api → billing → auth → staging-pg (untouched)</span>';
+          '<span class="trace-pill trace-pill-neutral">baseline cluster</span>' +
+          '<span>Gateway → api → billing → auth → baseline-pg (untouched)</span>';
       } else {
         const hops = [];
         hops.push(apiSwap ? 'api-pr-42' : 'api (shared)');
