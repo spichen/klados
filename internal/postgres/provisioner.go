@@ -31,7 +31,27 @@ const (
 	DefaultSnapshotTimeout  = 2 * time.Minute
 )
 
-var nonAlnumRegex = regexp.MustCompile(`[^a-z0-9_]+`)
+var (
+	nonAlnumRegex          = regexp.MustCompile(`[^a-z0-9_]+`)
+	validPGIdentifierRegex = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]{0,62}$`)
+	validPGTableRegex      = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_.-]{0,127}$`)
+)
+
+// ValidatePGIdentifier ensures a PostgreSQL database/role identifier contains only safe characters (S8).
+func ValidatePGIdentifier(name string) error {
+	if !validPGIdentifierRegex.MatchString(name) {
+		return fmt.Errorf("invalid PostgreSQL identifier %q: must match %s", name, validPGIdentifierRegex.String())
+	}
+	return nil
+}
+
+// ValidatePGTableName ensures a table name (or schema.table) contains only safe characters (S8).
+func ValidatePGTableName(name string) error {
+	if !validPGTableRegex.MatchString(name) {
+		return fmt.Errorf("invalid PostgreSQL table name %q: must match %s", name, validPGTableRegex.String())
+	}
+	return nil
+}
 
 // Options configures runtime dependencies for Postgres provisioners.
 type Options struct {
@@ -51,6 +71,7 @@ func (o Options) now() time.Time {
 type Result struct {
 	Ready         bool
 	LogicalName   string
+	Mode          previewv1alpha1.PostgresMode
 	ClusterRef    string
 	DatabaseName  string
 	RoleName      string
@@ -133,6 +154,123 @@ func TeardownAll(ctx context.Context, c client.Client, preview *previewv1alpha1.
 			allDone = false
 		}
 	}
+	return allDone, nil
+}
+
+// inferStatusMode returns the PostgresMode for a PostgresDatabaseStatus entry,
+// falling back to CopyMethod for statuses written before Mode was recorded.
+func inferStatusMode(st previewv1alpha1.PostgresDatabaseStatus) previewv1alpha1.PostgresMode {
+	if st.Mode != "" {
+		return st.Mode
+	}
+	switch {
+	case st.CopyMethod == "shared":
+		return previewv1alpha1.PostgresModeShared
+	case st.CopyMethod == "snapshot-clone":
+		return previewv1alpha1.PostgresModeSnapshotClone
+	case strings.HasPrefix(st.CopyMethod, "ephemeral-"):
+		return previewv1alpha1.PostgresModeEphemeralSchema
+	default:
+		return previewv1alpha1.PostgresModeReflink
+	}
+}
+
+// TeardownStaleDatabases cleans up any previously provisioned Postgres databases from prevStatuses
+// that are no longer in desiredDBs or have changed mode/cluster/database name (L7).
+// Returns true once all stale databases have finished tearing down.
+func TeardownStaleDatabases(
+	ctx context.Context,
+	c client.Client,
+	preview *previewv1alpha1.PreviewEnvironment,
+	prevStatuses []previewv1alpha1.PostgresDatabaseStatus,
+	desiredDBs []previewv1alpha1.PostgresDatabaseSpec,
+) (bool, error) {
+	if len(prevStatuses) == 0 {
+		return true, nil
+	}
+
+	desiredMulti := len(desiredDBs) > 1
+	hasDesiredEphemeral := false
+	type dbKey struct {
+		mode       previewv1alpha1.PostgresMode
+		clusterRef string
+		database   string
+	}
+	desiredSet := make(map[dbKey]struct{}, len(desiredDBs))
+	for _, db := range desiredDBs {
+		mode := db.Mode
+		if mode == "" {
+			mode = previewv1alpha1.PostgresModeReflink
+		}
+		if mode == previewv1alpha1.PostgresModeEphemeralSchema {
+			hasDesiredEphemeral = true
+		}
+		var dbName string
+		switch mode {
+		case previewv1alpha1.PostgresModeReflink:
+			dbName = SanitizeMultiDBName(preview.Name, db.Name, desiredMulti)
+		default:
+			dbName = effectiveDBTemplate(db)
+		}
+		desiredSet[dbKey{mode: mode, clusterRef: db.ClusterRef, database: dbName}] = struct{}{}
+	}
+
+	prevMulti := len(prevStatuses) > 1
+	allDone := true
+	for _, st := range prevStatuses {
+		mode := inferStatusMode(st)
+		if mode == previewv1alpha1.PostgresModeShared {
+			continue
+		}
+		if _, keep := desiredSet[dbKey{mode: mode, clusterRef: st.ClusterRef, database: st.Database}]; keep {
+			continue
+		}
+
+		switch mode {
+		case previewv1alpha1.PostgresModeReflink:
+			if st.ClusterRef == "" || st.Database == "" {
+				continue
+			}
+			rp := &ReflinkProvisioner{}
+			done, err := rp.teardownByNames(ctx, c, preview, st.ClusterRef, st.Name, st.Database, st.Role, prevMulti)
+			if err != nil {
+				return false, err
+			}
+			if !done {
+				allDone = false
+			}
+		case previewv1alpha1.PostgresModeSnapshotClone:
+			sp := &SnapshotProvisioner{}
+			done, err := sp.TeardownDatabase(ctx, c, preview, previewv1alpha1.PostgresDatabaseSpec{
+				Name:       st.Name,
+				ClusterRef: st.ClusterRef,
+			}, prevMulti)
+			if err != nil {
+				return false, err
+			}
+			if !done {
+				allDone = false
+			}
+		case previewv1alpha1.PostgresModeEphemeralSchema:
+			ep := &EphemeralSchemaProvisioner{}
+			if hasDesiredEphemeral {
+				// Another ephemeral-schema DB still needs the ephemeral Postgres pod; only remove the stale init job.
+				ep.deleteInitJobOnly(ctx, c, preview, st.Name, prevMulti)
+			} else {
+				done, err := ep.TeardownDatabase(ctx, c, preview, previewv1alpha1.PostgresDatabaseSpec{
+					Name:       st.Name,
+					ClusterRef: st.ClusterRef,
+				}, prevMulti)
+				if err != nil {
+					return false, err
+				}
+				if !done {
+					allDone = false
+				}
+			}
+		}
+	}
+
 	return allDone, nil
 }
 
@@ -335,6 +473,7 @@ func (p *SharedProvisioner) ProvisionDatabase(ctx context.Context, c client.Clie
 	return Result{
 		Ready:         true,
 		LogicalName:   db.Name,
+		Mode:          previewv1alpha1.PostgresModeShared,
 		ClusterRef:    db.ClusterRef,
 		DatabaseName:  dbName,
 		RoleName:      user,

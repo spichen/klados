@@ -23,7 +23,11 @@ rules:
     resources: ["previewenvironments/status", "previewenvironments/finalizers"]
     verbs: ["get", "update", "patch"]
   - apiGroups: ["klados.io"]
+    {{- if .Values.watchNamespace }}
+    resources: ["serviceprofiles", "kladospolicies"]
+    {{- else }}
     resources: ["serviceprofiles", "kladospolicies", "kladosclusterpolicies"]
+    {{- end }}
     verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets"]
@@ -72,6 +76,33 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: {{ include "klados.name" . }}-manager
+---
+# Cluster-scoped read access to KladosClusterPolicy so a watchNamespace-scoped manager can start cleanly (M14).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "klados.fullname" . }}-cluster-policy-reader
+  labels:
+    {{- include "klados.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["klados.io"]
+    resources: ["kladosclusterpolicies"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "klados.fullname" . }}-cluster-policy-reader
+  labels:
+    {{- include "klados.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "klados.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "klados.fullname" . }}-cluster-policy-reader
 {{- else }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

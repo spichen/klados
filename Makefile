@@ -1,7 +1,8 @@
 IMG ?= klados:dev
 KIND_CLUSTER ?= klados
+COVER_DIR ?= .coverage
 
-.PHONY: all build build-manager build-cli build-proxy test vet fmt docker-build install-crd deploy generate-install kind-up kind-down
+.PHONY: all build build-manager build-cli build-proxy test test-integration cover-unit cover-integration cover-all vet fmt docker-build install-crd deploy generate-install kind-up kind-down
 
 all: build
 
@@ -18,6 +19,24 @@ build-proxy:
 
 test:
 	go test -v -race ./...
+
+test-integration:
+	go test -v -race -tags=integration ./test/integration/...
+
+cover-unit:
+	@mkdir -p $(COVER_DIR)
+	go test -race -coverpkg=./... -coverprofile=$(COVER_DIR)/unit.out ./...
+	go tool cover -func=$(COVER_DIR)/unit.out | tail -n 1
+
+cover-integration:
+	@mkdir -p $(COVER_DIR)
+	go test -race -tags=integration -coverpkg=./... -coverprofile=$(COVER_DIR)/integration.out ./test/integration/...
+	go tool cover -func=$(COVER_DIR)/integration.out | tail -n 1
+
+cover-all:
+	@mkdir -p $(COVER_DIR)
+	go test -race -tags=integration -coverpkg=./... -coverprofile=$(COVER_DIR)/all.out ./...
+	go tool cover -func=$(COVER_DIR)/all.out | tail -n 1
 
 vet:
 	go vet ./...

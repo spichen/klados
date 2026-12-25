@@ -23,6 +23,86 @@ import (
 
 const EphemeralPostgresComponent = "postgres-ephemeral"
 
+// Static POSIX shell script for ephemeral-schema initialization.
+// Uses an atomic staging database ("<db>__init") renamed to "<db>" ONLY after schema/data
+// and migration history rows have copied cleanly (P15, P16), with all identifiers passed
+// strictly via env vars and psql stdin quoting (S8).
+const ephemeralInitScript = `set -eu
+
+EXISTS=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tA -v db_name="$KLADOS_DB_NAME" <<'EOSQL'
+SELECT 1 FROM pg_database WHERE datname = :'db_name';
+EOSQL
+)
+if [ "$EXISTS" = "1" ]; then
+  exit 0
+fi
+
+INIT_DB="${KLADOS_DB_NAME}__init"
+cleanup_init_db() {
+  psql -h "$PGHOST" -U "$PGUSER" -d postgres -v init_db="$INIT_DB" <<'EOSQL' >/dev/null 2>&1 || true
+DROP DATABASE IF EXISTS :"init_db" WITH (FORCE);
+EOSQL
+}
+trap cleanup_init_db EXIT
+
+psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 -v init_db="$INIT_DB" <<'EOSQL'
+DROP DATABASE IF EXISTS :"init_db" WITH (FORCE);
+CREATE DATABASE :"init_db";
+EOSQL
+
+if [ "$KLADOS_COPY_MODE" = "schema" ]; then
+  PGPASSWORD="${SRC_PGPASSWORD:-}" pg_dump -h "$SRC_PGHOST" -U "$SRC_PGUSER" -d "$KLADOS_DB_NAME" \
+    --schema-only --no-owner --no-privileges -f /tmp/schema.sql
+  psql -h "$PGHOST" -U "$PGUSER" -d "$INIT_DB" -v ON_ERROR_STOP=1 -f /tmp/schema.sql
+
+  # Copy rows of any existing migration history tables so migration tools do not re-run old migrations (P16).
+  MIG_LIST=$(PGPASSWORD="${SRC_PGPASSWORD:-}" psql -h "$SRC_PGHOST" -U "$SRC_PGUSER" -d "$KLADOS_DB_NAME" -tA \
+    -v extra_tables="${KLADOS_MIGRATION_TABLES:-}" <<'EOSQL'
+SELECT schemaname || '.' || tablename
+FROM pg_tables
+WHERE schemaname NOT LIKE 'pg_%' AND schemaname <> 'information_schema'
+  AND (
+    tablename IN (
+      'schema_migrations', '_prisma_migrations', 'knex_migrations', 'knex_migrations_lock',
+      'typeorm_migrations', 'flyway_schema_history', 'alembic_version', 'goose_db_version',
+      '__drizzle_migrations', 'mikro_orm_migrations', 'SequelizeMeta', 'sequelize_meta',
+      'ar_internal_metadata', 'django_migrations', 'databasechangelog', 'databasechangeloglock'
+    )
+    OR (:'extra_tables' <> '' AND (tablename = ANY(string_to_array(:'extra_tables', ',')) OR (schemaname || '.' || tablename) = ANY(string_to_array(:'extra_tables', ','))))
+  );
+EOSQL
+  )
+  for tbl in $MIG_LIST; do
+    PGPASSWORD="${SRC_PGPASSWORD:-}" pg_dump -h "$SRC_PGHOST" -U "$SRC_PGUSER" -d "$KLADOS_DB_NAME" \
+      --data-only --no-owner --no-privileges -t "$tbl" -f /tmp/mig.sql
+    psql -h "$PGHOST" -U "$PGUSER" -d "$INIT_DB" -v ON_ERROR_STOP=1 -f /tmp/mig.sql
+  done
+elif [ "$KLADOS_COPY_MODE" = "data" ]; then
+  if [ -n "${KLADOS_SEED_TABLES:-}" ]; then
+    set --
+    OLD_IFS="$IFS"
+    IFS=','
+    for t in $KLADOS_SEED_TABLES; do
+      [ -n "$t" ] && set -- "$@" -t "$t"
+    done
+    IFS="$OLD_IFS"
+    PGPASSWORD="${SRC_PGPASSWORD:-}" pg_dump -h "$SRC_PGHOST" -U "$SRC_PGUSER" -d "$KLADOS_DB_NAME" \
+      --no-owner --no-privileges "$@" -f /tmp/data.sql
+  else
+    PGPASSWORD="${SRC_PGPASSWORD:-}" pg_dump -h "$SRC_PGHOST" -U "$SRC_PGUSER" -d "$KLADOS_DB_NAME" \
+      --no-owner --no-privileges -f /tmp/data.sql
+  fi
+  psql -h "$PGHOST" -U "$PGUSER" -d "$INIT_DB" -v ON_ERROR_STOP=1 -f /tmp/data.sql
+fi
+
+psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 \
+  -v init_db="$INIT_DB" \
+  -v db_name="$KLADOS_DB_NAME" <<'EOSQL'
+ALTER DATABASE :"init_db" RENAME TO :"db_name";
+EOSQL
+trap - EXIT
+`
+
 // EphemeralSchemaProvisioner spins up a lightweight, password-protected, NetworkPolicy-isolated
 // ephemeral Postgres Deployment + Service per PreviewEnvironment (mirrord db_branches pattern)
 // and initializes each requested database in "empty", "schema" (pg_dump --schema-only), or "data" mode.
@@ -303,6 +383,23 @@ func (p *EphemeralSchemaProvisioner) ProvisionDatabase(
 	if multiDB && db.Name != "" && db.TemplateDatabase == "" {
 		dbName = db.Name
 	}
+	if err := ValidatePGIdentifier(dbName); err != nil {
+		return Result{}, fmt.Errorf("invalid database name: %w", err)
+	}
+	for _, t := range db.SeedTables {
+		if t != "" {
+			if err := ValidatePGTableName(t); err != nil {
+				return Result{}, fmt.Errorf("invalid seedTable: %w", err)
+			}
+		}
+	}
+	for _, t := range db.MigrationTables {
+		if t != "" {
+			if err := ValidatePGTableName(t); err != nil {
+				return Result{}, fmt.Errorf("invalid migrationTable: %w", err)
+			}
+		}
+	}
 	copyMode := effectiveCopyMode(db)
 	copyLabel := "ephemeral-" + string(copyMode)
 
@@ -314,6 +411,7 @@ func (p *EphemeralSchemaProvisioner) ProvisionDatabase(
 		return Result{
 			Ready:        false,
 			LogicalName:  db.Name,
+			Mode:         previewv1alpha1.PostgresModeEphemeralSchema,
 			ClusterRef:   db.ClusterRef,
 			DatabaseName: dbName,
 			RoleName:     "klados",
@@ -328,8 +426,12 @@ func (p *EphemeralSchemaProvisioner) ProvisionDatabase(
 	existing := &batchv1.Job{}
 	err = c.Get(ctx, types.NamespacedName{Namespace: ns, Name: jobName}, existing)
 	if apierrors.IsNotFound(err) {
-		var dumpBlock string
-		var extraEnv []corev1.EnvVar
+		extraEnv := []corev1.EnvVar{
+			{Name: "KLADOS_DB_NAME", Value: dbName},
+			{Name: "KLADOS_COPY_MODE", Value: string(copyMode)},
+			{Name: "KLADOS_SEED_TABLES", Value: strings.Join(db.SeedTables, ",")},
+			{Name: "KLADOS_MIGRATION_TABLES", Value: strings.Join(db.MigrationTables, ",")},
+		}
 		if copyMode == previewv1alpha1.PostgresCopyModeSchema || copyMode == previewv1alpha1.PostgresCopyModeData {
 			if db.ClusterRef == "" {
 				return Result{}, fmt.Errorf("ephemeral-schema with copyMode=%s requires clusterRef to dump from", copyMode)
@@ -355,42 +457,17 @@ func (p *EphemeralSchemaProvisioner) ProvisionDatabase(
 					},
 				})
 			}
-
-			dumpFlags := "--no-owner --no-privileges"
-			if copyMode == previewv1alpha1.PostgresCopyModeSchema {
-				dumpFlags += " --schema-only"
-			} else if len(db.SeedTables) > 0 {
-				var tblFlags []string
-				for _, t := range db.SeedTables {
-					if t != "" {
-						tblFlags = append(tblFlags, fmt.Sprintf("-t %q", t))
-					}
-				}
-				if len(tblFlags) > 0 {
-					dumpFlags += " " + strings.Join(tblFlags, " ")
-				}
-			}
-
-			dumpBlock = fmt.Sprintf(`PGPASSWORD="${SRC_PGPASSWORD:-}" pg_dump -h "$SRC_PGHOST" -U "$SRC_PGUSER" -d "%s" %s | psql -h "$PGHOST" -U "$PGUSER" -d "%s" -v ON_ERROR_STOP=1`,
-				dbName, dumpFlags, dbName)
 		}
 
-		sqlScript := fmt.Sprintf(`set -euo pipefail
-EXISTS=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '%s'")
-if [ "$EXISTS" != "1" ]; then
-  psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"%s\";"
-  %s
-fi
-`, dbName, dbName, dumpBlock)
-
 		reflinkHelper := &ReflinkProvisioner{}
-		job := reflinkHelper.buildSQLJob(ns, jobName, preview, targetHost, "klados", ephemeralPGAuthSecretName(preview.Name), sqlScript, extraEnv, opts)
+		job := reflinkHelper.buildSQLJob(ns, jobName, preview, targetHost, "klados", ephemeralPGAuthSecretName(preview.Name), ephemeralInitScript, extraEnv, opts)
 		if createErr := c.Create(ctx, job); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
 			return Result{}, fmt.Errorf("create ephemeral postgres init job %s: %w", jobName, createErr)
 		}
 		return Result{
 			Ready:        false,
 			LogicalName:  db.Name,
+			Mode:         previewv1alpha1.PostgresModeEphemeralSchema,
 			ClusterRef:   db.ClusterRef,
 			DatabaseName: dbName,
 			RoleName:     "klados",
@@ -408,6 +485,7 @@ fi
 		return Result{
 			Ready:         true,
 			LogicalName:   db.Name,
+			Mode:          previewv1alpha1.PostgresModeEphemeralSchema,
 			ClusterRef:    db.ClusterRef,
 			DatabaseName:  dbName,
 			RoleName:      "klados",
@@ -427,6 +505,7 @@ fi
 	return Result{
 		Ready:        false,
 		LogicalName:  db.Name,
+		Mode:         previewv1alpha1.PostgresModeEphemeralSchema,
 		ClusterRef:   db.ClusterRef,
 		DatabaseName: dbName,
 		RoleName:     "klados",
@@ -435,6 +514,17 @@ fi
 		Services:     append([]string(nil), db.Services...),
 		Message:      fmt.Sprintf("Waiting for ephemeral Postgres init job %s to complete", jobName),
 	}, nil
+}
+
+func (p *EphemeralSchemaProvisioner) deleteInitJobOnly(
+	ctx context.Context,
+	c client.Client,
+	preview *previewv1alpha1.PreviewEnvironment,
+	dbKey string,
+	multiDB bool,
+) {
+	bg := metav1.DeletePropagationBackground
+	_ = c.Delete(ctx, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: preview.Spec.BaseNamespace, Name: ephemeralPGInitJobName(preview.Name, dbKey, multiDB)}}, &client.DeleteOptions{PropagationPolicy: &bg})
 }
 
 func (p *EphemeralSchemaProvisioner) TeardownDatabase(

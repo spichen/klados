@@ -225,8 +225,14 @@ func TestArchitecture_ServiceProfileExpansionPoliciesBaggageProxyHooksAndSleep(t
 	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "staging-route-hdr-mr-500"}, hdrRoute); err != nil {
 		t.Fatalf("get header route: %v", err)
 	}
+	gotForTok := &previewv1alpha1.PreviewEnvironment{}
+	_ = c.Get(ctx, req.NamespacedName, gotForTok)
+	expectedTok := gotForTok.EffectiveHeaderValue()
+	if expectedTok == "" || expectedTok == "mr-500" {
+		t.Fatalf("expected default random header token (S3), got %q", expectedTok)
+	}
 	hm := hdrRoute.Spec.Rules[0].Matches[0].Headers[0]
-	if string(hm.Name) != "baggage" || *hm.Type != gatewayv1.HeaderMatchRegularExpression || !strings.Contains(hm.Value, "klados-preview=mr-500") {
+	if string(hm.Name) != "baggage" || *hm.Type != gatewayv1.HeaderMatchRegularExpression || !strings.Contains(hm.Value, "klados-preview="+expectedTok) {
 		t.Fatalf("expected W3C baggage regex match on north-south HTTPRoute, got %+v", hm)
 	}
 

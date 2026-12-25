@@ -13,9 +13,12 @@ leaderElect: true
 
 # Operator-level security and quota policies (S1, S2, W9).
 policy:
-  # Restrict all preview workloads, container overrides, and hooks to these registry prefixes.
+  # Restrict all preview workloads, container overrides, Postgres/Redis images, and hooks to these registry prefixes.
   # Example: ["ghcr.io/myorg/", "registry.gitlab.com/myorg/"]
   allowedImageRegistries: []
+  # Fail closed and reject PreviewEnvironments unless an image registry allowlist is configured via
+  # policy.allowedImageRegistries, KladosClusterPolicy, or KladosPolicy (recommended for shared clusters - S1).
+  requireImageAllowlist: false
   # Optional allowlist of baseline service names (or "namespace/service") permitted to be cloned.
   allowedServices: []
   # Optional denylist of baseline services that must never be cloned (e.g. ["iam"]).
@@ -51,6 +54,16 @@ proxy:
   upstreamURL: ""
   upstreamHost: ""
   wakeTimeout: "60s"
+  # Optional authentication on klados-proxy before preview lookup/wake/proxying (S3).
+  auth:
+    # External forward-auth URL (e.g. "http://oauth2-proxy.auth.svc:4180/oauth2/auth").
+    forwardURL: ""
+    # Static bearer token (prefer existingSecret for production).
+    bearerToken: ""
+    # Static HTTP Basic Auth ("user:pass"; prefer existingSecret for production).
+    basic: ""
+    # Name of an existing Secret with KLADOS_PROXY_AUTH_BEARER_TOKEN / KLADOS_PROXY_AUTH_BASIC / KLADOS_PROXY_AUTH_FORWARD_URL.
+    existingSecret: ""
   gatewayRef:
     name: ""
     namespace: ""

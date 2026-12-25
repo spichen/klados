@@ -298,19 +298,22 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 				spec.ContainerName = containerName
 			}
 
-			if httpRouteRef != "" || baseDomain != "" || proxyBaseDomain != "" || headerName != "" || headerValue != "" || useBaggage || randomHeader || rewriteServiceURLs || unifiedSubdomain || len(services) > 0 {
+			if httpRouteRef != "" || baseDomain != "" || proxyBaseDomain != "" || headerName != "" || headerValue != "" || useBaggage || cmd.Flags().Changed("random-header") || rewriteServiceURLs || unifiedSubdomain || len(services) > 0 {
 				rs := &previewv1alpha1.RoutingSpec{
 					Mode:               previewv1alpha1.RoutingMode(routingMode),
 					HeaderName:         headerName,
 					HeaderValue:        headerValue,
 					UseBaggage:         useBaggage,
 					BaggageKey:         baggageKey,
-					RandomHeaderValue:  randomHeader,
 					BaseDomain:         baseDomain,
 					ProxyBaseDomain:    proxyBaseDomain,
 					HTTPRouteRef:       httpRouteRef,
 					SubdomainPrefix:    subdomainPrefix,
 					RewriteServiceURLs: rewriteServiceURLs,
+				}
+				if cmd.Flags().Changed("random-header") {
+					rh := randomHeader
+					rs.RandomHeaderValue = &rh
 				}
 				if cmd.Flags().Changed("unified-subdomain") {
 					u := unifiedSubdomain
@@ -386,7 +389,7 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 	cmd.Flags().StringVar(&headerValue, "header-value", "", "Routing HTTP header value (defaults to preview name)")
 	cmd.Flags().BoolVar(&useBaggage, "baggage", false, "Use W3C baggage header routing (baggage: klados-preview=<token>) for OTel/Cilium GAMMA multi-hop propagation")
 	cmd.Flags().StringVar(&baggageKey, "baggage-key", "klados-preview", "W3C baggage key when --baggage is enabled")
-	cmd.Flags().BoolVar(&randomHeader, "random-header", false, "Generate a random unguessable routing header token")
+	cmd.Flags().BoolVar(&randomHeader, "random-header", true, "Generate a random unguessable routing header token when --header-value is empty (default true; pass --random-header=false to use preview name)")
 	cmd.Flags().StringVar(&baseDomain, "base-domain", "", "Base domain for subdomain routing (e.g. staging.example.com)")
 	cmd.Flags().StringVar(&proxyBaseDomain, "proxy-domain", "", "Wildcard domain served by klados-proxy in proxy routing mode (e.g. preview.staging.example.com)")
 	cmd.Flags().BoolVar(&unifiedSubdomain, "unified-subdomain", false, "Route all swapped services under one preview hostname preserving baseline paths")

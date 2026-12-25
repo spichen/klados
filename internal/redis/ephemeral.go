@@ -166,13 +166,14 @@ func buildRedisContainerCommand(spec *previewv1alpha1.RedisSpec, port int32, use
 		baseArgs = append(baseArgs, "--maxmemory", spec.MaxMemory)
 		policy := spec.MaxMemoryPolicy
 		if policy == "" {
-			policy = "allkeys-lru"
+			policy = "noeviction"
 		}
 		baseArgs = append(baseArgs, "--maxmemory-policy", policy)
 	} else if spec != nil && spec.MaxMemoryPolicy != "" {
 		baseArgs = append(baseArgs, "--maxmemory-policy", spec.MaxMemoryPolicy)
 	} else {
-		baseArgs = append(baseArgs, "--maxmemory", "192mb", "--maxmemory-policy", "allkeys-lru")
+		// Default to noeviction so BullMQ jobs / queues are never silently evicted (D7).
+		baseArgs = append(baseArgs, "--maxmemory", "192mb", "--maxmemory-policy", "noeviction")
 	}
 	if spec != nil && len(spec.ExtraArgs) > 0 {
 		baseArgs = append(baseArgs, spec.ExtraArgs...)

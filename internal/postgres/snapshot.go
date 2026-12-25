@@ -126,6 +126,7 @@ func (p *SnapshotProvisioner) ProvisionDatabase(
 			return Result{
 				Ready:        false,
 				LogicalName:  db.Name,
+				Mode:         previewv1alpha1.PostgresModeSnapshotClone,
 				ClusterRef:   db.ClusterRef,
 				DatabaseName: dbName,
 				EnvVarName:   effectiveDBEnvVarName(db),
@@ -165,6 +166,7 @@ func (p *SnapshotProvisioner) ProvisionDatabase(
 			return Result{
 				Ready:        false,
 				LogicalName:  db.Name,
+				Mode:         previewv1alpha1.PostgresModeSnapshotClone,
 				ClusterRef:   db.ClusterRef,
 				DatabaseName: dbName,
 				EnvVarName:   effectiveDBEnvVarName(db),
@@ -186,6 +188,7 @@ func (p *SnapshotProvisioner) ProvisionDatabase(
 		return Result{
 			Ready:        false,
 			LogicalName:  db.Name,
+			Mode:         previewv1alpha1.PostgresModeSnapshotClone,
 			ClusterRef:   db.ClusterRef,
 			DatabaseName: dbName,
 			EnvVarName:   effectiveDBEnvVarName(db),
@@ -202,6 +205,7 @@ func (p *SnapshotProvisioner) ProvisionDatabase(
 		return Result{
 			Ready:        false,
 			LogicalName:  db.Name,
+			Mode:         previewv1alpha1.PostgresModeSnapshotClone,
 			ClusterRef:   db.ClusterRef,
 			DatabaseName: dbName,
 			EnvVarName:   effectiveDBEnvVarName(db),
@@ -227,6 +231,7 @@ func (p *SnapshotProvisioner) ProvisionDatabase(
 	return Result{
 		Ready:         true,
 		LogicalName:   db.Name,
+		Mode:          previewv1alpha1.PostgresModeSnapshotClone,
 		ClusterRef:    db.ClusterRef,
 		DatabaseName:  dbName,
 		RoleName:      user,

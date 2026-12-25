@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"crypto/subtle"
 	"fmt"
 	"net/http"
 	"net/http/httputil"
@@ -42,6 +43,19 @@ type Config struct {
 
 	// ActivityTouchInterval throttles klados.io/last-active-at annotation updates per preview. Defaults to 1m.
 	ActivityTouchInterval time.Duration
+
+	// AuthBearerToken requires "Authorization: Bearer <token>" on all proxied requests when non-empty (S3).
+	AuthBearerToken string
+
+	// AuthBasic requires HTTP Basic Auth matching "username:password" on all proxied requests when non-empty (S3).
+	AuthBasic string
+
+	// AuthForwardURL forwards request credentials (Cookie/Authorization/X-Forwarded-*) to an external
+	// auth service (e.g. oauth2-proxy /oauth2/auth); only 2xx responses are allowed through (S3).
+	AuthForwardURL string
+
+	// AuthClient optionally overrides the HTTP client used for AuthForwardURL checks.
+	AuthClient *http.Client
 
 	// Transport optionally overrides the ReverseProxy HTTP RoundTripper.
 	Transport http.RoundTripper
@@ -85,6 +99,24 @@ func NewHandler(c client.Client, cfg Config) (*Handler, error) {
 		cfg.ActivityTouchInterval = time.Minute
 	}
 	cfg.ProxyBaseDomain = strings.ToLower(strings.TrimPrefix(cfg.ProxyBaseDomain, "."))
+
+	if cfg.AuthBasic != "" && !strings.Contains(cfg.AuthBasic, ":") {
+		return nil, fmt.Errorf("invalid AuthBasic format: expected username:password")
+	}
+	if cfg.AuthForwardURL != "" {
+		au, parseErr := url.Parse(cfg.AuthForwardURL)
+		if parseErr != nil || au.Scheme == "" || au.Host == "" {
+			return nil, fmt.Errorf("invalid AuthForwardURL %q", cfg.AuthForwardURL)
+		}
+	}
+	if cfg.AuthClient == nil {
+		cfg.AuthClient = &http.Client{
+			Timeout: 10 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	}
 
 	h := &Handler{
 		Client:      c,
@@ -134,6 +166,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Authenticate before preview lookup/wake-up so unauthenticated callers cannot enumerate or wake previews (S3).
+	if !h.authenticate(w, r) {
+		return
+	}
+
 	subdomain, ok := extractSubdomain(r.Host, h.Cfg.ProxyBaseDomain)
 	if !ok {
 		http.Error(w, fmt.Sprintf("host %q does not match preview domain *.%s", r.Host, h.Cfg.ProxyBaseDomain), http.StatusNotFound)
@@ -167,6 +204,78 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Inject the preview routing header or append W3C baggage member (preserving existing baggage!).
 	injectRoutingHeader(r.Header, preview)
 	h.proxy.ServeHTTP(w, r)
+}
+
+func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) bool {
+	if h.Cfg.AuthBearerToken != "" {
+		authz := r.Header.Get("Authorization")
+		const prefix = "Bearer "
+		if !strings.HasPrefix(authz, prefix) ||
+			subtle.ConstantTimeCompare([]byte(strings.TrimPrefix(authz, prefix)), []byte(h.Cfg.AuthBearerToken)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="klados-proxy"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return false
+		}
+	}
+
+	if h.Cfg.AuthBasic != "" {
+		expectedUser, expectedPass, _ := strings.Cut(h.Cfg.AuthBasic, ":")
+		user, pass, ok := r.BasicAuth()
+		if !ok ||
+			subtle.ConstantTimeCompare([]byte(user), []byte(expectedUser)) != 1 ||
+			subtle.ConstantTimeCompare([]byte(pass), []byte(expectedPass)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Basic realm="klados-proxy"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return false
+		}
+	}
+
+	if h.Cfg.AuthForwardURL != "" {
+		authReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, h.Cfg.AuthForwardURL, nil)
+		if err != nil {
+			http.Error(w, "auth check misconfigured", http.StatusBadGateway)
+			return false
+		}
+		if cookie := r.Header.Get("Cookie"); cookie != "" {
+			authReq.Header.Set("Cookie", cookie)
+		}
+		if authz := r.Header.Get("Authorization"); authz != "" {
+			authReq.Header.Set("Authorization", authz)
+		}
+		proto := "http"
+		if r.TLS != nil {
+			proto = "https"
+		} else if xf := r.Header.Get("X-Forwarded-Proto"); xf != "" {
+			proto = xf
+		}
+		authReq.Header.Set("X-Forwarded-Method", r.Method)
+		authReq.Header.Set("X-Forwarded-Proto", proto)
+		authReq.Header.Set("X-Forwarded-Host", r.Host)
+		authReq.Header.Set("X-Forwarded-Uri", r.URL.RequestURI())
+
+		resp, err := h.Cfg.AuthClient.Do(authReq)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("auth forward request failed: %v", err), http.StatusBadGateway)
+			return false
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			for _, hdrName := range []string{"Location", "WWW-Authenticate", "Set-Cookie"} {
+				for _, v := range resp.Header.Values(hdrName) {
+					w.Header().Add(hdrName, v)
+				}
+			}
+			status := resp.StatusCode
+			if status != http.StatusUnauthorized && status != http.StatusForbidden && status != http.StatusFound && status != http.StatusTemporaryRedirect {
+				status = http.StatusUnauthorized
+			}
+			http.Error(w, "unauthorized", status)
+			return false
+		}
+	}
+
+	return true
 }
 
 // extractSubdomain extracts the single left-most subdomain label from "<sub >.<baseDomain>[:port]".

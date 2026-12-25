@@ -67,6 +67,29 @@ roleRef:
   kind: Role
   name: klados-manager
 ---
+# Cluster-scoped read access to KladosClusterPolicy so the namespaced controller cache can watch cluster policies (M14).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: klados-cluster-policy-reader
+rules:
+  - apiGroups: ["klados.io"]
+    resources: ["kladosclusterpolicies"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: klados-cluster-policy-reader-binding
+subjects:
+  - kind: ServiceAccount
+    name: klados
+    namespace: staging
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: klados-cluster-policy-reader
+---
 # Least-privilege Role for CI pipelines and AI coding agents (no cluster-admin needed).
 # Pair with operator policy flags (--allowed-image-registries, --allowed-services, --denied-services)
 # so CI/agent principals can only deploy approved images and services (S1).

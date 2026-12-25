@@ -39,6 +39,20 @@ spec:
             - --watch-namespace={{ .Values.watchNamespace }}
             {{- end }}
             - --wake-timeout={{ .Values.proxy.wakeTimeout }}
+            {{- if .Values.proxy.auth.forwardURL }}
+            - --auth-forward-url={{ .Values.proxy.auth.forwardURL }}
+            {{- end }}
+            {{- if .Values.proxy.auth.bearerToken }}
+            - --auth-bearer-token={{ .Values.proxy.auth.bearerToken }}
+            {{- end }}
+            {{- if .Values.proxy.auth.basic }}
+            - --auth-basic={{ .Values.proxy.auth.basic }}
+            {{- end }}
+          {{- if .Values.proxy.auth.existingSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.proxy.auth.existingSecret }}
+          {{- end }}
           ports:
             - containerPort: 8080
               name: http

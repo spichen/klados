@@ -16,6 +16,150 @@ import (
 	"github.com/spichen/klados/internal/poddefaults"
 )
 
+// Static POSIX shell script for pg18-reflink provisioning.
+// All dynamic values are passed strictly via environment variables (S8) and expanded
+// by psql on stdin using :'var' (literal) and :"var" (identifier) quoting (P13).
+// All copied schemas, tables, sequences, views, functions, and types are reassigned
+// to the least-privilege preview role so migrations work across all schemas (P14).
+const reflinkCreateScript = `set -eu
+
+COPY_METHOD=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tAc "SHOW file_copy_method;" 2>/dev/null || echo "unknown")
+echo "Klados Postgres file_copy_method=${COPY_METHOD}"
+if [ "$COPY_METHOD" != "clone" ]; then
+  echo "WARNING: file_copy_method is '${COPY_METHOD}' (not 'clone'); CREATE DATABASE will perform a full file copy instead of CoW reflink." >&2
+fi
+
+TPL_EXISTS=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tA -v template_db="$KLADOS_TEMPLATE_DB" <<'EOSQL'
+SELECT 1 FROM pg_database WHERE datname = :'template_db';
+EOSQL
+)
+if [ "$TPL_EXISTS" != "1" ]; then
+  echo "ERROR: template database '${KLADOS_TEMPLATE_DB}' does not exist on cluster '${KLADOS_CLUSTER_REF}'." >&2
+  exit 1
+fi
+
+psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 \
+  -v role_name="$KLADOS_ROLE_NAME" \
+  -v role_pass="$PREVIEW_ROLE_PASSWORD" <<'EOSQL'
+SELECT set_config('klados.role_name', :'role_name', false);
+DO $body$
+DECLARE
+  r text := current_setting('klados.role_name');
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
+    EXECUTE format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT', r);
+  END IF;
+END
+$body$;
+ALTER ROLE :"role_name" WITH LOGIN PASSWORD :'role_pass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+EOSQL
+
+EXISTS=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tA -v db_name="$KLADOS_DB_NAME" <<'EOSQL'
+SELECT 1 FROM pg_database WHERE datname = :'db_name';
+EOSQL
+)
+
+if [ "$EXISTS" != "1" ]; then
+  if [ "${KLADOS_TERMINATE_CONNECTIONS:-false}" = "true" ]; then
+    psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 -v template_db="$KLADOS_TEMPLATE_DB" <<'EOSQL'
+SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'template_db' AND pid <> pg_backend_pid();
+EOSQL
+  else
+    ACTIVE=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tA -v template_db="$KLADOS_TEMPLATE_DB" <<'EOSQL'
+SELECT count(*) FROM pg_stat_activity WHERE datname = :'template_db' AND pid <> pg_backend_pid();
+EOSQL
+    )
+    if [ "${ACTIVE:-0}" != "0" ]; then
+      echo "ERROR: template database '${KLADOS_TEMPLATE_DB}' has ${ACTIVE} active connection(s). Use a dedicated idle template database or set terminateTemplateConnections: true." >&2
+      exit 1
+    fi
+  fi
+
+  psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 \
+    -v db_name="$KLADOS_DB_NAME" \
+    -v template_db="$KLADOS_TEMPLATE_DB" \
+    -v role_name="$KLADOS_ROLE_NAME" <<'EOSQL'
+CREATE DATABASE :"db_name" WITH TEMPLATE :"template_db" OWNER :"role_name" STRATEGY = FILE_COPY;
+EOSQL
+fi
+
+psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 \
+  -v db_name="$KLADOS_DB_NAME" \
+  -v role_name="$KLADOS_ROLE_NAME" <<'EOSQL'
+REVOKE ALL ON DATABASE :"db_name" FROM PUBLIC;
+GRANT ALL PRIVILEGES ON DATABASE :"db_name" TO :"role_name";
+EOSQL
+
+psql -h "$PGHOST" -U "$PGUSER" -d "$KLADOS_DB_NAME" -v ON_ERROR_STOP=1 \
+  -v role_name="$KLADOS_ROLE_NAME" <<'EOSQL'
+SELECT set_config('klados.role_name', :'role_name', false);
+DO $reassign$
+DECLARE
+  target_role text := current_setting('klados.role_name');
+  rec record;
+BEGIN
+  FOR rec IN
+    SELECT nspname FROM pg_namespace
+    WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema'
+  LOOP
+    EXECUTE format('ALTER SCHEMA %I OWNER TO %I', rec.nspname, target_role);
+    EXECUTE format('GRANT ALL ON SCHEMA %I TO %I', rec.nspname, target_role);
+  END LOOP;
+
+  FOR rec IN
+    SELECT n.nspname, c.relname, c.relkind
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+      AND c.relkind IN ('r','p','v','m','S','f')
+  LOOP
+    IF rec.relkind IN ('r','p','f') THEN
+      EXECUTE format('ALTER TABLE %I.%I OWNER TO %I', rec.nspname, rec.relname, target_role);
+    ELSIF rec.relkind = 'S' THEN
+      EXECUTE format('ALTER SEQUENCE %I.%I OWNER TO %I', rec.nspname, rec.relname, target_role);
+    ELSIF rec.relkind = 'v' THEN
+      EXECUTE format('ALTER VIEW %I.%I OWNER TO %I', rec.nspname, rec.relname, target_role);
+    ELSIF rec.relkind = 'm' THEN
+      EXECUTE format('ALTER MATERIALIZED VIEW %I.%I OWNER TO %I', rec.nspname, rec.relname, target_role);
+    END IF;
+  END LOOP;
+
+  FOR rec IN
+    SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid) AS args, p.prokind
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+  LOOP
+    IF rec.prokind = 'p' THEN
+      EXECUTE format('ALTER PROCEDURE %I.%I(%s) OWNER TO %I', rec.nspname, rec.proname, rec.args, target_role);
+    ELSE
+      EXECUTE format('ALTER FUNCTION %I.%I(%s) OWNER TO %I', rec.nspname, rec.proname, rec.args, target_role);
+    END IF;
+  END LOOP;
+
+  FOR rec IN
+    SELECT n.nspname, t.typname
+    FROM pg_type t
+    JOIN pg_namespace n ON n.oid = t.typnamespace
+    WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+      AND t.typtype IN ('e','d')
+  LOOP
+    EXECUTE format('ALTER TYPE %I.%I OWNER TO %I', rec.nspname, rec.typname, target_role);
+  END LOOP;
+END
+$reassign$;
+EOSQL
+`
+
+const reflinkDropScript = `set -eu
+psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 \
+  -v db_name="$KLADOS_DB_NAME" \
+  -v role_name="$KLADOS_ROLE_NAME" <<'EOSQL'
+DROP DATABASE IF EXISTS :"db_name" WITH (FORCE);
+DROP ROLE IF EXISTS :"role_name";
+EOSQL
+`
+
 // ReflinkProvisioner creates an isolated logical database and dedicated least-privilege role
 // on a Postgres 18+ CNPG cluster using STRATEGY = FILE_COPY (CoW reflinks when file_copy_method = clone).
 type ReflinkProvisioner struct {
@@ -148,6 +292,15 @@ func (p *ReflinkProvisioner) ProvisionDatabase(
 	dbName := SanitizeMultiDBName(preview.Name, db.Name, multiDB)
 	roleName := SanitizeRoleName(preview.Name, db.Name, multiDB)
 	templateDB := effectiveDBTemplate(db)
+
+	// Validate templateDatabase to prevent shell/SQL injection (S8).
+	if err := ValidatePGIdentifier(templateDB); err != nil {
+		return Result{}, fmt.Errorf("invalid templateDatabase: %w", err)
+	}
+	if err := ValidatePGIdentifier(dbName); err != nil {
+		return Result{}, fmt.Errorf("invalid dbName: %w", err)
+	}
+
 	ns := preview.Spec.BaseNamespace
 	host := fmt.Sprintf("%s-rw.%s.svc", db.ClusterRef, ns)
 	copyMethod := detectClusterCopyMethod(ctx, c, ns, db.ClusterRef)
@@ -167,53 +320,17 @@ func (p *ReflinkProvisioner) ProvisionDatabase(
 	existing := &batchv1.Job{}
 	err = c.Get(ctx, types.NamespacedName{Namespace: ns, Name: jobName}, existing)
 	if apierrors.IsNotFound(err) {
-		terminateBlock := fmt.Sprintf(`ACTIVE=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tAc "SELECT count(*) FROM pg_stat_activity WHERE datname = '%s' AND pid <> pg_backend_pid()")
-if [ "${ACTIVE:-0}" != "0" ]; then
-  echo "ERROR: template database '%s' has ${ACTIVE} active connection(s). Use a dedicated idle template database or set terminateTemplateConnections: true." >&2
-  exit 1
-fi`, templateDB, templateDB)
+		termConn := "false"
 		if db.TerminateTemplateConnections != nil && *db.TerminateTemplateConnections {
-			terminateBlock = fmt.Sprintf(`psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '%s' AND pid <> pg_backend_pid();"`, templateDB)
+			termConn = "true"
 		}
 
-		// Create dedicated least-privilege role (P4), validate template DB & connections (P3),
-		// check file_copy_method (P11), and clone with STRATEGY = FILE_COPY.
-		sqlScript := fmt.Sprintf(`set -euo pipefail
-COPY_METHOD=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tAc "SHOW file_copy_method;" 2>/dev/null || echo "unknown")
-echo "Klados Postgres file_copy_method=${COPY_METHOD}"
-if [ "$COPY_METHOD" != "clone" ]; then
-  echo "WARNING: file_copy_method is '${COPY_METHOD}' (not 'clone'); CREATE DATABASE will perform a full file copy instead of CoW reflink." >&2
-fi
-
-TPL_EXISTS=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '%s'")
-if [ "$TPL_EXISTS" != "1" ]; then
-  echo "ERROR: template database '%s' does not exist on cluster '%s'." >&2
-  exit 1
-fi
-
-psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 -c "DO \$body\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '%s') THEN CREATE ROLE \"%s\" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT; END IF; END \$body\$;"
-psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 -v role_pass="$PREVIEW_ROLE_PASSWORD" -c "ALTER ROLE \"%s\" WITH LOGIN PASSWORD :'role_pass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;"
-
-EXISTS=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '%s'")
-if [ "$EXISTS" != "1" ]; then
-  %s
-  psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"%s\" WITH TEMPLATE \"%s\" OWNER \"%s\" STRATEGY = FILE_COPY;"
-fi
-
-psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 -c "REVOKE ALL ON DATABASE \"%s\" FROM PUBLIC; GRANT ALL PRIVILEGES ON DATABASE \"%s\" TO \"%s\";"
-psql -h "$PGHOST" -U "$PGUSER" -d "%s" -v ON_ERROR_STOP=1 -c "GRANT ALL ON SCHEMA public TO \"%s\"; GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO \"%s\"; GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO \"%s\"; ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO \"%s\"; ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO \"%s\";"
-`,
-			templateDB, templateDB, db.ClusterRef,
-			roleName, roleName,
-			roleName,
-			dbName,
-			terminateBlock,
-			dbName, templateDB, roleName,
-			dbName, dbName, roleName,
-			dbName, roleName, roleName, roleName, roleName, roleName,
-		)
-
 		extraEnv := []corev1.EnvVar{
+			{Name: "KLADOS_DB_NAME", Value: dbName},
+			{Name: "KLADOS_TEMPLATE_DB", Value: templateDB},
+			{Name: "KLADOS_ROLE_NAME", Value: roleName},
+			{Name: "KLADOS_CLUSTER_REF", Value: db.ClusterRef},
+			{Name: "KLADOS_TERMINATE_CONNECTIONS", Value: termConn},
 			{
 				Name: "PREVIEW_ROLE_PASSWORD",
 				ValueFrom: &corev1.EnvVarSource{
@@ -225,13 +342,14 @@ psql -h "$PGHOST" -U "$PGUSER" -d "%s" -v ON_ERROR_STOP=1 -c "GRANT ALL ON SCHEM
 			},
 		}
 
-		job := p.buildSQLJob(ns, jobName, preview, host, adminUser, adminSecretName, sqlScript, extraEnv, opts)
+		job := p.buildSQLJob(ns, jobName, preview, host, adminUser, adminSecretName, reflinkCreateScript, extraEnv, opts)
 		if createErr := c.Create(ctx, job); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
 			return Result{}, fmt.Errorf("create postgres reflink job: %w", createErr)
 		}
 		return Result{
 			Ready:        false,
 			LogicalName:  db.Name,
+			Mode:         previewv1alpha1.PostgresModeReflink,
 			ClusterRef:   db.ClusterRef,
 			DatabaseName: dbName,
 			RoleName:     roleName,
@@ -249,6 +367,7 @@ psql -h "$PGHOST" -U "$PGUSER" -d "%s" -v ON_ERROR_STOP=1 -c "GRANT ALL ON SCHEM
 		return Result{
 			Ready:         true,
 			LogicalName:   db.Name,
+			Mode:          previewv1alpha1.PostgresModeReflink,
 			ClusterRef:    db.ClusterRef,
 			DatabaseName:  dbName,
 			RoleName:      roleName,
@@ -261,7 +380,6 @@ psql -h "$PGHOST" -U "$PGUSER" -d "%s" -v ON_ERROR_STOP=1 -c "GRANT ALL ON SCHEM
 		}, nil
 	}
 
-	// Check Job Failed condition in addition to BackoffLimit (P10).
 	if isJobFailed(existing) {
 		return Result{}, fmt.Errorf("postgres reflink job %s failed: %s", jobName, jobFailureMessage(existing))
 	}
@@ -269,6 +387,7 @@ psql -h "$PGHOST" -U "$PGUSER" -d "%s" -v ON_ERROR_STOP=1 -c "GRANT ALL ON SCHEM
 	return Result{
 		Ready:        false,
 		LogicalName:  db.Name,
+		Mode:         previewv1alpha1.PostgresModeReflink,
 		ClusterRef:   db.ClusterRef,
 		DatabaseName: dbName,
 		RoleName:     roleName,
@@ -288,24 +407,36 @@ func (p *ReflinkProvisioner) TeardownDatabase(
 ) (bool, error) {
 	dbName := SanitizeMultiDBName(preview.Name, db.Name, multiDB)
 	roleName := SanitizeRoleName(preview.Name, db.Name, multiDB)
-	ns := preview.Spec.BaseNamespace
-	host := fmt.Sprintf("%s-rw.%s.svc", db.ClusterRef, ns)
+	return p.teardownByNames(ctx, c, preview, db.ClusterRef, db.Name, dbName, roleName, multiDB)
+}
 
-	adminUser, _, adminSecretName, err := resolveAdminCredentials(ctx, c, ns, db.ClusterRef)
+func (p *ReflinkProvisioner) teardownByNames(
+	ctx context.Context,
+	c client.Client,
+	preview *previewv1alpha1.PreviewEnvironment,
+	clusterRef, dbKey, dbName, roleName string,
+	multiDB bool,
+) (bool, error) {
+	if roleName == "" {
+		roleName = SanitizeRoleName(preview.Name, dbKey, multiDB)
+	}
+	ns := preview.Spec.BaseNamespace
+	host := fmt.Sprintf("%s-rw.%s.svc", clusterRef, ns)
+
+	adminUser, _, adminSecretName, err := resolveAdminCredentials(ctx, c, ns, clusterRef)
 	if err != nil {
 		return false, fmt.Errorf("resolve postgres admin credentials for teardown: %w", err)
 	}
 
-	jobName := dropJobName(preview.Name, db.Name, multiDB)
+	jobName := dropJobName(preview.Name, dbKey, multiDB)
 	existing := &batchv1.Job{}
 	err = c.Get(ctx, types.NamespacedName{Namespace: ns, Name: jobName}, existing)
 	if apierrors.IsNotFound(err) {
-		sqlScript := fmt.Sprintf(`set -euo pipefail
-psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"%s\" WITH (FORCE);"
-psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 -c "DROP ROLE IF EXISTS \"%s\";"
-`, dbName, roleName)
-
-		job := p.buildSQLJob(ns, jobName, preview, host, adminUser, adminSecretName, sqlScript, nil, Options{})
+		extraEnv := []corev1.EnvVar{
+			{Name: "KLADOS_DB_NAME", Value: dbName},
+			{Name: "KLADOS_ROLE_NAME", Value: roleName},
+		}
+		job := p.buildSQLJob(ns, jobName, preview, host, adminUser, adminSecretName, reflinkDropScript, extraEnv, Options{})
 		if createErr := c.Create(ctx, job); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
 			return false, fmt.Errorf("create postgres teardown job: %w", createErr)
 		}
@@ -316,9 +447,9 @@ psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 -c "DROP ROLE IF E
 
 	if existing.Status.Succeeded > 0 {
 		bg := metav1.DeletePropagationBackground
-		_ = c.Delete(ctx, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: createJobName(preview.Name, db.Name, multiDB)}}, &client.DeleteOptions{PropagationPolicy: &bg})
+		_ = c.Delete(ctx, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: createJobName(preview.Name, dbKey, multiDB)}}, &client.DeleteOptions{PropagationPolicy: &bg})
 		_ = c.Delete(ctx, existing, &client.DeleteOptions{PropagationPolicy: &bg})
-		_ = c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: roleSecretName(preview.Name, db.Name, multiDB)}})
+		_ = c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: roleSecretName(preview.Name, dbKey, multiDB)}})
 		return true, nil
 	}
 
@@ -385,7 +516,6 @@ func (p *ReflinkProvisioner) buildSQLJob(
 	env = append(env, extraEnv...)
 
 	podSpec := corev1.PodSpec{
-		// RestartPolicyNever ensures Kubernetes counts pod failures against BackoffLimit and keeps logs (P10).
 		RestartPolicy: corev1.RestartPolicyNever,
 		Containers: []corev1.Container{
 			{

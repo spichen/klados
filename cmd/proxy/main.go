@@ -29,6 +29,9 @@ func main() {
 		upstreamHost    string
 		watchNamespace  string
 		wakeTimeout     time.Duration
+		authBearerToken string
+		authBasic       string
+		authForwardURL  string
 	)
 
 	flag.StringVar(&listenAddr, "listen-addr", ":8080", "Address for klados-proxy to listen on.")
@@ -37,6 +40,9 @@ func main() {
 	flag.StringVar(&upstreamHost, "upstream-host", os.Getenv("KLADOS_UPSTREAM_HOST"), "Host header sent to the upstream staging Gateway (e.g. staging.example.com).")
 	flag.StringVar(&watchNamespace, "watch-namespace", os.Getenv("KLADOS_WATCH_NAMESPACE"), "Optional single namespace to watch for PreviewEnvironments.")
 	flag.DurationVar(&wakeTimeout, "wake-timeout", 60*time.Second, "Maximum time to hold a request while waking a sleeping preview.")
+	flag.StringVar(&authBearerToken, "auth-bearer-token", os.Getenv("KLADOS_PROXY_AUTH_BEARER_TOKEN"), "Optional bearer token required on all proxied requests (S3).")
+	flag.StringVar(&authBasic, "auth-basic", os.Getenv("KLADOS_PROXY_AUTH_BASIC"), "Optional HTTP Basic Auth (user:pass) required on all proxied requests (S3).")
+	flag.StringVar(&authForwardURL, "auth-forward-url", os.Getenv("KLADOS_PROXY_AUTH_FORWARD_URL"), "Optional forward-auth endpoint URL (e.g. oauth2-proxy /oauth2/auth) checked before proxying (S3).")
 	flag.Parse()
 
 	scheme := runtime.NewScheme()
@@ -55,9 +61,15 @@ func main() {
 		UpstreamHost:    upstreamHost,
 		Namespace:       watchNamespace,
 		WakeTimeout:     wakeTimeout,
+		AuthBearerToken: authBearerToken,
+		AuthBasic:       authBasic,
+		AuthForwardURL:  authForwardURL,
 	})
 	if err != nil {
 		log.Fatalf("initialize klados-proxy: %v", err)
+	}
+	if authBearerToken == "" && authBasic == "" && authForwardURL == "" {
+		log.Printf("WARNING: klados-proxy started without built-in authentication (--auth-bearer-token, --auth-basic, or --auth-forward-url); ensure an upstream SSO/AuthPolicy protects *.%s", proxyBaseDomain)
 	}
 
 	srv := &http.Server{

@@ -149,3 +149,37 @@ func TestEphemeralProvisioner_LifecycleWithAuthAndNetworkPolicy(t *testing.T) {
 		t.Fatalf("expected networkpolicy deleted, err=%v", err)
 	}
 }
+
+func TestEphemeralProvisioner_DefaultsToNoEvictionPolicy(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	_ = appsv1.AddToScheme(scheme)
+	_ = networkingv1.AddToScheme(scheme)
+	_ = previewv1alpha1.AddToScheme(scheme)
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&appsv1.Deployment{}).Build()
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "mr-bullmq", Namespace: "staging"},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			TargetService: "worker",
+			Image:         "app:1",
+			Redis: &previewv1alpha1.RedisSpec{
+				Mode: previewv1alpha1.RedisModeEphemeral,
+			},
+		},
+	}
+
+	prov := &EphemeralProvisioner{Scheme: scheme}
+	if _, err := prov.Provision(context.Background(), c, preview); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	deploy := &appsv1.Deployment{}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "staging", Name: "redis-prev-mr-bullmq"}, deploy); err != nil {
+		t.Fatalf("get redis deployment: %v", err)
+	}
+	argsStr := strings.Join(deploy.Spec.Template.Spec.Containers[0].Args, " ")
+	if !strings.Contains(argsStr, "--maxmemory-policy noeviction") {
+		t.Fatalf("CRITICAL (D7): expected default --maxmemory-policy noeviction for BullMQ/queue safety, got args: %v", deploy.Spec.Template.Spec.Containers[0].Args)
+	}
+}

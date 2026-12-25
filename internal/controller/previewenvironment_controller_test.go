@@ -232,8 +232,9 @@ func TestReconciler_FullProvisionAndTeardownLifecycle(t *testing.T) {
 	if updatedPreview.Status.PreviewURL != "https://pr-42.staging.example.com" {
 		t.Fatalf("unexpected previewUrl: %s", updatedPreview.Status.PreviewURL)
 	}
-	if updatedPreview.Status.RoutingHeader != "x-preview-id: pr-42" {
-		t.Fatalf("unexpected routingHeader: %s", updatedPreview.Status.RoutingHeader)
+	expectedHeader := "x-preview-id: " + updatedPreview.EffectiveHeaderValue()
+	if updatedPreview.Status.RoutingHeader != expectedHeader || updatedPreview.Annotations[AnnotationHeaderToken] == "" {
+		t.Fatalf("expected random routingHeader %q (S3), got %q", expectedHeader, updatedPreview.Status.RoutingHeader)
 	}
 	if updatedPreview.Status.PostgresDatabase != "prev_pr_42" {
 		t.Fatalf("unexpected postgresDatabase: %s", updatedPreview.Status.PostgresDatabase)

@@ -162,9 +162,12 @@ func TestRouting_PreservesFiltersPathsDenyRulesPortsAndSharedRouteNoCollision(t 
 	if len(hdrRoute.Spec.Rules) != 2 {
 		t.Fatalf("expected 2 header rules (core + web), got %d", len(hdrRoute.Spec.Rules))
 	}
+	gotPreview := &previewv1alpha1.PreviewEnvironment{}
+	_ = c.Get(ctx, req.NamespacedName, gotPreview)
+	expectedHdrVal := gotPreview.EffectiveHeaderValue()
 	apiRule := hdrRoute.Spec.Rules[0]
-	if *apiRule.Matches[0].Path.Value != "/api" || len(apiRule.Matches[0].Headers) != 1 || apiRule.Matches[0].Headers[0].Value != "mr-12" {
-		t.Fatalf("expected /api + x-preview-id=mr-12 match (R2), got %+v", apiRule.Matches)
+	if *apiRule.Matches[0].Path.Value != "/api" || len(apiRule.Matches[0].Headers) != 1 || apiRule.Matches[0].Headers[0].Value != expectedHdrVal {
+		t.Fatalf("expected /api + x-preview-id=%s match (R2, S3), got %+v", expectedHdrVal, apiRule.Matches)
 	}
 	if len(apiRule.Filters) != 1 || apiRule.Filters[0].RequestHeaderModifier.Set[0].Name != "X-Tenant-Id" {
 		t.Fatalf("expected X-Tenant-Id filter preserved (R1), got %+v", apiRule.Filters)
@@ -538,12 +541,13 @@ func TestLifecycle_ServiceRemovalCleanupStatefulSetHooksPolicyAndSafety(t *testi
 		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "staging"},
 		Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 80, TargetPort: intstr.FromInt(80)}}},
 	}
+	rhTrue := true
 	preview := &previewv1alpha1.PreviewEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "mr-30", Namespace: "staging", Generation: 1, CreationTimestamp: metav1.NewTime(now)},
 		Spec: previewv1alpha1.PreviewEnvironmentSpec{
 			BaseNamespace: "staging",
 			TTL:           "24h",
-			Routing:       &previewv1alpha1.RoutingSpec{RandomHeaderValue: true},
+			Routing:       &previewv1alpha1.RoutingSpec{RandomHeaderValue: &rhTrue},
 			Services: []previewv1alpha1.ServiceOverride{
 				{TargetService: "trace-collector", Image: "ghcr.io/myorg/collector:mr-30"},
 				{TargetService: "web", Image: "ghcr.io/myorg/web:mr-30"},

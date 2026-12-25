@@ -392,6 +392,46 @@ func reconcileAllRouting(
 		}
 	}
 
+	// Mount any ExtraHTTPRouteRefs onto the preview subdomain hostname so unswapped services
+	// (e.g. staging core's /api route on a web-only preview subdomain) remain reachable (R8).
+	if (mode == previewv1alpha1.RoutingModeSubdomain || mode == previewv1alpha1.RoutingModeBoth) &&
+		preview.Spec.Routing != nil && preview.Spec.Routing.BaseDomain != "" && len(preview.Spec.Routing.ExtraHTTPRouteRefs) > 0 {
+		prefix := effectiveUnifiedSubdomainPrefix(preview)
+		hostname := gatewayv1.Hostname(fmt.Sprintf("%s.%s", prefix, preview.Spec.Routing.BaseDomain))
+		for _, extraRef := range preview.Spec.Routing.ExtraHTTPRouteRefs {
+			if extraRef == "" {
+				continue
+			}
+			if _, alreadyHandled := routeGroups[extraRef]; alreadyHandled {
+				continue
+			}
+			extraBase := &gatewayv1.HTTPRoute{}
+			if err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: extraRef}, extraBase); err != nil {
+				return nil, fmt.Errorf("get extra baseline HTTPRoute %s/%s: %w", ns, extraRef, err)
+			}
+			subName := unifiedSubdomainRouteName(extraRef, preview.Name)
+			labels := previewEnvLabels(preview.Name)
+			labels["klados.io/route-type"] = "subdomain"
+			labels["klados.io/baseline-route"] = extraRef
+			desired := &gatewayv1.HTTPRoute{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      subName,
+					Namespace: ns,
+					Labels:    labels,
+				},
+				Spec: gatewayv1.HTTPRouteSpec{
+					CommonRouteSpec: *extraBase.Spec.CommonRouteSpec.DeepCopy(),
+					Hostnames:       []gatewayv1.Hostname{hostname},
+					Rules:           buildSubdomainRules(extraBase.Spec.Rules, nil, nil, nil),
+				},
+			}
+			if err := upsertHTTPRoute(ctx, c, scheme, preview, desired); err != nil {
+				return nil, fmt.Errorf("reconcile extra subdomain HTTPRoute %s: %w", subName, err)
+			}
+			desiredRoutes[subName] = struct{}{}
+		}
+	}
+
 	// Clean up stale preview HTTPRoutes (e.g. removed services or changed routing mode).
 	if err := cleanupStaleRoutes(ctx, c, ns, preview.Name, desiredRoutes); err != nil {
 		return nil, err
@@ -539,6 +579,9 @@ func upsertHTTPRoute(
 		if err != nil {
 			return err
 		}
+		if ownerErr := assertOwnedByPreview("HTTPRoute", existing, preview.Name); ownerErr != nil {
+			return ownerErr
+		}
 		existing.Labels = desired.Labels
 		existing.Spec = desired.Spec
 		setOwnerRefIfSameNamespace(preview, existing, scheme)
@@ -645,12 +688,11 @@ func cleanupStaleRoutes(ctx context.Context, c client.Client, ns, previewName st
 	return nil
 }
 
-// cleanupRouting deletes all preview-owned HTTPRoutes (header, subdomain, and GAMMA mesh)
-// and strips any legacy in-place rules if migrating from an older Klados release.
+// cleanupRouting deletes ONLY Klados-managed HTTPRoutes labeled for this preview environment.
+// It never modifies or strips rules from baseline staging HTTPRoutes (R11).
 func cleanupRouting(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment) error {
 	ns := preview.Spec.BaseNamespace
 
-	// 1. Delete all HTTPRoutes labeled for this preview environment.
 	routes := &gatewayv1.HTTPRouteList{}
 	if err := c.List(ctx, routes, client.InNamespace(ns), client.MatchingLabels(previewEnvLabels(preview.Name))); err != nil {
 		return fmt.Errorf("list preview HTTPRoutes: %w", err)
@@ -661,52 +703,5 @@ func cleanupRouting(ctx context.Context, c client.Client, preview *previewv1alph
 		}
 	}
 
-	// 2. Backwards-compatible cleanup: strip any legacy injected rule on baseline HTTPRoutes targeting *-<previewName>.
-	suffix := "-" + preview.Name
-	allRoutes := &gatewayv1.HTTPRouteList{}
-	if err := c.List(ctx, allRoutes, client.InNamespace(ns)); err == nil {
-		for i := range allRoutes.Items {
-			r := &allRoutes.Items[i]
-			if r.Labels != nil && r.Labels["app.kubernetes.io/managed-by"] == "klados" {
-				continue
-			}
-			filtered := removeLegacyPreviewRules(r.Spec.Rules, suffix)
-			if len(filtered) == len(r.Spec.Rules) {
-				continue
-			}
-			routeKey := types.NamespacedName{Namespace: r.Namespace, Name: r.Name}
-			if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-				latest := &gatewayv1.HTTPRoute{}
-				if getErr := c.Get(ctx, routeKey, latest); getErr != nil {
-					if apierrors.IsNotFound(getErr) {
-						return nil
-					}
-					return getErr
-				}
-				latest.Spec.Rules = removeLegacyPreviewRules(latest.Spec.Rules, suffix)
-				return c.Update(ctx, latest)
-			}); err != nil {
-				return fmt.Errorf("remove legacy rule from HTTPRoute %s/%s: %w", ns, r.Name, err)
-			}
-		}
-	}
-
 	return nil
-}
-
-func removeLegacyPreviewRules(rules []gatewayv1.HTTPRouteRule, suffix string) []gatewayv1.HTTPRouteRule {
-	out := make([]gatewayv1.HTTPRouteRule, 0, len(rules))
-	for _, r := range rules {
-		isLegacy := false
-		for _, ref := range r.BackendRefs {
-			if strings.HasSuffix(string(ref.Name), suffix) {
-				isLegacy = true
-				break
-			}
-		}
-		if !isLegacy {
-			out = append(out, r)
-		}
-	}
-	return out
 }

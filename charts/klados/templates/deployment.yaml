@@ -34,6 +34,9 @@ spec:
             {{- if .Values.policy.allowedImageRegistries }}
             - --allowed-image-registries={{ join "," .Values.policy.allowedImageRegistries }}
             {{- end }}
+            {{- if .Values.policy.requireImageAllowlist }}
+            - --require-image-allowlist=true
+            {{- end }}
             {{- if .Values.policy.allowedServices }}
             - --allowed-services={{ join "," .Values.policy.allowedServices }}
             {{- end }}

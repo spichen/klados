@@ -196,6 +196,11 @@ func (in *PostgresDatabaseSpec) DeepCopyInto(out *PostgresDatabaseSpec) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.MigrationTables != nil {
+		in, out := &in.MigrationTables, &out.MigrationTables
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.EnvVarNames != nil {
 		in, out := &in.EnvVarNames, &out.EnvVarNames
 		*out = make([]string, len(*in))
@@ -251,6 +256,11 @@ func (in *PostgresSpec) DeepCopyInto(out *PostgresSpec) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.MigrationTables != nil {
+		in, out := &in.MigrationTables, &out.MigrationTables
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.EnvVarNames != nil {
 		in, out := &in.EnvVarNames, &out.EnvVarNames
 		*out = make([]string, len(*in))
@@ -268,6 +278,11 @@ func (in *PostgresSpec) DeepCopyInto(out *PostgresSpec) {
 	}
 	if in.SeedTables != nil {
 		in, out := &in.SeedTables, &out.SeedTables
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+	if in.MigrationTables != nil {
+		in, out := &in.MigrationTables, &out.MigrationTables
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
@@ -486,6 +501,11 @@ func (in *PreviewEnvironmentStatus) DeepCopyInto(out *PreviewEnvironmentStatus) 
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.CompletedHooks != nil {
+		in, out := &in.CompletedHooks, &out.CompletedHooks
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.Services != nil {
 		in, out := &in.Services, &out.Services
 		*out = make([]ServiceStatus, len(*in))
@@ -563,6 +583,16 @@ func (in *RedisSpec) DeepCopy() *RedisSpec {
 // DeepCopyInto copies the receiver, writing into out.
 func (in *RoutingSpec) DeepCopyInto(out *RoutingSpec) {
 	*out = *in
+	if in.RandomHeaderValue != nil {
+		in, out := &in.RandomHeaderValue, &out.RandomHeaderValue
+		*out = new(bool)
+		**out = **in
+	}
+	if in.ExtraHTTPRouteRefs != nil {
+		in, out := &in.ExtraHTTPRouteRefs, &out.ExtraHTTPRouteRefs
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.UnifiedSubdomain != nil {
 		in, out := &in.UnifiedSubdomain, &out.UnifiedSubdomain
 		*out = new(bool)

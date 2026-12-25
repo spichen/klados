@@ -174,8 +174,17 @@ func TestReflinkProvisioner_LeastPrivilegeRoleAndLifecycle(t *testing.T) {
 		t.Fatalf("get drop job: %v", err)
 	}
 	dropCmd := dropJob.Spec.Template.Spec.Containers[0].Command[2]
-	if !strings.Contains(dropCmd, "DROP ROLE IF EXISTS") || !strings.Contains(dropCmd, "prev_role_pr_42") {
-		t.Fatalf("expected teardown script to drop preview role, got: %s", dropCmd)
+	if !strings.Contains(dropCmd, `DROP ROLE IF EXISTS :"role_name"`) || !strings.Contains(dropCmd, "<<'EOSQL'") {
+		t.Fatalf("expected parameterized stdin DROP ROLE script (P13/S8), got: %s", dropCmd)
+	}
+	foundRoleEnv := false
+	for _, e := range dropJob.Spec.Template.Spec.Containers[0].Env {
+		if e.Name == "KLADOS_ROLE_NAME" && e.Value == "prev_role_pr_42" {
+			foundRoleEnv = true
+		}
+	}
+	if !foundRoleEnv {
+		t.Fatalf("expected KLADOS_ROLE_NAME=prev_role_pr_42 env var on drop job, got: %+v", dropJob.Spec.Template.Spec.Containers[0].Env)
 	}
 	dropJob.Status.Succeeded = 1
 	_ = c.Status().Update(ctx, dropJob)

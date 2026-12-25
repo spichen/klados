@@ -15,8 +15,19 @@ jobs:
           go-version-file: go.mod
       - name: Vet
         run: go vet ./...
-      - name: Test
+      - name: Test (unit)
         run: go test -v -race ./...
+      - name: Setup envtest
+        run: |
+          go install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
+          echo "KUBEBUILDER_ASSETS=$(setup-envtest use -p path)" >> "$GITHUB_ENV"
+      - name: Test (integration + coverage)
+        run: |
+          mkdir -p .coverage
+          go test -v -race -tags=integration -coverpkg=./... -coverprofile=.coverage/integration.out ./test/integration/...
+          go tool cover -func=.coverage/integration.out | tail -n 1
+          go test -race -tags=integration -coverpkg=./... -coverprofile=.coverage/all.out ./...
+          go tool cover -func=.coverage/all.out | tail -n 1
       - name: Build binaries
         run: |
           go build -o bin/klados-operator ./cmd/manager

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -32,10 +33,17 @@ func hookJobName(phase, previewName, hookName string, generation int64, runPolic
 	return safeResourceName("prev-hook", phase, previewName, hookName)
 }
 
+func hookCompletionKey(phase, hookName string, generation int64, runPolicy string) string {
+	if strings.EqualFold(runPolicy, "OnUpdate") && generation > 0 {
+		return fmt.Sprintf("%s:%s:g%d", phase, hookName, generation)
+	}
+	return fmt.Sprintf("%s:%s", phase, hookName)
+}
+
 // reconcileHooks runs a slice of HookJobSpecs sequentially in baseNamespace (X1).
-// For preProvision hooks, any KEY=VALUE or JSON key/value outputs written to $KLADOS_OUTPUT_FILE
-// (via Kubernetes terminationMessagePath) or to Secret/$KLADOS_OUTPUT_SECRET are collected and returned
-// so Klados injects them into preview workloads and postTeardown hooks.
+// Completed hooks are recorded in preview.Status.CompletedHooks so Once hooks never re-run
+// after Kubernetes ttlSecondsAfterFinished garbage-collects their finished Job (X3).
+// extraEnv injects pre-created ephemeral PVC names (KLADOS_PVC_<VOL>) into hook containers (X4).
 func reconcileHooks(
 	ctx context.Context,
 	c client.Client,
@@ -45,25 +53,45 @@ func reconcileHooks(
 	phase string,
 	hooks []previewv1alpha1.HookJobSpec,
 	hasPreviewSecret bool,
-) (bool, map[string]string, string, error) {
+	completedHooks []string,
+	extraEnv map[string]string,
+) (bool, map[string]string, []string, string, error) {
 	if len(hooks) == 0 {
-		return true, nil, "", nil
+		return true, nil, nil, "", nil
 	}
 	ns := preview.Spec.BaseNamespace
 	collectedOutputs := map[string]string{}
+	completedSet := make(map[string]struct{}, len(completedHooks))
+	for _, k := range completedHooks {
+		completedSet[k] = struct{}{}
+	}
+	var newlyCompleted []string
 
 	for _, h := range hooks {
+		compKey := hookCompletionKey(phase, h.Name, preview.Generation, h.RunPolicy)
+		if _, alreadyDone := completedSet[compKey]; alreadyDone {
+			// Already recorded as completed in Status.CompletedHooks — never re-run after Job TTL expiry (X3).
+			// Best-effort read outputs if the finished Job/Pod is still around.
+			if phase == "pre" {
+				jobName := hookJobName(phase, preview.Name, h.Name, preview.Generation, h.RunPolicy)
+				for k, v := range collectHookJobOutputs(ctx, c, ns, jobName) {
+					collectedOutputs[k] = v
+				}
+			}
+			continue
+		}
+
 		jobName := hookJobName(phase, preview.Name, h.Name, preview.Generation, h.RunPolicy)
 		existing := &batchv1.Job{}
 		err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: jobName}, existing)
 		if apierrors.IsNotFound(err) {
-			job := buildHookJob(ns, jobName, phase, preview, h, hasPreviewSecret, defaults, scheme)
+			job := buildHookJob(ns, jobName, phase, preview, h, hasPreviewSecret, extraEnv, defaults, scheme)
 			if createErr := c.Create(ctx, job); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
-				return false, nil, "", fmt.Errorf("create %s hook job %s: %w", phase, jobName, createErr)
+				return false, collectedOutputs, newlyCompleted, "", fmt.Errorf("create %s hook job %s: %w", phase, jobName, createErr)
 			}
-			return false, nil, fmt.Sprintf("Running %s hook %q (Job %s)", phase, h.Name, jobName), nil
+			return false, collectedOutputs, newlyCompleted, fmt.Sprintf("Running %s hook %q (Job %s)", phase, h.Name, jobName), nil
 		} else if err != nil {
-			return false, nil, "", err
+			return false, collectedOutputs, newlyCompleted, "", err
 		}
 
 		if existing.Status.Succeeded > 0 {
@@ -73,17 +101,21 @@ func reconcileHooks(
 					collectedOutputs[k] = v
 				}
 			}
+			newlyCompleted = append(newlyCompleted, compKey)
+			completedSet[compKey] = struct{}{}
 			continue
 		}
 
 		if isHookJobFailed(existing) {
 			if h.ContinueOnFailure {
+				newlyCompleted = append(newlyCompleted, compKey)
+				completedSet[compKey] = struct{}{}
 				continue
 			}
-			return false, nil, "", fmt.Errorf("%s hook %q (Job %s) failed", phase, h.Name, jobName)
+			return false, collectedOutputs, newlyCompleted, "", fmt.Errorf("%s hook %q (Job %s) failed", phase, h.Name, jobName)
 		}
 
-		return false, nil, fmt.Sprintf("Waiting for %s hook %q (Job %s) to complete", phase, h.Name, jobName), nil
+		return false, collectedOutputs, newlyCompleted, fmt.Sprintf("Waiting for %s hook %q (Job %s) to complete", phase, h.Name, jobName), nil
 	}
 
 	// Also merge optional prev-<preview>-hook-outputs Secret (for hooks writing >4KiB outputs directly).
@@ -99,7 +131,7 @@ func reconcileHooks(
 		}
 	}
 
-	return true, collectedOutputs, fmt.Sprintf("All %d %s hook(s) completed", len(hooks), phase), nil
+	return true, collectedOutputs, newlyCompleted, fmt.Sprintf("All %d %s hook(s) completed", len(hooks), phase), nil
 }
 
 // collectHookJobOutputs reads structured KEY=VALUE or JSON outputs from the succeeded Job pod's
@@ -194,6 +226,7 @@ func buildHookJob(
 	preview *previewv1alpha1.PreviewEnvironment,
 	h previewv1alpha1.HookJobSpec,
 	hasPreviewSecret bool,
+	extraEnv map[string]string,
 	defaults *poddefaults.Config,
 	scheme *runtime.Scheme,
 ) *batchv1.Job {
@@ -215,6 +248,16 @@ func buildHookJob(
 		{Name: "KLADOS_HOOK_NAME", Value: h.Name},
 		{Name: "KLADOS_OUTPUT_FILE", Value: hookTerminationOutputPath},
 		{Name: "KLADOS_OUTPUT_SECRET", Value: hookOutputSecretName(preview.Name)},
+	}
+	if len(extraEnv) > 0 {
+		keys := make([]string, 0, len(extraEnv))
+		for k := range extraEnv {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			env = applyEnvOverride(env, previewv1alpha1.EnvVarOverride{Name: k, Value: extraEnv[k]})
+		}
 	}
 	for _, ov := range preview.Spec.EnvOverrides {
 		env = applyEnvOverride(env, ov)

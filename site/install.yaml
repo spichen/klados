@@ -362,8 +362,13 @@ spec:
                       default: klados-preview
                     randomHeaderValue:
                       type: boolean
-                      default: false
+                      default: true
                       description: Generate a cryptographically random routing header token instead of using the preview name.
+                    extraHttpRouteRefs:
+                      type: array
+                      items:
+                        type: string
+                      description: Additional baseline HTTPRoutes to mount on the preview subdomain hostname (routing unswapped backends to staging).
                     baseDomain:
                       type: string
                       description: e.g. staging.example.com
@@ -420,7 +425,8 @@ spec:
                     templateDatabase:
                       type: string
                       default: staging
-                      description: Template database to clone in pg18-reflink mode.
+                      pattern: '^[a-zA-Z_][a-zA-Z0-9_-]{0,62}$'
+                      description: Template database to clone in pg18-reflink mode (must be a safe SQL identifier).
                     terminateTemplateConnections:
                       type: boolean
                       default: false
@@ -431,7 +437,7 @@ spec:
                       description: Schema/data initialization mode for ephemeral-schema Postgres pods.
                     image:
                       type: string
-                      default: postgres:18-alpine
+                      description: Optional container image override for ephemeral-schema Postgres pods (defaults to operator --postgres-image or postgres:18-alpine).
                     resources:
                       type: object
                       x-kubernetes-preserve-unknown-fields: true
@@ -439,6 +445,12 @@ spec:
                       type: array
                       items:
                         type: string
+                        pattern: '^[a-zA-Z_][a-zA-Z0-9_.-]{0,127}$'
+                    migrationTables:
+                      type: array
+                      items:
+                        type: string
+                        pattern: '^[a-zA-Z_][a-zA-Z0-9_.-]{0,127}$'
                     envVarName:
                       type: string
                       default: DATABASE_URL
@@ -482,6 +494,7 @@ spec:
                             pattern: '^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'
                           templateDatabase:
                             type: string
+                            pattern: '^[a-zA-Z_][a-zA-Z0-9_-]{0,62}$'
                           terminateTemplateConnections:
                             type: boolean
                           copyMode:
@@ -491,6 +504,12 @@ spec:
                             type: array
                             items:
                               type: string
+                              pattern: '^[a-zA-Z_][a-zA-Z0-9_.-]{0,127}$'
+                          migrationTables:
+                            type: array
+                            items:
+                              type: string
+                              pattern: '^[a-zA-Z_][a-zA-Z0-9_.-]{0,127}$'
                           envVarName:
                             type: string
                           envVarNames:
@@ -526,8 +545,7 @@ spec:
                       description: Use ephemeral for a dedicated Redis pod (recommended) or logical-db for shared standalone Redis index leasing.
                     image:
                       type: string
-                      default: redis:7-alpine
-                      description: Container image for ephemeral Redis pods.
+                      description: Optional container image override for ephemeral Redis pods (defaults to operator --redis-image or redis:7-alpine).
                     serviceRef:
                       type: string
                     port:
@@ -578,7 +596,7 @@ spec:
                       type: string
                     maxMemoryPolicy:
                       type: string
-                      default: allkeys-lru
+                      default: noeviction
                     extraArgs:
                       type: array
                       items:
@@ -801,6 +819,8 @@ spec:
                     properties:
                       name:
                         type: string
+                      mode:
+                        type: string
                       clusterRef:
                         type: string
                       database:
@@ -826,6 +846,10 @@ spec:
                 sleeping:
                   type: boolean
                 hookOutputKeys:
+                  type: array
+                  items:
+                    type: string
+                completedHooks:
                   type: array
                   items:
                     type: string

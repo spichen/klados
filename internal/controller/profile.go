@@ -21,6 +21,10 @@ type ResolvedPreview struct {
 	Hooks             *previewv1alpha1.HooksSpec
 	MatchedProfiles   map[string]*previewv1alpha1.ServiceProfile
 	UnmatchedServices []string
+	// LockedEnvOverrides stores mandatory env overrides per expanded targetService from locked
+	// ServiceProfiles so they are ALWAYS applied LAST on every container & initContainer,
+	// preventing callers from bypassing them via services[].containers[].envOverrides (S7).
+	LockedEnvOverrides map[string][]previewv1alpha1.EnvVarOverride
 	// CallerHadCustomHooks / CallerHadCustomVolumes track caller-provided fields before profile merge
 	// so KladosPolicy.BlockCustomHooks / BlockCustomVolumeOverrides allow profile hooks while blocking caller ones.
 	CallerHadCustomHooks   bool
@@ -37,7 +41,8 @@ func resolvePreviewWithProfiles(
 ) (*ResolvedPreview, string, error) {
 	rawServices := preview.EffectiveServices()
 	resolved := &ResolvedPreview{
-		MatchedProfiles: make(map[string]*previewv1alpha1.ServiceProfile),
+		MatchedProfiles:    make(map[string]*previewv1alpha1.ServiceProfile),
+		LockedEnvOverrides: make(map[string][]previewv1alpha1.EnvVarOverride),
 	}
 
 	if preview.Spec.Hooks != nil && (len(preview.Spec.Hooks.PreProvision) > 0 || len(preview.Spec.Hooks.PostTeardown) > 0) {
@@ -115,6 +120,12 @@ func resolvePreviewWithProfiles(
 			merged := mergeServiceWithProfileWorkload(callerSvc, pw, locked)
 			resolved.Services = append(resolved.Services, merged)
 			expandedTargetNames = append(expandedTargetNames, merged.TargetService)
+			if locked && len(pw.EnvOverrides) > 0 {
+				resolved.LockedEnvOverrides[merged.TargetService] = append(
+					resolved.LockedEnvOverrides[merged.TargetService],
+					pw.EnvOverrides...,
+				)
+			}
 		}
 
 		// Merge profile Postgres databases (auto-scoping to the expanded workloads if DB.Services is empty).

@@ -26,6 +26,8 @@ type PolicyConfig struct {
 	DeniedServices          []string
 	AllowCrossNamespace     bool
 	MaxPreviewsPerNamespace int
+	// RequireImageAllowlist fails previews when no image allowlist is configured in flags or KladosPolicy (S1).
+	RequireImageAllowlist bool
 }
 
 // Validate checks a PreviewEnvironment (and its resolved profiles) against static PolicyConfig,
@@ -95,6 +97,18 @@ func (p *PolicyConfig) ValidateResolved(
 			preview.Spec.BaseNamespace, preview.Namespace)
 	}
 
+	// S1: Check if RequireImageAllowlist is active and no policy defines an image allowlist.
+	hasAnyImageAllowlist := false
+	for _, pol := range policies {
+		if len(pol.AllowedImageRegistries) > 0 {
+			hasAnyImageAllowlist = true
+			break
+		}
+	}
+	if p.RequireImageAllowlist && !hasAnyImageAllowlist {
+		return "ImageAllowlistRequired", fmt.Errorf("operator requires an image registry allowlist (--allowed-image-registries or KladosPolicy.spec.allowedImageRegistries)")
+	}
+
 	// Evaluate every policy rule with most-restrictive-wins semantics.
 	var maxPreviewsLimit int
 	for _, pol := range policies {
@@ -157,6 +171,20 @@ func (p *PolicyConfig) ValidateResolved(
 					return "ImageNotAllowed", fmt.Errorf("image %q for container %q in service %q is not in allowed registries %v", co.Image, co.Name, svc.TargetService, pol.AllowedImageRegistries)
 				}
 			}
+		}
+
+		// S6: Validate redis.image and postgres.image against the image registry allowlist as well!
+		if preview.Spec.Redis != nil && preview.Spec.Redis.Image != "" && !checker.isImageAllowed(preview.Spec.Redis.Image) {
+			return "ImageNotAllowed", fmt.Errorf("redis.image %q is not in allowed registries %v", preview.Spec.Redis.Image, pol.AllowedImageRegistries)
+		}
+		if resolved != nil && resolved.Redis != nil && resolved.Redis.Image != "" && !checker.isImageAllowed(resolved.Redis.Image) {
+			return "ImageNotAllowed", fmt.Errorf("redis.image %q is not in allowed registries %v", resolved.Redis.Image, pol.AllowedImageRegistries)
+		}
+		if preview.Spec.Postgres != nil && preview.Spec.Postgres.Image != "" && !checker.isImageAllowed(preview.Spec.Postgres.Image) {
+			return "ImageNotAllowed", fmt.Errorf("postgres.image %q is not in allowed registries %v", preview.Spec.Postgres.Image, pol.AllowedImageRegistries)
+		}
+		if resolved != nil && resolved.Postgres != nil && resolved.Postgres.Image != "" && !checker.isImageAllowed(resolved.Postgres.Image) {
+			return "ImageNotAllowed", fmt.Errorf("postgres.image %q is not in allowed registries %v", resolved.Postgres.Image, pol.AllowedImageRegistries)
 		}
 
 		// Check caller hooks images against registry allowlist.

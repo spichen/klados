@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -78,6 +79,20 @@ func previewManagedLabels(previewName, targetService string) map[string]string {
 	l := previewSelectorLabels(previewName, targetService)
 	l["app.kubernetes.io/managed-by"] = "klados"
 	return l
+}
+
+// assertOwnedByPreview refuses to mutate or delete any existing resource that does not
+// carry Klados's ownership labels for this exact preview environment (W10).
+func assertOwnedByPreview(kind string, obj metav1.Object, previewName string) error {
+	if obj == nil {
+		return nil
+	}
+	l := obj.GetLabels()
+	if l == nil || l["app.kubernetes.io/managed-by"] != "klados" || l["klados.io/environment"] != previewName {
+		return fmt.Errorf("refusing to modify existing %s %s/%s not owned by preview %q (name collision with non-preview resource)",
+			kind, obj.GetNamespace(), obj.GetName(), previewName)
+	}
+	return nil
 }
 
 // setOwnerRefIfSameNamespace attaches a controller OwnerReference whenever the child resource
@@ -176,6 +191,9 @@ func reconcileSecret(ctx context.Context, c client.Client, scheme *runtime.Schem
 		} else if err != nil {
 			return err
 		}
+		if ownerErr := assertOwnedByPreview("Secret", existing, preview.Name); ownerErr != nil {
+			return ownerErr
+		}
 
 		existing.Labels = previewEnvLabels(preview.Name)
 		existing.Data = make(map[string][]byte, len(secretData))
@@ -226,6 +244,8 @@ func buildPreviewPodTemplate(
 	baselineTemplate corev1.PodTemplateSpec,
 	secretEnvMap map[string]string, // envVarName -> secretKey
 	swappedSvcHosts map[string]string, // baselineSvcName -> previewSvcName (for R5 URL rewrites)
+	lockedEnvs []previewv1alpha1.EnvVarOverride, // mandatory ServiceProfile envs always applied LAST (S7)
+	hookOutputs map[string]string, // dynamic outputs from preProvision hooks for ConfigMap overrides (X4)
 	artifacts *workloadReconcileArtifacts,
 ) (corev1.PodTemplateSpec, error) {
 	ns := preview.Spec.BaseNamespace
@@ -297,6 +317,11 @@ func buildPreviewPodTemplate(
 		for _, ov := range extraOverrides {
 			envs = applyEnvOverride(envs, ov)
 		}
+		// Locked ServiceProfile env overrides ALWAYS win last so callers cannot bypass them
+		// via services[].containers[].envOverrides (S7).
+		for _, ov := range lockedEnvs {
+			envs = applyEnvOverride(envs, ov)
+		}
 		return envs
 	}
 
@@ -349,12 +374,13 @@ func buildPreviewPodTemplate(
 		}
 	}
 
-	// Apply ConfigMap overrides: clone baseline ConfigMaps with modified keys and rewire references (W2).
+	// Apply ConfigMap overrides: clone baseline ConfigMaps with modified keys, hook outputs (X4),
+	// optional service URL rewrites (R5), and rewire references (W2).
 	cmOverrides := mergeConfigMapOverrides(preview.Spec.ConfigMapOverrides, svc.ConfigMapOverrides)
 	if len(cmOverrides) > 0 {
 		cmRenameMap := make(map[string]string, len(cmOverrides))
 		for _, ov := range cmOverrides {
-			clonedName, err := reconcileClonedConfigMap(ctx, c, scheme, preview, svc.TargetService, ov)
+			clonedName, err := reconcileClonedConfigMap(ctx, c, scheme, preview, svc.TargetService, ov, hookOutputs, swappedSvcHosts)
 			if err != nil {
 				return corev1.PodTemplateSpec{}, err
 			}
@@ -396,10 +422,12 @@ func reconcileWorkload(
 	baseline *baselineWorkload,
 	secretEnvMap map[string]string,
 	swappedSvcHosts map[string]string,
+	lockedEnvs []previewv1alpha1.EnvVarOverride,
+	hookOutputs map[string]string,
 	desiredReplicas int32,
 	artifacts *workloadReconcileArtifacts,
 ) (bool, string, error) {
-	template, err := buildPreviewPodTemplate(ctx, c, scheme, preview, svc, baseline.Template, secretEnvMap, swappedSvcHosts, artifacts)
+	template, err := buildPreviewPodTemplate(ctx, c, scheme, preview, svc, baseline.Template, secretEnvMap, swappedSvcHosts, lockedEnvs, hookOutputs, artifacts)
 	if err != nil {
 		return false, "", err
 	}
@@ -465,7 +493,12 @@ func reconcileDeployment(
 		} else if getErr != nil {
 			return getErr
 		}
+		if ownerErr := assertOwnedByPreview("Deployment", existing, preview.Name); ownerErr != nil {
+			return ownerErr
+		}
 
+		templateChanged := !reflect.DeepEqual(existing.Spec.Template, template)
+		replicasChanged := existing.Spec.Replicas == nil || *existing.Spec.Replicas != replicas
 		existing.Labels = managedLabels
 		existing.Spec.Replicas = &replicas
 		existing.Spec.Template = template
@@ -474,17 +507,12 @@ func reconcileDeployment(
 			return updateErr
 		}
 
-		if replicas == 0 {
+		// If the pod template or replica count just changed, the new rollout hasn't happened yet (L10).
+		if replicas == 0 || templateChanged || replicasChanged {
 			ready = false
 			return nil
 		}
-		if existing.Generation > 0 && existing.Status.ObservedGeneration > 0 {
-			if existing.Status.ObservedGeneration < existing.Generation || existing.Status.UpdatedReplicas < 1 {
-				ready = false
-				return nil
-			}
-		}
-		ready = existing.Status.AvailableReplicas >= 1 || existing.Status.ReadyReplicas >= 1
+		ready = isDeploymentRolloutComplete(existing, replicas)
 		return nil
 	})
 	if err != nil {
@@ -577,7 +605,12 @@ func reconcileStatefulSet(
 		} else if getErr != nil {
 			return getErr
 		}
+		if ownerErr := assertOwnedByPreview("StatefulSet", existing, preview.Name); ownerErr != nil {
+			return ownerErr
+		}
 
+		templateChanged := !reflect.DeepEqual(existing.Spec.Template, template)
+		replicasChanged := existing.Spec.Replicas == nil || *existing.Spec.Replicas != replicas
 		existing.Labels = managedLabels
 		existing.Spec.Replicas = &replicas
 		existing.Spec.Template = template
@@ -586,17 +619,11 @@ func reconcileStatefulSet(
 			return updateErr
 		}
 
-		if replicas == 0 {
+		if replicas == 0 || templateChanged || replicasChanged {
 			ready = false
 			return nil
 		}
-		if existing.Generation > 0 && existing.Status.ObservedGeneration > 0 {
-			if existing.Status.ObservedGeneration < existing.Generation || existing.Status.UpdatedReplicas < 1 {
-				ready = false
-				return nil
-			}
-		}
-		ready = existing.Status.ReadyReplicas >= 1 || existing.Status.AvailableReplicas >= 1
+		ready = isStatefulSetRolloutComplete(existing, replicas)
 		return nil
 	})
 	if err != nil {
@@ -663,6 +690,9 @@ func reconcileService(
 			return c.Create(ctx, newSvc)
 		} else if err != nil {
 			return err
+		}
+		if ownerErr := assertOwnedByPreview("Service", existing, preview.Name); ownerErr != nil {
+			return ownerErr
 		}
 
 		existing.Labels = previewManagedLabels(preview.Name, svc.TargetService)
@@ -813,6 +843,9 @@ func upsertNetworkPolicy(ctx context.Context, c client.Client, scheme *runtime.S
 		}
 		if err != nil {
 			return err
+		}
+		if ownerErr := assertOwnedByPreview("NetworkPolicy", existing, preview.Name); ownerErr != nil {
+			return ownerErr
 		}
 		existing.Labels = desired.Labels
 		existing.Spec = desired.Spec
@@ -986,20 +1019,50 @@ func cleanupWorkloads(ctx context.Context, c client.Client, preview *previewv1al
 		}
 	}
 
-	// Deterministic fallback deletions in case labels were altered.
-	for _, svc := range preview.EffectiveServices() {
-		workloadName := preview.WorkloadNameFor(svc.TargetService)
-		_ = c.Delete(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: workloadName}})
-		_ = c.Delete(ctx, &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: workloadName}})
-		_ = c.Delete(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: workloadName}})
-	}
-
 	if deleteSecret {
-		if err := c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: preview.SecretName()}}); err != nil && !apierrors.IsNotFound(err) {
-			return err
+		existingSec := &corev1.Secret{}
+		if getErr := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: preview.SecretName()}, existingSec); getErr == nil {
+			if assertOwnedByPreview("Secret", existingSec, preview.Name) == nil {
+				if err := c.Delete(ctx, existingSec); err != nil && !apierrors.IsNotFound(err) {
+					return err
+				}
+			}
 		}
 	}
 	return nil
+}
+
+// isDeploymentRolloutComplete mirrors kubectl rollout status (L10):
+// ensures observedGeneration caught up, updatedReplicas reached desired, no old replicas remain
+// (so a crashing new pod cannot hide behind an old available pod), and availableReplicas >= desired.
+func isDeploymentRolloutComplete(d *appsv1.Deployment, desired int32) bool {
+	if d.Generation > 0 && d.Status.ObservedGeneration < d.Generation {
+		return false
+	}
+	// If the cluster reports UpdatedReplicas or Replicas, verify old pods have fully rolled out.
+	if d.Status.Replicas > 0 && d.Status.UpdatedReplicas < desired {
+		return false
+	}
+	if d.Status.Replicas > d.Status.UpdatedReplicas && d.Status.UpdatedReplicas > 0 {
+		return false
+	}
+	if d.Status.UnavailableReplicas > 0 {
+		return false
+	}
+	return d.Status.AvailableReplicas >= desired || (d.Status.AvailableReplicas == 0 && d.Status.ReadyReplicas >= desired && d.Status.Replicas == 0)
+}
+
+func isStatefulSetRolloutComplete(s *appsv1.StatefulSet, desired int32) bool {
+	if s.Generation > 0 && s.Status.ObservedGeneration < s.Generation {
+		return false
+	}
+	if s.Status.UpdateRevision != "" && s.Status.CurrentRevision != "" && s.Status.UpdateRevision != s.Status.CurrentRevision {
+		return false
+	}
+	if s.Status.Replicas > 0 && s.Status.UpdatedReplicas < desired {
+		return false
+	}
+	return s.Status.ReadyReplicas >= desired || s.Status.AvailableReplicas >= desired
 }
 
 // inspectPreviewPodIssues inspects pods for a preview service and returns a concise diagnostic
@@ -1106,6 +1169,8 @@ func reconcileClonedConfigMap(
 	preview *previewv1alpha1.PreviewEnvironment,
 	targetService string,
 	ov previewv1alpha1.ConfigMapOverride,
+	hookOutputs map[string]string,
+	swappedSvcHosts map[string]string,
 ) (string, error) {
 	ns := preview.Spec.BaseNamespace
 	baseCM := &corev1.ConfigMap{}
@@ -1127,14 +1192,27 @@ func reconcileClonedConfigMap(
 			}
 		}
 	}
-	replacer := strings.NewReplacer(
+
+	replPairs := []string{
 		"{{.PreviewName}}", preview.Name,
 		"{{.BaseNamespace}}", preview.Spec.BaseNamespace,
 		"{{.WorkloadName}}", preview.WorkloadNameFor(targetService),
 		"{{.TargetService}}", targetService,
-	)
+	}
+	// Expose dynamic preProvision hook outputs to ConfigMapOverrides via {{.HookOutput.<KEY>}} (X4).
+	for hk, hv := range hookOutputs {
+		replPairs = append(replPairs, "{{.HookOutput."+hk+"}}", hv)
+	}
+	replacer := strings.NewReplacer(replPairs...)
 	for k, v := range ov.Data {
 		mergedData[k] = replacer.Replace(v)
+	}
+
+	// If routing.rewriteServiceUrls is enabled, also rewrite swapped service URLs inside ConfigMap values (R5).
+	if preview.Spec.Routing != nil && preview.Spec.Routing.RewriteServiceURLs && len(swappedSvcHosts) > 0 {
+		for k, v := range mergedData {
+			mergedData[k] = rewriteStringServiceURLs(v, ns, swappedSvcHosts)
+		}
 	}
 
 	clonedName := safeResourceName(ov.Name, targetService, preview.Name)
@@ -1157,6 +1235,9 @@ func reconcileClonedConfigMap(
 		}
 		if getErr != nil {
 			return getErr
+		}
+		if ownerErr := assertOwnedByPreview("ConfigMap", existing, preview.Name); ownerErr != nil {
+			return ownerErr
 		}
 		existing.Labels = desired.Labels
 		existing.Data = desired.Data
@@ -1323,6 +1404,34 @@ func setPodVolume(podSpec *corev1.PodSpec, idx int, name string, src corev1.Volu
 	}
 }
 
+// preCreatePreviewPVCs provisions ephemeralPVC volumes for all services BEFORE preProvision
+// hooks run, returning env vars (KLADOS_PVC_<VOL>=<pvcName>) so setup hooks can register
+// the preview volumes with external systems such as Agent Substrate (X4).
+func preCreatePreviewPVCs(
+	ctx context.Context,
+	c client.Client,
+	scheme *runtime.Scheme,
+	preview *previewv1alpha1.PreviewEnvironment,
+	services []previewv1alpha1.ServiceOverride,
+) (map[string]string, error) {
+	pvcEnvs := map[string]string{}
+	san := regexp.MustCompile(`[^A-Z0-9]+`)
+	for _, svc := range services {
+		for _, ov := range mergeVolumeOverrides(preview.Spec.VolumeOverrides, svc.VolumeOverrides) {
+			if ov.Mode != previewv1alpha1.VolumeOverrideEphemeralPVC {
+				continue
+			}
+			pvcName := safeResourceName("pvc", svc.TargetService, ov.Name, preview.Name)
+			if err := reconcileEphemeralPVC(ctx, c, scheme, preview, svc.TargetService, pvcName, ov.PVC); err != nil {
+				return nil, err
+			}
+			key := "KLADOS_PVC_" + strings.Trim(san.ReplaceAllString(strings.ToUpper(ov.Name), "_"), "_")
+			pvcEnvs[key] = pvcName
+		}
+	}
+	return pvcEnvs, nil
+}
+
 func reconcileEphemeralPVC(
 	ctx context.Context,
 	c client.Client,
@@ -1336,7 +1445,7 @@ func reconcileEphemeralPVC(
 	existing := &corev1.PersistentVolumeClaim{}
 	err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: pvcName}, existing)
 	if err == nil {
-		return nil
+		return assertOwnedByPreview("PersistentVolumeClaim", existing, preview.Name)
 	}
 	if !apierrors.IsNotFound(err) {
 		return err
@@ -1460,48 +1569,39 @@ func upsertEnvVar(envs []corev1.EnvVar, target corev1.EnvVar) []corev1.EnvVar {
 // rewriteEnvServiceURLs replaces references to swapped baseline service hostnames inside plain-value
 // environment variables (e.g. http://core:8080 -> http://core-mr-42:8080, core.staging.svc -> core-mr-42.staging.svc)
 // to enable service-to-service routing without a GAMMA mesh (R5).
-func rewriteEnvServiceURLs(envs []corev1.EnvVar, ns string, swappedSvcHosts map[string]string) []corev1.EnvVar {
-	if len(envs) == 0 || len(swappedSvcHosts) == 0 {
-		return envs
+func rewriteStringServiceURLs(input, ns string, swappedSvcHosts map[string]string) string {
+	if input == "" || len(swappedSvcHosts) == 0 {
+		return input
 	}
-	// Sort baseline names longest-first to avoid partial prefix replacements.
 	names := make([]string, 0, len(swappedSvcHosts))
 	for k := range swappedSvcHosts {
 		names = append(names, k)
 	}
 	sort.Slice(names, func(i, j int) bool { return len(names[i]) > len(names[j]) })
 
-	type hostRule struct {
-		re          *regexp.Regexp
-		replacement string
-	}
-	rules := make([]hostRule, 0, len(names)*2)
+	v := input
 	for _, baseSvc := range names {
 		prevSvc := swappedSvcHosts[baseSvc]
 		quoted := regexp.QuoteMeta(baseSvc)
-		// Match FQDN/namespace-qualified service: <baseSvc>.<ns>.svc(.cluster.local)?
-		rules = append(rules, hostRule{
-			re:          regexp.MustCompile(`(^|[/:@])` + quoted + `(\.` + regexp.QuoteMeta(ns) + `\.svc(?:\.cluster\.local)?)(:|/|$|\?)`),
-			replacement: "${1}" + prevSvc + "${2}${3}",
-		})
-		// Match bare service host in URL or host:port: http(s)://<baseSvc>(:|/|$) or exact match
-		rules = append(rules, hostRule{
-			re:          regexp.MustCompile(`(://)` + quoted + `(:|/|$|\?)`),
-			replacement: "${1}" + prevSvc + "${2}",
-		})
+		reFQDN := regexp.MustCompile(`(^|[/:@\s"'=])` + quoted + `(\.` + regexp.QuoteMeta(ns) + `\.svc(?:\.cluster\.local)?)(:|/|$|\?|\s|"|')`)
+		v = reFQDN.ReplaceAllString(v, "${1}"+prevSvc+"${2}${3}")
+		reURL := regexp.MustCompile(`(://)` + quoted + `(:|/|$|\?|\s|"|')`)
+		v = reURL.ReplaceAllString(v, "${1}"+prevSvc+"${2}")
 	}
+	return v
+}
 
+func rewriteEnvServiceURLs(envs []corev1.EnvVar, ns string, swappedSvcHosts map[string]string) []corev1.EnvVar {
+	if len(envs) == 0 || len(swappedSvcHosts) == 0 {
+		return envs
+	}
 	out := make([]corev1.EnvVar, len(envs))
 	copy(out, envs)
 	for i := range out {
 		if out[i].Value == "" || out[i].ValueFrom != nil {
 			continue
 		}
-		v := out[i].Value
-		for _, r := range rules {
-			v = r.re.ReplaceAllString(v, r.replacement)
-		}
-		out[i].Value = v
+		out[i].Value = rewriteStringServiceURLs(out[i].Value, ns, swappedSvcHosts)
 	}
 	return out
 }

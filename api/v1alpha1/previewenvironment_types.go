@@ -107,8 +107,15 @@ type RoutingSpec struct {
 
 	// RandomHeaderValue generates a cryptographically random token for the routing header value
 	// instead of using the guessable preview name (persisted across reconciles).
+	// Defaults to true when HeaderValue is omitted (S3).
 	// +optional
-	RandomHeaderValue bool `json:"randomHeaderValue,omitempty"`
+	RandomHeaderValue *bool `json:"randomHeaderValue,omitempty"`
+
+	// ExtraHTTPRouteRefs lists additional baseline HTTPRoutes whose rules should also be mounted
+	// on the preview subdomain hostname (routing unswapped backends to staging so e.g. /api works
+	// on a web-only preview subdomain) (R8).
+	// +optional
+	ExtraHTTPRouteRefs []string `json:"extraHttpRouteRefs,omitempty"`
 
 	// BaseDomain is the base domain used for subdomain routing (e.g. staging.example.com).
 	// +optional
@@ -216,6 +223,11 @@ type PostgresDatabaseSpec struct {
 	// +optional
 	SeedTables []string `json:"seedTables,omitempty"`
 
+	// MigrationTables lists extra migration history tables whose rows should always be copied
+	// in ephemeral-schema "schema" mode (in addition to auto-detected standard migration tables) (P16).
+	// +optional
+	MigrationTables []string `json:"migrationTables,omitempty"`
+
 	// EnvVarName is the primary environment variable injected into preview pods with the connection URL.
 	// Defaults to "DATABASE_URL" when SplitEnv is unset.
 	// +optional
@@ -294,6 +306,11 @@ type PostgresSpec struct {
 	// +optional
 	SeedTables []string `json:"seedTables,omitempty"`
 
+	// MigrationTables lists extra migration history tables whose rows should always be copied
+	// in ephemeral-schema "schema" mode (in addition to auto-detected standard migration tables) (P16).
+	// +optional
+	MigrationTables []string `json:"migrationTables,omitempty"`
+
 	// EnvVarName is the environment variable injected into preview pods.
 	// Defaults to "DATABASE_URL".
 	// +optional
@@ -345,6 +362,7 @@ func (p *PostgresSpec) EffectiveDatabases() []PostgresDatabaseSpec {
 				TerminateTemplateConnections: &termConn,
 				CopyMode:                     p.CopyMode,
 				SeedTables:                   append([]string(nil), p.SeedTables...),
+				MigrationTables:              append([]string(nil), p.MigrationTables...),
 				EnvVarName:                   p.EnvVarName,
 				EnvVarNames:                  append([]string(nil), p.EnvVarNames...),
 				SplitEnv:                     p.SplitEnv.DeepCopy(),
@@ -372,6 +390,9 @@ func (p *PostgresSpec) EffectiveDatabases() []PostgresDatabaseSpec {
 		}
 		if len(entry.SeedTables) == 0 && len(p.SeedTables) > 0 {
 			entry.SeedTables = append([]string(nil), p.SeedTables...)
+		}
+		if len(entry.MigrationTables) == 0 && len(p.MigrationTables) > 0 {
+			entry.MigrationTables = append([]string(nil), p.MigrationTables...)
 		}
 		if entry.AutoLatestSnapshot == nil {
 			v := p.AutoLatestSnapshot
@@ -819,13 +840,14 @@ type PreviewCondition struct {
 
 // PostgresDatabaseStatus reports status for a single provisioned Postgres database.
 type PostgresDatabaseStatus struct {
-	Name       string `json:"name,omitempty"`
-	ClusterRef string `json:"clusterRef,omitempty"`
-	Database   string `json:"database,omitempty"`
-	Role       string `json:"role,omitempty"`
-	CopyMethod string `json:"copyMethod,omitempty"`
-	Ready      bool   `json:"ready"`
-	Message    string `json:"message,omitempty"`
+	Name       string       `json:"name,omitempty"`
+	Mode       PostgresMode `json:"mode,omitempty"`
+	ClusterRef string       `json:"clusterRef,omitempty"`
+	Database   string       `json:"database,omitempty"`
+	Role       string       `json:"role,omitempty"`
+	CopyMethod string       `json:"copyMethod,omitempty"`
+	Ready      bool         `json:"ready"`
+	Message    string       `json:"message,omitempty"`
 }
 
 // ServiceStatus tracks the live state and URL of an individual swapped service.
@@ -855,6 +877,7 @@ type PreviewEnvironmentStatus struct {
 	LastActiveAt       *metav1.Time             `json:"lastActiveAt,omitempty"`
 	Sleeping           bool                     `json:"sleeping,omitempty"`
 	HookOutputKeys     []string                 `json:"hookOutputKeys,omitempty"`
+	CompletedHooks     []string                 `json:"completedHooks,omitempty"`
 	ExpiresAt          string                   `json:"expiresAt,omitempty"`
 	Services           []ServiceStatus          `json:"services,omitempty"`
 	Conditions         []PreviewCondition       `json:"conditions,omitempty"`
@@ -906,6 +929,15 @@ func (p *PreviewEnvironment) EffectiveHeaderValue() string {
 		}
 	}
 	return p.Name
+}
+
+// EffectiveRandomHeaderValue returns whether a random routing token should be generated when HeaderValue is empty.
+// Defaults to true (S3) so preview headers are unguessable by default.
+func (p *PreviewEnvironment) EffectiveRandomHeaderValue() bool {
+	if p.Spec.Routing == nil || p.Spec.Routing.RandomHeaderValue == nil {
+		return true
+	}
+	return *p.Spec.Routing.RandomHeaderValue
 }
 
 func (p *PreviewEnvironment) EffectiveBaggageKey() string {

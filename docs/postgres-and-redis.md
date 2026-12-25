@@ -15,8 +15,8 @@ Use `ephemeral-schema` mode when your baseline database uses Barman object-store
 Klados creates one lightweight, password-protected, `NetworkPolicy`-isolated ephemeral PostgreSQL pod per preview (`pg-ephem-<name>`) and initializes every database in `spec.postgres.databases` according to `copyMode`:
 
 - **`empty`:** Creates empty databases so your services' init-container migrations build the schema from scratch.
-- **`schema` (default when `clusterRef` is set):** Runs `pg_dump --schema-only --no-owner --no-privileges` against the baseline cluster using `<cluster>-app` read credentials and loads the schema into the ephemeral PostgreSQL pod.
-- **`data`:** Runs `pg_dump` with data, optionally restricted to specific tables with `seedTables` (for example, `["tenants", "plans"]`).
+- **`schema` (default when `clusterRef` is set):** Atomically initializes a staging database (`<db>__init`), runs `pg_dump --schema-only --no-owner --no-privileges` against the baseline cluster using `<cluster>-app` read credentials, automatically copies rows from detected migration history tables (`_prisma_migrations`, `drizzle.__drizzle_migrations`, `knex_migrations`, `typeorm_migrations`, `schema_migrations`, `flyway_schema_history`, `alembic_version`, `goose_db_version`, plus any custom `migrationTables`) so preview migration runners don't re-apply historical DDL, and renames `<db>__init` to the final database name only after all steps succeed.
+- **`data`:** Runs `pg_dump` with data into `<db>__init` before renaming, optionally restricted to specific tables with `seedTables` (for example, `["tenants", "plans"]`).
 
 ```yaml
 spec:
@@ -27,6 +27,7 @@ spec:
       - name: core
         clusterRef: main-pg
         templateDatabase: core
+        migrationTables: ["public.custom_migrations"] # optional extra migration tables
         services: ["api-service"]
       - name: insights
         templateDatabase: insights
@@ -60,13 +61,50 @@ spec:
 ```
 
 > [!TIP]
-> **Lock-free template database:** Maintain a quiet `app_template` database (refreshed on a schedule or when deploying `main`) and set `spec.postgres.templateDatabase: app_template`. Because `CREATE DATABASE ... WITH TEMPLATE` requires zero active connections on the template database, a dedicated template prevents lock contention with live baseline traffic.
+> **Lock-free template database (and automatic refresh):** Maintain a quiet `app_template` database and set `spec.postgres.templateDatabase: app_template`. Because `CREATE DATABASE ... WITH TEMPLATE` requires zero active connections on the template database, a dedicated template prevents lock contention with live baseline traffic. Refresh `app_template` from `app` on a schedule (or in your `main` CD pipeline) with a Kubernetes `CronJob`:
+>
+> ```yaml
+> apiVersion: batch/v1
+> kind: CronJob
+> metadata:
+>   name: refresh-app-template
+>   namespace: app
+> spec:
+>   schedule: "0 */4 * * *" # or trigger as a post-deploy Job from main
+>   concurrencyPolicy: Forbid
+>   jobTemplate:
+>     spec:
+>       template:
+>         spec:
+>           restartPolicy: OnFailure
+>           containers:
+>             - name: refresh
+>               image: postgres:18-alpine
+>               env:
+>                 - name: PGHOST
+>                   value: main-pg-rw.app.svc
+>                 - name: PGUSER
+>                   valueFrom: { secretKeyRef: { name: main-pg-superuser, key: username } }
+>                 - name: PGPASSWORD
+>                   valueFrom: { secretKeyRef: { name: main-pg-superuser, key: password } }
+>               command:
+>                 - /bin/sh
+>                 - -eu
+>                 - -c
+>                 - |
+>                   psql -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS app_template_next WITH (FORCE);'
+>                   psql -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE app_template_next;'
+>                   pg_dump -d app --no-owner --no-privileges -f /tmp/app.sql
+>                   psql -d app_template_next -v ON_ERROR_STOP=1 -f /tmp/app.sql
+>                   psql -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS app_template WITH (FORCE);'
+>                   psql -d postgres -v ON_ERROR_STOP=1 -c 'ALTER DATABASE app_template_next RENAME TO app_template;'
+> ```
 
 When provisioning in `pg18-reflink` mode, Klados runs a short-lived `Job` (`RestartPolicy: Never`) that performs three steps:
 
 1. Verifies that `templateDatabase` exists and has no active connections (or ends them if `terminateTemplateConnections: true`), and inspects `SHOW file_copy_method` (reporting `status.postgresCopyMethod` and warning if the value isn't `clone`).
 2. Creates a dedicated least-privilege PostgreSQL role (`prev_role_<hash>`, with `NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`) and a random password so CloudNativePG superuser credentials aren't exposed to preview pods.
-3. Clones the database owned by that role:
+3. Clones the database owned by that role, then reassigns ownership of all non-system schemas (`public`, `events`, etc.), tables, partitioned tables, sequences, views, materialized views, functions, procedures, and custom types inside the cloned database to the preview role so preview migrations (`ALTER TABLE`, `DROP TABLE`, etc.) succeed without superuser privileges:
 
 ```sql
 CREATE DATABASE "prev_pr_42" WITH TEMPLATE "app_template" OWNER "prev_role_pr_42" STRATEGY = FILE_COPY;
@@ -157,7 +195,7 @@ spec:
     auth: true                   # default true: random per-preview --requirepass
     networkPolicy: true          # default true: restrict ingress to this preview's pods
     maxMemory: "192mb"           # optional
-    maxMemoryPolicy: allkeys-lru # default allkeys-lru
+    maxMemoryPolicy: noeviction  # default noeviction (safe for BullMQ/queues; set allkeys-lru for pure caches)
 ```
 
 In `ephemeral` mode, Klados performs three actions:

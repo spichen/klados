@@ -96,17 +96,14 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return r.reconcileDelete(ctx, preview)
 	}
 
-	// 2. Attach finalizer immediately.
+	// 2. Attach finalizer and (when randomHeaderValue is enabled and headerValue is unset)
+	// generate a persistent random routing header token in a single metadata update (S3).
+	needsMetaUpdate := false
 	if !controllerutil.ContainsFinalizer(preview, FinalizerName) {
 		controllerutil.AddFinalizer(preview, FinalizerName)
-		if err := r.Update(ctx, preview); err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{Requeue: true}, nil
+		needsMetaUpdate = true
 	}
-
-	// 2b. Generate a persistent random routing header token if requested (S3).
-	if preview.Spec.Routing != nil && preview.Spec.Routing.RandomHeaderValue && preview.Spec.Routing.HeaderValue == "" {
+	if preview.EffectiveRandomHeaderValue() && (preview.Spec.Routing == nil || preview.Spec.Routing.HeaderValue == "") {
 		if preview.Annotations == nil || preview.Annotations[AnnotationHeaderToken] == "" {
 			tok, err := generateHeaderToken()
 			if err != nil {
@@ -116,11 +113,14 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 				preview.Annotations = map[string]string{}
 			}
 			preview.Annotations[AnnotationHeaderToken] = tok
-			if err := r.Update(ctx, preview); err != nil {
-				return ctrl.Result{}, err
-			}
-			return ctrl.Result{Requeue: true}, nil
+			needsMetaUpdate = true
 		}
+	}
+	if needsMetaUpdate {
+		if err := r.Update(ctx, preview); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{Requeue: true}, nil
 	}
 
 	// 2c. Detect spec generation change -> extend LastDeployedAt (L5) and reset stale phase (L2).
@@ -231,7 +231,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	}
 	setCondition(preview, "BaselineValid", "True", "Validated", fmt.Sprintf("Validated %d baseline workload(s)", len(services)))
 
-	if preview.Status.Phase == "" || preview.Status.Phase == previewv1alpha1.PhasePending {
+	if preview.Status.Phase == "" || preview.Status.Phase == previewv1alpha1.PhasePending || preview.Status.Phase == previewv1alpha1.PhaseFailed {
 		preview.Status.Phase = previewv1alpha1.PhaseProvisioning
 	}
 
@@ -240,7 +240,25 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	globalSecretEnvs := map[string]string{}
 	perSvcSecretEnvs := make(map[string]map[string]string, len(services))
 
-	// 7. Provision Postgres (pg18-reflink, snapshot-clone, ephemeral-schema, or shared - single or multi-DB).
+	// 7. Tear down stale/removed/mode-changed Postgres databases (L7) and provision desired Postgres DBs.
+	var desiredPGDBs []previewv1alpha1.PostgresDatabaseSpec
+	if effectivePreview.Spec.Postgres.IsEnabled() {
+		desiredPGDBs = effectivePreview.Spec.Postgres.EffectiveDatabases()
+	}
+	if len(preview.Status.PostgresDatabases) > 0 {
+		staleDone, staleErr := postgres.TeardownStaleDatabases(ctx, r.Client, effectivePreview, preview.Status.PostgresDatabases, desiredPGDBs)
+		if staleErr != nil {
+			setCondition(preview, "PostgresReady", "False", "TeardownFailed", staleErr.Error())
+			return r.failPreview(ctx, preview, "PostgresError", staleErr.Error())
+		}
+		if !staleDone {
+			setCondition(preview, "PostgresReady", "False", "CleaningUpStale", "Tearing down removed or mode-changed Postgres database(s)")
+			preview.Status.ObservedGeneration = preview.Generation
+			_ = r.Status().Update(ctx, preview)
+			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
+		}
+	}
+
 	if effectivePreview.Spec.Postgres.IsEnabled() {
 		pgOpts := postgres.Options{
 			Scheme:      r.Scheme,
@@ -266,6 +284,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			}
 			dbStatuses = append(dbStatuses, previewv1alpha1.PostgresDatabaseStatus{
 				Name:       res.LogicalName,
+				Mode:       res.Mode,
 				ClusterRef: res.ClusterRef,
 				Database:   res.DatabaseName,
 				Role:       res.RoleName,
@@ -374,6 +393,13 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		preview.Status.RedisDbIndex = nil
 	}
 
+	// Preserve previously collected hook outputs across reconciles (even after Once hook Jobs are TTL-deleted - X3/X4).
+	allHookOutputs := loadPersistedHookOutputs(ctx, r.Client, ns, preview.SecretName(), preview.Status.HookOutputKeys)
+	for k, v := range allHookOutputs {
+		secretData[k] = v
+		globalSecretEnvs[k] = k
+	}
+
 	// 9. Reconcile shared per-preview Secret before preProvision hooks so hooks can read DB/Redis URLs.
 	hasSecret := len(secretData) > 0
 	if hasSecret {
@@ -385,26 +411,30 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 	}
 
-	// 10. Run preProvision lifecycle hooks (X1) and collect dynamic key/value outputs into preview Secret!
-	if resolved.Hooks != nil && len(resolved.Hooks.PreProvision) > 0 {
-		hooksDone, hookOutputs, hookMsg, hookErr := reconcileHooks(ctx, r.Client, r.Scheme, r.PodDefaults, preview, "pre", resolved.Hooks.PreProvision, hasSecret)
-		if hookErr != nil {
-			setCondition(preview, "HooksReady", "False", "PreProvisionFailed", hookErr.Error())
-			return r.failPreview(ctx, preview, "HookError", hookErr.Error())
-		}
-		if !hooksDone {
-			setCondition(preview, "HooksReady", "False", "Running", hookMsg)
-			preview.Status.ObservedGeneration = preview.Generation
-			_ = r.Status().Update(ctx, preview)
-			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
-		}
-		setCondition(preview, "HooksReady", "True", "Completed", hookMsg)
+	// 9b. Pre-create ephemeralPVC volumes before preProvision hooks run so setup hooks receive KLADOS_PVC_<VOL> (X4).
+	pvcEnvs, pvcErr := preCreatePreviewPVCs(ctx, r.Client, r.Scheme, preview, services)
+	if pvcErr != nil {
+		setCondition(preview, "WorkloadReady", "False", "PVCFailed", pvcErr.Error())
+		return r.failPreview(ctx, preview, "WorkloadError", pvcErr.Error())
+	}
 
+	// 10. Run preProvision lifecycle hooks (X1, X3, X4) and collect dynamic key/value outputs into preview Secret & ConfigMaps!
+	if resolved.Hooks != nil && len(resolved.Hooks.PreProvision) > 0 {
+		hooksDone, hookOutputs, newlyCompleted, hookMsg, hookErr := reconcileHooks(
+			ctx, r.Client, r.Scheme, r.PodDefaults, preview, "pre",
+			resolved.Hooks.PreProvision, hasSecret, preview.Status.CompletedHooks, pvcEnvs,
+		)
+		if len(newlyCompleted) > 0 {
+			preview.Status.CompletedHooks = mergeUniqueStrings(preview.Status.CompletedHooks, newlyCompleted)
+		}
 		if len(hookOutputs) > 0 {
-			outputKeys := make([]string, 0, len(hookOutputs))
 			for k, v := range hookOutputs {
+				allHookOutputs[k] = v
 				secretData[k] = v
 				globalSecretEnvs[k] = k
+			}
+			outputKeys := make([]string, 0, len(allHookOutputs))
+			for k := range allHookOutputs {
 				outputKeys = append(outputKeys, k)
 			}
 			sort.Strings(outputKeys)
@@ -417,6 +447,17 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 				return ctrl.Result{}, fmt.Errorf("reconcile secret with hook outputs: %w", err)
 			}
 		}
+		if hookErr != nil {
+			setCondition(preview, "HooksReady", "False", "PreProvisionFailed", hookErr.Error())
+			return r.failPreview(ctx, preview, "HookError", hookErr.Error())
+		}
+		if !hooksDone {
+			setCondition(preview, "HooksReady", "False", "Running", hookMsg)
+			preview.Status.ObservedGeneration = preview.Generation
+			_ = r.Status().Update(ctx, preview)
+			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
+		}
+		setCondition(preview, "HooksReady", "True", "Completed", hookMsg)
 	} else {
 		preview.Status.HookOutputKeys = nil
 	}
@@ -436,8 +477,12 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	for _, svc := range services {
 		svcSecretEnvs := mergeSecretEnvMaps(globalSecretEnvs, perSvcSecretEnvs[svc.TargetService])
 		bw := baselineWorkloads[svc.TargetService]
+		var lockedEnvs []previewv1alpha1.EnvVarOverride
+		if resolved.LockedEnvOverrides != nil {
+			lockedEnvs = resolved.LockedEnvOverrides[svc.TargetService]
+		}
 
-		ready, diagMsg, wErr := reconcileWorkload(ctx, r.Client, r.Scheme, preview, svc, bw, svcSecretEnvs, swappedSvcHosts, desiredReplicas, artifacts)
+		ready, diagMsg, wErr := reconcileWorkload(ctx, r.Client, r.Scheme, preview, svc, bw, svcSecretEnvs, swappedSvcHosts, lockedEnvs, allHookOutputs, desiredReplicas, artifacts)
 		if wErr != nil {
 			if apierrors.IsConflict(wErr) {
 				return ctrl.Result{}, wErr
@@ -607,9 +652,15 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		return ctrl.Result{}, fmt.Errorf("cleanup workloads: %w", err)
 	}
 
-	// 3. Run postTeardown hooks (X1) while preview Secret (with dynamic preProvision outputs) / DB / Redis still exist.
+	// 3. Run postTeardown hooks (X1, X3) while preview Secret (with dynamic preProvision outputs) / DB / Redis still exist.
 	if effectiveHooks != nil && len(effectiveHooks.PostTeardown) > 0 {
-		hooksDone, _, hookMsg, hookErr := reconcileHooks(ctx, r.Client, r.Scheme, r.PodDefaults, preview, "post", effectiveHooks.PostTeardown, true)
+		hooksDone, _, newlyCompleted, hookMsg, hookErr := reconcileHooks(
+			ctx, r.Client, r.Scheme, r.PodDefaults, preview, "post",
+			effectiveHooks.PostTeardown, true, preview.Status.CompletedHooks, nil,
+		)
+		if len(newlyCompleted) > 0 {
+			preview.Status.CompletedHooks = mergeUniqueStrings(preview.Status.CompletedHooks, newlyCompleted)
+		}
 		if hookErr != nil {
 			r.recordEvent(preview, corev1.EventTypeWarning, "PostTeardownHookFailed", hookErr.Error())
 			return ctrl.Result{}, fmt.Errorf("postTeardown hooks: %w", hookErr)
@@ -627,11 +678,22 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		return ctrl.Result{}, fmt.Errorf("cleanup preview secret: %w", err)
 	}
 
-	// 5. Clean up Postgres (all databases / ephemeral Postgres pods).
+	// 5. Clean up Postgres (both current spec DBs and any previously recorded Status.PostgresDatabases not in spec - L7).
+	var teardownDesiredDBs []previewv1alpha1.PostgresDatabaseSpec
 	if effectivePreview.Spec.Postgres.IsEnabled() {
+		teardownDesiredDBs = effectivePreview.Spec.Postgres.EffectiveDatabases()
 		done, err := postgres.TeardownAll(ctx, r.Client, effectivePreview)
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("cleanup postgres: %w", err)
+		}
+		if !done {
+			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
+		}
+	}
+	if len(preview.Status.PostgresDatabases) > 0 {
+		done, err := postgres.TeardownStaleDatabases(ctx, r.Client, effectivePreview, preview.Status.PostgresDatabases, teardownDesiredDBs)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("cleanup stale postgres: %w", err)
 		}
 		if !done {
 			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
@@ -670,6 +732,44 @@ func (r *PreviewEnvironmentReconciler) failPreview(ctx context.Context, preview 
 	setCondition(preview, "Ready", "False", reason, message)
 	_ = r.Status().Update(ctx, preview)
 	return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+}
+
+func loadPersistedHookOutputs(ctx context.Context, c client.Client, ns, secretName string, keys []string) map[string]string {
+	out := map[string]string{}
+	if len(keys) == 0 {
+		return out
+	}
+	sec := &corev1.Secret{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: secretName}, sec); err != nil {
+		return out
+	}
+	for _, k := range keys {
+		if v, ok := sec.Data[k]; ok {
+			out[k] = string(v)
+		} else if v, ok := sec.StringData[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func mergeUniqueStrings(existing, added []string) []string {
+	seen := make(map[string]struct{}, len(existing)+len(added))
+	out := make([]string, 0, len(existing)+len(added))
+	for _, s := range existing {
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	for _, s := range added {
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func mergeSecretEnvMaps(global, perSvc map[string]string) map[string]string {

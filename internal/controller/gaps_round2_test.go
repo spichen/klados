@@ -1,0 +1,627 @@
+package controller
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
+
+	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
+)
+
+// TestGap_R11_TeardownNeverMutatesOrDeletesBaselineRouteRules verifies R11:
+// deleting a preview NEVER strips or mutates any rules on baseline HTTPRoutes.
+func TestGap_R11_TeardownNeverMutatesOrDeletesBaselineRouteRules(t *testing.T) {
+	ctx := context.Background()
+	scheme := buildTestScheme(t)
+	port80 := gatewayv1.PortNumber(80)
+	exact := gatewayv1.HeaderMatchExact
+
+	baseRoute := &gatewayv1.HTTPRoute{
+		ObjectMeta: metav1.ObjectMeta{Name: "staging-route", Namespace: "staging"},
+		Spec: gatewayv1.HTTPRouteSpec{
+			CommonRouteSpec: gatewayv1.CommonRouteSpec{ParentRefs: []gatewayv1.ParentReference{{Name: "gw"}}},
+			Rules: []gatewayv1.HTTPRouteRule{
+				{
+					Matches: []gatewayv1.HTTPRouteMatch{
+						{Headers: []gatewayv1.HTTPHeaderMatch{{Type: &exact, Name: "x-preview-id", Value: "pr-99"}}},
+					},
+					BackendRefs: []gatewayv1.HTTPBackendRef{{BackendRef: gatewayv1.BackendRef{BackendObjectReference: gatewayv1.BackendObjectReference{Name: "staging-canary", Port: &port80}}}},
+				},
+				{
+					BackendRefs: []gatewayv1.HTTPBackendRef{{BackendRef: gatewayv1.BackendRef{BackendObjectReference: gatewayv1.BackendObjectReference{Name: "api", Port: &port80}}}},
+				},
+			},
+		},
+	}
+
+	rhFalse := false
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-99", Namespace: "staging"},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			TargetService: "api",
+			Image:         "ghcr.io/myorg/api:1",
+			Routing: &previewv1alpha1.RoutingSpec{
+				HTTPRouteRef:      "staging-route",
+				RandomHeaderValue: &rhFalse,
+			},
+		},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baseRoute, preview).Build()
+	if err := cleanupRouting(ctx, c, preview); err != nil {
+		t.Fatalf("cleanupRouting: %v", err)
+	}
+
+	got := &gatewayv1.HTTPRoute{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "staging-route"}, got); err != nil {
+		t.Fatalf("get baseline route: %v", err)
+	}
+	if len(got.Spec.Rules) != 2 {
+		t.Fatalf("CRITICAL (R11): cleanupRouting mutated baseline HTTPRoute rules; expected 2 rules, got %d", len(got.Spec.Rules))
+	}
+}
+
+// TestGap_W10_RefusesToOverwriteOrDeleteNonOwnedResources verifies W10:
+// if a non-Klados Deployment/Service already exists with the colliding preview name,
+// Klados refuses to overwrite it and does NOT delete it on teardown.
+func TestGap_W10_RefusesToOverwriteOrDeleteNonOwnedResources(t *testing.T) {
+	ctx := context.Background()
+	scheme := buildTestScheme(t)
+	replicas := int32(2)
+
+	baseDeploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "staging"},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "api"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "api"}},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "api", Image: "ghcr.io/myorg/api:staging"}}},
+			},
+		},
+	}
+	// Pre-existing non-Klados staging Deployment with colliding name "api-v2"!
+	collidingDeploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "api-v2", Namespace: "staging", Labels: map[string]string{"app": "api-v2"}},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "api-v2"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "api-v2"}},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "api", Image: "ghcr.io/myorg/api:prod-v2"}}},
+			},
+		},
+	}
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "v2", Namespace: "staging", Generation: 1},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			TargetService: "api",
+			Image:         "ghcr.io/myorg/api:preview-evil",
+		},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&previewv1alpha1.PreviewEnvironment{}, &appsv1.Deployment{}).
+		WithObjects(baseDeploy, collidingDeploy, preview).
+		Build()
+	r := &PreviewEnvironmentReconciler{Client: c, Scheme: scheme}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "staging", Name: "v2"}}
+
+	_, _ = r.Reconcile(ctx, req) // finalizer + token
+	_, _ = r.Reconcile(ctx, req) // should fail W10 ownership check
+
+	gotPreview := &previewv1alpha1.PreviewEnvironment{}
+	_ = c.Get(ctx, req.NamespacedName, gotPreview)
+	if gotPreview.Status.Phase != previewv1alpha1.PhaseFailed {
+		t.Fatalf("expected Failed phase on W10 name collision, got %s", gotPreview.Status.Phase)
+	}
+
+	// Verify colliding Deployment was NOT modified!
+	check := &appsv1.Deployment{}
+	_ = c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "api-v2"}, check)
+	if check.Spec.Template.Spec.Containers[0].Image != "ghcr.io/myorg/api:prod-v2" {
+		t.Fatalf("CRITICAL (W10): colliding non-Klados Deployment was overwritten: %s", check.Spec.Template.Spec.Containers[0].Image)
+	}
+
+	// Delete the PreviewEnvironment -> colliding Deployment must STILL exist!
+	_ = c.Delete(ctx, gotPreview)
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("reconcile delete: %v", err)
+	}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "api-v2"}, check); err != nil {
+		t.Fatalf("CRITICAL (W10): colliding non-Klados Deployment was deleted on preview teardown: %v", err)
+	}
+}
+
+// TestGap_L10_SecondPushWithCrashingNewPodDoesNotStayReady verifies L10:
+// after a preview reaches Ready, updating the image must NOT report Ready while the old pod is still available.
+func TestGap_L10_SecondPushWithCrashingNewPodDoesNotStayReady(t *testing.T) {
+	ctx := context.Background()
+	scheme := buildTestScheme(t)
+	replicas := int32(1)
+
+	baseDeploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "staging"},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "api"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "api"}},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "api", Image: "ghcr.io/myorg/api:staging"}}},
+			},
+		},
+	}
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-rollout", Namespace: "staging", Generation: 1},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			TargetService: "api",
+			Image:         "ghcr.io/myorg/api:v1",
+		},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&previewv1alpha1.PreviewEnvironment{}, &appsv1.Deployment{}).
+		WithObjects(baseDeploy, preview).
+		Build()
+	r := &PreviewEnvironmentReconciler{Client: c, Scheme: scheme}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "staging", Name: "pr-rollout"}}
+
+	_, _ = r.Reconcile(ctx, req) // finalizer
+	_, _ = r.Reconcile(ctx, req) // create deployment
+
+	// Simulate healthy rollout of v1.
+	dep := &appsv1.Deployment{}
+	_ = c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "api-pr-rollout"}, dep)
+	dep.Generation = 1
+	dep.Status = appsv1.DeploymentStatus{
+		ObservedGeneration: 1,
+		Replicas:           1,
+		UpdatedReplicas:    1,
+		ReadyReplicas:      1,
+		AvailableReplicas:  1,
+	}
+	_ = c.Status().Update(ctx, dep)
+	_, _ = r.Reconcile(ctx, req)
+
+	got := &previewv1alpha1.PreviewEnvironment{}
+	_ = c.Get(ctx, req.NamespacedName, got)
+	if got.Status.Phase != previewv1alpha1.PhaseReady {
+		t.Fatalf("expected Ready after v1 rollout, got %s", got.Status.Phase)
+	}
+
+	// Push broken v2 image: Deployment controller bumps generation=2, keeps old pod available (Replicas=2, UpdatedReplicas=1, AvailableReplicas=1).
+	got.Spec.Image = "ghcr.io/myorg/api:v2-broken"
+	got.Generation = 2
+	_ = c.Update(ctx, got)
+	_, _ = r.Reconcile(ctx, req)
+
+	// Even on subsequent reconciles while Deployment has old available pod + crashing new pod (UpdatedReplicas=1, Replicas=2, AvailableReplicas=1):
+	_ = c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "api-pr-rollout"}, dep)
+	dep.Generation = 2
+	dep.Status = appsv1.DeploymentStatus{
+		ObservedGeneration: 2,
+		Replicas:           2, // old pod + crashing new pod
+		UpdatedReplicas:    1,
+		ReadyReplicas:      1,
+		AvailableReplicas:  1,
+	}
+	_ = c.Status().Update(ctx, dep)
+	_, _ = r.Reconcile(ctx, req)
+
+	_ = c.Get(ctx, req.NamespacedName, got)
+	if got.Status.Phase == previewv1alpha1.PhaseReady {
+		t.Fatalf("CRITICAL (L10): preview with crashing v2 rollout falsely reported Ready because old v1 pod is still available")
+	}
+}
+
+// TestGap_L7_DisablingOrSwitchingPostgresTearsDownOldDB verifies L7:
+// removing Postgres or switching modes cleans up previously provisioned Postgres resources.
+func TestGap_L7_DisablingOrSwitchingPostgresTearsDownOldDB(t *testing.T) {
+	ctx := context.Background()
+	scheme := buildTestScheme(t)
+	replicas := int32(1)
+
+	baseDeploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "staging"},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "api"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "api"}},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "api", Image: "ghcr.io/myorg/api:staging"}}},
+			},
+		},
+	}
+	enabled := true
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-pg-switch", Namespace: "staging", Generation: 1},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			TargetService: "api",
+			Image:         "ghcr.io/myorg/api:1",
+			Postgres: &previewv1alpha1.PostgresSpec{
+				Enabled:  &enabled,
+				Mode:     previewv1alpha1.PostgresModeEphemeralSchema,
+				CopyMode: previewv1alpha1.PostgresCopyModeEmpty,
+			},
+		},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&previewv1alpha1.PreviewEnvironment{}, &appsv1.Deployment{}, &batchv1.Job{}).
+		WithObjects(baseDeploy, preview).
+		Build()
+	r := &PreviewEnvironmentReconciler{Client: c, Scheme: scheme}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "staging", Name: "pr-pg-switch"}}
+
+	_, _ = r.Reconcile(ctx, req) // finalizer
+	_, _ = r.Reconcile(ctx, req) // creates pg-ephem-pr-pg-switch
+
+	pgDep := &appsv1.Deployment{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "pg-ephem-pr-pg-switch"}, pgDep); err != nil {
+		t.Fatalf("expected ephemeral postgres deployment created: %v", err)
+	}
+	pgDep.Status.AvailableReplicas = 1
+	_ = c.Status().Update(ctx, pgDep)
+	_, _ = r.Reconcile(ctx, req) // creates init job
+
+	initJob := &batchv1.Job{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-pg-init-pr-pg-switch"}, initJob); err != nil {
+		t.Fatalf("expected init job: %v", err)
+	}
+	initJob.Status.Succeeded = 1
+	_ = c.Status().Update(ctx, initJob)
+	_, _ = r.Reconcile(ctx, req) // PostgresDatabases status recorded with Mode=ephemeral-schema
+
+	got := &previewv1alpha1.PreviewEnvironment{}
+	_ = c.Get(ctx, req.NamespacedName, got)
+	if len(got.Status.PostgresDatabases) != 1 || got.Status.PostgresDatabases[0].Mode != previewv1alpha1.PostgresModeEphemeralSchema {
+		t.Fatalf("expected Status.PostgresDatabases mode recorded, got %+v", got.Status.PostgresDatabases)
+	}
+
+	// Now disable Postgres -> ephemeral Postgres Deployment must be torn down (L7)!
+	disabled := false
+	got.Spec.Postgres.Enabled = &disabled
+	got.Generation = 2
+	_ = c.Update(ctx, got)
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("reconcile disable postgres: %v", err)
+	}
+
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "pg-ephem-pr-pg-switch"}, &appsv1.Deployment{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("CRITICAL (L7): expected ephemeral Postgres Deployment deleted after disabling Postgres, err=%v", err)
+	}
+}
+
+// TestGap_X3_X4_OnceHookPersistencePreCreatedPVCAndConfigMapHookOutputs verifies X3 & X4:
+// - ephemeralPVC is created BEFORE preProvision hooks run and exposed via KLADOS_PVC_<VOL>
+// - {{.HookOutput.<KEY>}} is rendered into configMapOverrides
+// - Once hooks recorded in Status.CompletedHooks do NOT re-run after K8s TTL deletes the finished Job!
+func TestGap_X3_X4_OnceHookPersistencePreCreatedPVCAndConfigMapHookOutputs(t *testing.T) {
+	ctx := context.Background()
+	scheme := buildTestScheme(t)
+	replicas := int32(1)
+
+	baseCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "app-cfg", Namespace: "staging"},
+		Data:       map[string]string{"config.yaml": "substrate: default\napi: http://core:8080"},
+	}
+	baseDeploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "core", Namespace: "staging"},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "core"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "core"}},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{Name: "core", Image: "ghcr.io/myorg/core:staging"}},
+					Volumes: []corev1.Volume{
+						{Name: "session-data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "shared-pvc"}}},
+						{Name: "cfg", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "app-cfg"}}}},
+					},
+				},
+			},
+		},
+	}
+	baseSvc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "core", Namespace: "staging"},
+		Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 8080, TargetPort: intstr.FromInt(8080)}}},
+	}
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-hooks", Namespace: "staging", Generation: 1},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			TargetService: "core",
+			Image:         "ghcr.io/myorg/core:pr-hooks",
+			Routing:       &previewv1alpha1.RoutingSpec{RewriteServiceURLs: true},
+			VolumeOverrides: []previewv1alpha1.VolumeOverride{
+				{Name: "session-data", Mode: previewv1alpha1.VolumeOverrideEphemeralPVC, PVC: &previewv1alpha1.PVCVolumeOverride{Size: "2Gi"}},
+			},
+			ConfigMapOverrides: []previewv1alpha1.ConfigMapOverride{
+				{Name: "app-cfg", Data: map[string]string{"config.yaml": "substrate: {{.HookOutput.SUBSTRATE_URL}}\napi: http://core:8080"}},
+			},
+			Hooks: &previewv1alpha1.HooksSpec{
+				PreProvision: []previewv1alpha1.HookJobSpec{
+					{Name: "register-pvc", Image: "ghcr.io/myorg/cli:1", RunPolicy: "Once"},
+				},
+			},
+		},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&previewv1alpha1.PreviewEnvironment{}, &appsv1.Deployment{}, &batchv1.Job{}).
+		WithObjects(baseCM, baseDeploy, baseSvc, preview).
+		Build()
+	r := &PreviewEnvironmentReconciler{Client: c, Scheme: scheme}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "staging", Name: "pr-hooks"}}
+
+	_, _ = r.Reconcile(ctx, req) // finalizer
+	_, _ = r.Reconcile(ctx, req) // pre-creates PVC + starts preProvision hook
+
+	// Verify PVC exists BEFORE hook finishes (X4)!
+	pvcName := safeResourceName("pvc", "core", "session-data", "pr-hooks")
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: pvcName}, &corev1.PersistentVolumeClaim{}); err != nil {
+		t.Fatalf("expected ephemeralPVC created before preProvision hook (X4): %v", err)
+	}
+	hookJob := &batchv1.Job{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-hook-pre-pr-hooks-register-pvc"}, hookJob); err != nil {
+		t.Fatalf("get hook job: %v", err)
+	}
+	foundPVCEnv := false
+	for _, e := range hookJob.Spec.Template.Spec.Containers[0].Env {
+		if e.Name == "KLADOS_PVC_SESSION_DATA" && e.Value == pvcName {
+			foundPVCEnv = true
+		}
+	}
+	if !foundPVCEnv {
+		t.Fatalf("expected KLADOS_PVC_SESSION_DATA=%s on hook job (X4), got %+v", pvcName, hookJob.Spec.Template.Spec.Containers[0].Env)
+	}
+
+	// Mark hook succeeded with dynamic output SUBSTRATE_URL.
+	hookJob.Status.Succeeded = 1
+	_ = c.Status().Update(ctx, hookJob)
+	_ = c.Create(ctx, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "hook-pod-1", Namespace: "staging", Labels: map[string]string{"job-name": hookJob.Name}},
+		Status: corev1.PodStatus{
+			ContainerStatuses: []corev1.ContainerStatus{
+				{Name: "hook", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: "SUBSTRATE_URL=https://sub.pr-hooks.internal"}}},
+			},
+		},
+	})
+
+	_, _ = r.Reconcile(ctx, req)
+
+	// Verify ConfigMap received BOTH {{.HookOutput.SUBSTRATE_URL}} (X4) AND rewritten http://core-pr-hooks:8080 (R5)!
+	clonedCMName := safeResourceName("app-cfg", "core", "pr-hooks")
+	clonedCM := &corev1.ConfigMap{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: clonedCMName}, clonedCM); err != nil {
+		t.Fatalf("get cloned configmap: %v", err)
+	}
+	cfgYaml := clonedCM.Data["config.yaml"]
+	if !strings.Contains(cfgYaml, "substrate: https://sub.pr-hooks.internal") {
+		t.Fatalf("expected HookOutput rendered in ConfigMap (X4), got: %q", cfgYaml)
+	}
+	if !strings.Contains(cfgYaml, "api: http://core-pr-hooks:8080") {
+		t.Fatalf("expected swapped service URL rewritten in ConfigMap (R5), got: %q", cfgYaml)
+	}
+
+	// Verify hook recorded in Status.CompletedHooks (X3).
+	got := &previewv1alpha1.PreviewEnvironment{}
+	_ = c.Get(ctx, req.NamespacedName, got)
+	if len(got.Status.CompletedHooks) != 1 || got.Status.CompletedHooks[0] != "pre:register-pvc" {
+		t.Fatalf("expected pre:register-pvc in Status.CompletedHooks (X3), got %+v", got.Status.CompletedHooks)
+	}
+
+	// Simulate Kubernetes TTL controller deleting the finished Job + Pod -> reconcile again -> Job MUST NOT be recreated (X3)!
+	_ = c.Delete(ctx, hookJob)
+	_ = c.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "hook-pod-1", Namespace: "staging"}})
+
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("reconcile after job TTL deletion: %v", err)
+	}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: hookJob.Name}, &batchv1.Job{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("CRITICAL (X3): Once hook Job was re-created after TTL deletion!")
+	}
+	// And ConfigMap STILL has the persisted hook output value!
+	_ = c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: clonedCMName}, clonedCM)
+	if !strings.Contains(clonedCM.Data["config.yaml"], "substrate: https://sub.pr-hooks.internal") {
+		t.Fatalf("expected persisted HookOutput retained after Job TTL deletion, got: %q", clonedCM.Data["config.yaml"])
+	}
+}
+
+// TestGap_S1_S6_S7_R8_SecurityAndExtraHTTPRoutes verifies S1, S6, S7, and R8.
+func TestGap_S1_S6_S7_R8_SecurityAndExtraHTTPRoutes(t *testing.T) {
+	ctx := context.Background()
+	scheme := buildTestScheme(t)
+	replicas := int32(1)
+	port80 := gatewayv1.PortNumber(80)
+	prefix := gatewayv1.PathMatchPathPrefix
+	apiPath := "/api"
+	rootPath := "/"
+
+	// S1: RequireImageAllowlist fails closed when no allowlist is configured anywhere.
+	c1 := fake.NewClientBuilder().WithScheme(scheme).Build()
+	p1 := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "p1", Namespace: "staging"},
+		Spec:       previewv1alpha1.PreviewEnvironmentSpec{BaseNamespace: "staging", TargetService: "web", Image: "docker.io/evil/img:1"},
+	}
+	polFailClosed := &PolicyConfig{RequireImageAllowlist: true}
+	if reason, err := polFailClosed.ValidateResolved(ctx, c1, p1, nil); err == nil || reason != "ImageAllowlistRequired" {
+		t.Fatalf("expected ImageAllowlistRequired (S1), got reason=%q err=%v", reason, err)
+	}
+
+	// S6: Image allowlist also checks spec.redis.image and spec.postgres.image.
+	polAllow := &PolicyConfig{AllowedImageRegistries: []string{"ghcr.io/myorg/"}}
+	en := true
+	pBadRedis := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "p-redis", Namespace: "staging"},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			TargetService: "web",
+			Image:         "ghcr.io/myorg/web:1",
+			Redis:         &previewv1alpha1.RedisSpec{Enabled: &en, Mode: previewv1alpha1.RedisModeEphemeral, Image: "evil.io/redis:latest"},
+		},
+	}
+	if reason, err := polAllow.ValidateResolved(ctx, c1, pBadRedis, nil); err == nil || reason != "ImageNotAllowed" {
+		t.Fatalf("expected ImageNotAllowed for evil redis.image (S6), got reason=%q err=%v", reason, err)
+	}
+	pBadPG := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "p-pg", Namespace: "staging"},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			TargetService: "web",
+			Image:         "ghcr.io/myorg/web:1",
+			Postgres:      &previewv1alpha1.PostgresSpec{Enabled: &en, Mode: previewv1alpha1.PostgresModeEphemeralSchema, Image: "evil.io/pg:18"},
+		},
+	}
+	if reason, err := polAllow.ValidateResolved(ctx, c1, pBadPG, nil); err == nil || reason != "ImageNotAllowed" {
+		t.Fatalf("expected ImageNotAllowed for evil postgres.image (S6), got reason=%q err=%v", reason, err)
+	}
+
+	// S7 + R8: Locked ServiceProfile env overrides beat services[].containers[].envOverrides,
+	// AND extraHttpRouteRefs mounts an unswapped baseline /api route onto the preview subdomain.
+	profile := &previewv1alpha1.ServiceProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "staging"},
+		Spec: previewv1alpha1.ServiceProfileSpec{
+			Workloads: []previewv1alpha1.ServiceProfileWorkload{
+				{
+					TargetService: "web",
+					HTTPRouteRef:  "web-route",
+					EnvOverrides: []previewv1alpha1.EnvVarOverride{
+						{Name: "SWEEP_ENABLED", Value: "false"},
+					},
+				},
+			},
+		},
+	}
+	webDeploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "staging"},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "web"}},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "web", Image: "ghcr.io/myorg/web:staging"}}},
+			},
+		},
+	}
+	webSvc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "staging"},
+		Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 80, TargetPort: intstr.FromInt(80)}}},
+	}
+	webRoute := &gatewayv1.HTTPRoute{
+		ObjectMeta: metav1.ObjectMeta{Name: "web-route", Namespace: "staging"},
+		Spec: gatewayv1.HTTPRouteSpec{
+			CommonRouteSpec: gatewayv1.CommonRouteSpec{ParentRefs: []gatewayv1.ParentReference{{Name: "gw"}}},
+			Hostnames:       []gatewayv1.Hostname{"staging.example.com"},
+			Rules: []gatewayv1.HTTPRouteRule{
+				{
+					Matches:     []gatewayv1.HTTPRouteMatch{{Path: &gatewayv1.HTTPPathMatch{Type: &prefix, Value: &rootPath}}},
+					BackendRefs: []gatewayv1.HTTPBackendRef{{BackendRef: gatewayv1.BackendRef{BackendObjectReference: gatewayv1.BackendObjectReference{Name: "web", Port: &port80}}}},
+				},
+			},
+		},
+	}
+	apiRoute := &gatewayv1.HTTPRoute{
+		ObjectMeta: metav1.ObjectMeta{Name: "api-route", Namespace: "staging"},
+		Spec: gatewayv1.HTTPRouteSpec{
+			CommonRouteSpec: gatewayv1.CommonRouteSpec{ParentRefs: []gatewayv1.ParentReference{{Name: "gw"}}},
+			Hostnames:       []gatewayv1.Hostname{"staging.example.com"},
+			Rules: []gatewayv1.HTTPRouteRule{
+				{
+					Matches:     []gatewayv1.HTTPRouteMatch{{Path: &gatewayv1.HTTPPathMatch{Type: &prefix, Value: &apiPath}}},
+					BackendRefs: []gatewayv1.HTTPBackendRef{{BackendRef: gatewayv1.BackendRef{BackendObjectReference: gatewayv1.BackendObjectReference{Name: "core", Port: &port80}}}},
+				},
+			},
+		},
+	}
+	unified := true
+	pCombined := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "mr-web", Namespace: "staging", Generation: 1, CreationTimestamp: metav1.NewTime(time.Now().UTC())},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			Routing: &previewv1alpha1.RoutingSpec{
+				Mode:               previewv1alpha1.RoutingModeSubdomain,
+				BaseDomain:         "staging.example.com",
+				UnifiedSubdomain:   &unified,
+				ExtraHTTPRouteRefs: []string{"api-route"},
+			},
+			Services: []previewv1alpha1.ServiceOverride{
+				{
+					ProfileRef: "web",
+					Image:      "ghcr.io/myorg/web:mr-web",
+					// Attempt to bypass locked ServiceProfile env SWEEP_ENABLED=false via per-container override (S7)!
+					Containers: []previewv1alpha1.ContainerOverride{
+						{
+							Name:         "web",
+							EnvOverrides: []previewv1alpha1.EnvVarOverride{{Name: "SWEEP_ENABLED", Value: "true"}},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	c2 := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&previewv1alpha1.PreviewEnvironment{}, &appsv1.Deployment{}).
+		WithObjects(profile, webDeploy, webSvc, webRoute, apiRoute, pCombined).
+		Build()
+	r2 := &PreviewEnvironmentReconciler{Client: c2, Scheme: scheme, Policy: polAllow}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "staging", Name: "mr-web"}}
+
+	_, _ = r2.Reconcile(ctx, req) // finalizer
+	if _, err := r2.Reconcile(ctx, req); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	// Verify S7: SWEEP_ENABLED is STILL "false" on preview pod!
+	prevDeploy := &appsv1.Deployment{}
+	if err := c2.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "web-mr-web"}, prevDeploy); err != nil {
+		t.Fatalf("get preview deployment: %v", err)
+	}
+	sweepVal := ""
+	for _, e := range prevDeploy.Spec.Template.Spec.Containers[0].Env {
+		if e.Name == "SWEEP_ENABLED" {
+			sweepVal = e.Value
+		}
+	}
+	if sweepVal != "false" {
+		t.Fatalf("CRITICAL (S7): containers[].envOverrides bypassed locked ServiceProfile env! got SWEEP_ENABLED=%q", sweepVal)
+	}
+
+	// Verify R8: extraHttpRouteRefs cloned api-route onto mr-web.staging.example.com pointing at baseline core!
+	extraSub := &gatewayv1.HTTPRoute{}
+	if err := c2.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "api-route-sub-mr-web"}, extraSub); err != nil {
+		t.Fatalf("expected extra subdomain HTTPRoute api-route-sub-mr-web (R8): %v", err)
+	}
+	if len(extraSub.Spec.Hostnames) != 1 || string(extraSub.Spec.Hostnames[0]) != "mr-web.staging.example.com" {
+		t.Fatalf("expected extra route hostname mr-web.staging.example.com (R8), got %+v", extraSub.Spec.Hostnames)
+	}
+	if string(extraSub.Spec.Rules[0].BackendRefs[0].Name) != "core" {
+		t.Fatalf("expected extra route to keep unswapped baseline backend core, got %+v", extraSub.Spec.Rules[0].BackendRefs[0])
+	}
+
+	// Keep networkingv1 import referenced cleanly.
+	_ = networkingv1.PolicyTypeIngress
+}

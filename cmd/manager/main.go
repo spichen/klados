@@ -47,6 +47,7 @@ func main() {
 		enableLeaderElection    bool
 		watchNamespace          string
 		allowedImageRegistries  string
+		requireImageAllowlist   bool
 		allowedServices         string
 		deniedServices          string
 		allowCrossNamespace     bool
@@ -64,7 +65,8 @@ func main() {
 	flag.StringVar(&watchNamespace, "watch-namespace", "", "Optional single namespace to watch (defaults to all namespaces).")
 
 	// Security & quota policy flags (S1, S2, W9).
-	flag.StringVar(&allowedImageRegistries, "allowed-image-registries", "", "Comma-separated image registry prefixes allowed for preview workloads and hooks (empty = allow all).")
+	flag.StringVar(&allowedImageRegistries, "allowed-image-registries", "", "Comma-separated image registry prefixes allowed for preview workloads, DB/Redis helpers, and hooks (empty = allow all unless --require-image-allowlist or KladosPolicy sets one).")
+	flag.BoolVar(&requireImageAllowlist, "require-image-allowlist", false, "Fail closed and reject PreviewEnvironments unless allowed image registries are configured via --allowed-image-registries, KladosClusterPolicy, or KladosPolicy (S1).")
 	flag.StringVar(&allowedServices, "allowed-services", "", "Comma-separated allowlist of service names (or ns/service) permitted to be cloned (empty = allow all).")
 	flag.StringVar(&deniedServices, "denied-services", "", "Comma-separated denylist of service names (or ns/service) that must never be cloned.")
 	flag.BoolVar(&allowCrossNamespace, "allow-cross-namespace", false, "Allow spec.baseNamespace to differ from PreviewEnvironment metadata.namespace.")
@@ -104,10 +106,14 @@ func main() {
 
 	policyCfg := &controller.PolicyConfig{
 		AllowedImageRegistries:  controller.ParseCSVList(allowedImageRegistries),
+		RequireImageAllowlist:   requireImageAllowlist,
 		AllowedServices:         controller.ParseCSVList(allowedServices),
 		DeniedServices:          controller.ParseCSVList(deniedServices),
 		AllowCrossNamespace:     allowCrossNamespace,
 		MaxPreviewsPerNamespace: maxPreviewsPerNamespace,
+	}
+	if len(policyCfg.AllowedImageRegistries) == 0 && !policyCfg.RequireImageAllowlist {
+		setupLog.Info("WARNING: --allowed-image-registries is empty and --require-image-allowlist=false; set --allowed-image-registries, --require-image-allowlist=true, or a KladosClusterPolicy before running in shared clusters (S1)")
 	}
 
 	mgrOpts := ctrl.Options{

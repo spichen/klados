@@ -101,30 +101,46 @@ func TestEphemeralSchemaProvisioner_MultiDBEmptySchemaAndData(t *testing.T) {
 		t.Fatalf("expected init jobs running, got %+v err=%v", res2, err)
 	}
 
+	envVal := func(job *batchv1.Job, name string) string {
+		for _, e := range job.Spec.Template.Spec.Containers[0].Env {
+			if e.Name == name {
+				return e.Value
+			}
+		}
+		return ""
+	}
+
 	schemaJob := &batchv1.Job{}
 	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-pg-init-mr-ephem-core"}, schemaJob); err != nil {
 		t.Fatalf("get schema init job: %v", err)
 	}
 	schemaCmd := schemaJob.Spec.Template.Spec.Containers[0].Command[2]
-	if !strings.Contains(schemaCmd, "pg_dump") || !strings.Contains(schemaCmd, "--schema-only") {
-		t.Fatalf("expected pg_dump --schema-only in schema init job, got: %s", schemaCmd)
+	if !strings.Contains(schemaCmd, "pg_dump") || !strings.Contains(schemaCmd, "--schema-only") ||
+		envVal(schemaJob, "KLADOS_COPY_MODE") != "schema" || envVal(schemaJob, "KLADOS_DB_NAME") != "core_db" {
+		t.Fatalf("expected pg_dump --schema-only and KLADOS_COPY_MODE=schema, got env=%+v cmd=%s", schemaJob.Spec.Template.Spec.Containers[0].Env, schemaCmd)
+	}
+	if !strings.Contains(schemaCmd, "__init") || !strings.Contains(schemaCmd, "RENAME TO") {
+		t.Fatalf("expected atomic __init staging DB + RENAME TO (P15), got: %s", schemaCmd)
+	}
+	if !strings.Contains(schemaCmd, "_prisma_migrations") || !strings.Contains(schemaCmd, "KLADOS_MIGRATION_TABLES") {
+		t.Fatalf("expected migration history table preservation in schema mode (P16), got: %s", schemaCmd)
 	}
 
 	emptyJob := &batchv1.Job{}
 	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-pg-init-mr-ephem-insights"}, emptyJob); err != nil {
 		t.Fatalf("get empty init job: %v", err)
 	}
-	if strings.Contains(emptyJob.Spec.Template.Spec.Containers[0].Command[2], "pg_dump") {
-		t.Fatalf("expected no pg_dump in empty copyMode")
+	if envVal(emptyJob, "KLADOS_COPY_MODE") != "empty" {
+		t.Fatalf("expected KLADOS_COPY_MODE=empty in empty copyMode, got %q", envVal(emptyJob, "KLADOS_COPY_MODE"))
 	}
 
 	seedJob := &batchv1.Job{}
 	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-pg-init-mr-ephem-seed"}, seedJob); err != nil {
 		t.Fatalf("get seed init job: %v", err)
 	}
-	seedCmd := seedJob.Spec.Template.Spec.Containers[0].Command[2]
-	if !strings.Contains(seedCmd, `-t "tenants"`) || !strings.Contains(seedCmd, `-t "plans"`) {
-		t.Fatalf("expected selective seed tables in data copyMode, got: %s", seedCmd)
+	if envVal(seedJob, "KLADOS_COPY_MODE") != "data" || envVal(seedJob, "KLADOS_SEED_TABLES") != "tenants,plans" {
+		t.Fatalf("expected KLADOS_COPY_MODE=data and KLADOS_SEED_TABLES='tenants,plans', got mode=%q tables=%q",
+			envVal(seedJob, "KLADOS_COPY_MODE"), envVal(seedJob, "KLADOS_SEED_TABLES"))
 	}
 
 	// Mark all 3 init Jobs succeeded.
