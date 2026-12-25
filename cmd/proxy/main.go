@@ -18,6 +18,7 @@ import (
 
 	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
 	"github.com/spichen/klados/internal/proxy"
+	"github.com/spichen/klados/internal/version"
 )
 
 func main() {
@@ -66,7 +67,7 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("starting klados-proxy on %s (*.%s -> %s host=%s)", listenAddr, proxyBaseDomain, upstreamURL, upstreamHost)
+		log.Printf("starting klados-proxy %s on %s (*.%s -> %s host=%s)", version.String(), listenAddr, proxyBaseDomain, upstreamURL, upstreamHost)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("klados-proxy listen error: %v", err)
 		}

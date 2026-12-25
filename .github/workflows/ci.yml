@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25"
+          go-version-file: go.mod
       - name: Vet
         run: go vet ./...
       - name: Test
@@ -21,3 +21,4 @@ jobs:
         run: |
           go build -o bin/klados-operator ./cmd/manager
           go build -o bin/klados ./cmd/klados
+          go build -o bin/klados-proxy ./cmd/proxy

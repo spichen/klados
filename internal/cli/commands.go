@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
+	"github.com/spichen/klados/internal/version"
 )
 
 func newStatusCmd(gf *globalFlags) *cobra.Command {
@@ -313,4 +314,21 @@ func newDownCmd(gf *globalFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&wait, "wait", false, "Wait until finalizer teardown finishes")
 	cmd.Flags().DurationVar(&timeout, "timeout", 3*time.Minute, "Maximum duration to wait when --wait is set")
 	return cmd
+}
+
+func newVersionCmd(gf *globalFlags) *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Print the klados CLI version",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			info := version.Get()
+			if gf.asJSON {
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetIndent("", "  ")
+				return enc.Encode(info)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "klados %s\n", version.String())
+			return nil
+		},
+	}
 }

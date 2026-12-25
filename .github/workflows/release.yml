@@ -1,18 +1,196 @@
-name: Release
+name: Build, Publish & Release
 
 on:
   push:
     branches: [main]
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version to tag and publish (e.g. v0.1.0 or 0.1.0). Leave empty to only build and push dev images."
+        required: false
+        type: string
+        default: ""
+      prerelease:
+        description: "Mark GitHub Release as a pre-release (auto-enabled if version contains a hyphen, e.g. v0.1.0-rc.1)"
+        required: false
+        type: boolean
+        default: false
+      draft:
+        description: "Create GitHub Release as a draft (skips updating :latest tags and OCI Helm push)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
   packages: write
 
+concurrency:
+  group: release-${{ github.ref }}-${{ inputs.version || 'branch' }}
+  cancel-in-progress: false
+
 jobs:
-  docker:
+  prepare:
+    name: Resolve release metadata
     runs-on: ubuntu-latest
+    outputs:
+      is_release: ${{ steps.meta.outputs.is_release }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      major_minor: ${{ steps.meta.outputs.major_minor }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      draft: ${{ steps.meta.outputs.draft }}
+      commit: ${{ steps.meta.outputs.commit }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      date: ${{ steps.meta.outputs.date }}
+      repo_lower: ${{ steps.meta.outputs.repo_lower }}
+      owner_lower: ${{ steps.meta.outputs.owner_lower }}
+      branch_slug: ${{ steps.meta.outputs.branch_slug }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate and compute release metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF: ${{ github.ref }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          REPO_LOWER="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          OWNER_LOWER="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          BRANCH_SLUG="$(printf '%s' "${GITHUB_REF_NAME}" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g; s/^-+|-+$//g')"
+
+          IS_RELEASE="false"
+          TAG=""
+          VERSION="dev-${SHORT_SHA}"
+          MAJOR_MINOR=""
+          PRERELEASE="false"
+          DRAFT="false"
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            IS_RELEASE="true"
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ "${EVENT_NAME}" == "workflow_dispatch" && -n "${INPUT_VERSION}" ]]; then
+            IS_RELEASE="true"
+            TAG="${INPUT_VERSION}"
+            if [[ "${TAG}" != v* ]]; then
+              TAG="v${TAG}"
+            fi
+          fi
+
+          if [[ "${IS_RELEASE}" == "true" ]]; then
+            SEMVER_REGEX='^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$'
+            if [[ ! "${TAG}" =~ ${SEMVER_REGEX} ]]; then
+              echo "::error::Invalid release version '${TAG}'. Expected semantic version like v0.1.0 or v0.1.0-rc.1."
+              exit 1
+            fi
+
+            MAJOR="${BASH_REMATCH[1]}"
+            MINOR="${BASH_REMATCH[2]}"
+            PRERELEASE_SUFFIX="${BASH_REMATCH[4]}"
+            VERSION="${TAG#v}"
+            MAJOR_MINOR="${MAJOR}.${MINOR}"
+
+            if [[ -n "${PRERELEASE_SUFFIX}" || "${INPUT_PRERELEASE}" == "true" ]]; then
+              PRERELEASE="true"
+            fi
+            if [[ "${INPUT_DRAFT}" == "true" ]]; then
+              DRAFT="true"
+            fi
+
+            if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+              if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+                echo "::error::Tag '${TAG}' already exists on origin. Choose a new version."
+                exit 1
+              fi
+            fi
+          fi
+
+          {
+            echo "is_release=${IS_RELEASE}"
+            echo "tag=${TAG}"
+            echo "version=${VERSION}"
+            echo "major_minor=${MAJOR_MINOR}"
+            echo "prerelease=${PRERELEASE}"
+            echo "draft=${DRAFT}"
+            echo "commit=${GITHUB_SHA}"
+            echo "short_sha=${SHORT_SHA}"
+            echo "date=${BUILD_DATE}"
+            echo "repo_lower=${REPO_LOWER}"
+            echo "owner_lower=${OWNER_LOWER}"
+            echo "branch_slug=${BRANCH_SLUG}"
+          } >> "${GITHUB_OUTPUT}"
+
+          echo "is_release=${IS_RELEASE} tag=${TAG} version=${VERSION} prerelease=${PRERELEASE} draft=${DRAFT}"
+
+  verify:
+    name: Vet, test & lint
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: azure/setup-helm@v4
+
+      - name: Go vet
+        run: go vet ./...
+
+      - name: Go test
+        run: go test -v -race ./...
+
+      - name: Verify all binaries build
+        run: |
+          go build -o /tmp/klados-operator ./cmd/manager
+          go build -o /tmp/klados ./cmd/klados
+          go build -o /tmp/klados-proxy ./cmd/proxy
+
+      - name: Lint and template Helm chart
+        run: |
+          helm lint charts/klados
+          helm template klados charts/klados >/dev/null
+          helm template klados charts/klados \
+            --set proxy.enabled=true \
+            --set proxy.proxyBaseDomain=preview.staging.example.com \
+            --set proxy.upstreamURL=http://gateway.staging.svc \
+            --set admissionPolicy.enabled=true >/dev/null
+
+  docker:
+    name: Build & push ${{ matrix.name }} image
+    needs: [prepare, verify]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: operator
+            dockerfile: Dockerfile
+            image_suffix: ""
+            description: "Klados Kubernetes Operator for ephemeral preview environments"
+          - name: cli
+            dockerfile: Dockerfile.cli
+            image_suffix: "-cli"
+            description: "Klados CLI container image (klados + jq + curl)"
+          - name: proxy
+            dockerfile: Dockerfile.proxy
+            image_suffix: "-proxy"
+            description: "Klados share-ingress reverse proxy and scale-to-zero waker"
     steps:
       - uses: actions/checkout@v4
 
@@ -25,109 +203,179 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=ref,event=branch
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable={{is_default_branch}}
+      - name: Compute image tags and OCI labels
+        id: docker_meta
+        env:
+          IMAGE: ghcr.io/${{ needs.prepare.outputs.repo_lower }}${{ matrix.image_suffix }}
+          IS_RELEASE: ${{ needs.prepare.outputs.is_release }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          MAJOR_MINOR: ${{ needs.prepare.outputs.major_minor }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          DRAFT: ${{ needs.prepare.outputs.draft }}
+          BRANCH_SLUG: ${{ needs.prepare.outputs.branch_slug }}
+          SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          BUILD_DATE: ${{ needs.prepare.outputs.date }}
+          IS_DEFAULT_BRANCH: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+          DESCRIPTION: ${{ matrix.description }}
+          REPO_URL: https://github.com/${{ github.repository }}
+        run: |
+          set -euo pipefail
 
-      - name: Build and push operator image
+          TAGS=()
+          if [[ "${IS_RELEASE}" == "true" ]]; then
+            TAGS+=("${IMAGE}:${TAG}")
+            TAGS+=("${IMAGE}:${VERSION}")
+            if [[ "${PRERELEASE}" != "true" && "${DRAFT}" != "true" ]]; then
+              TAGS+=("${IMAGE}:v${MAJOR_MINOR}")
+              TAGS+=("${IMAGE}:${MAJOR_MINOR}")
+              TAGS+=("${IMAGE}:latest")
+            fi
+          else
+            TAGS+=("${IMAGE}:${BRANCH_SLUG}")
+            TAGS+=("${IMAGE}:sha-${SHORT_SHA}")
+            if [[ "${IS_DEFAULT_BRANCH}" == "true" ]]; then
+              TAGS+=("${IMAGE}:latest")
+            fi
+          fi
+
+          {
+            echo "tags<<EOF"
+            printf '%s\n' "${TAGS[@]}"
+            echo "EOF"
+            echo "labels<<EOF"
+            echo "org.opencontainers.image.title=klados-${{ matrix.name }}"
+            echo "org.opencontainers.image.description=${DESCRIPTION}"
+            echo "org.opencontainers.image.source=${REPO_URL}"
+            echo "org.opencontainers.image.url=${REPO_URL}"
+            echo "org.opencontainers.image.revision=${COMMIT}"
+            echo "org.opencontainers.image.version=${TAG:-${VERSION}}"
+            echo "org.opencontainers.image.created=${BUILD_DATE}"
+            echo "org.opencontainers.image.licenses=Apache-2.0"
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Build and push multi-arch image
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: Dockerfile
+          file: ${{ matrix.dockerfile }}
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: ${{ steps.docker_meta.outputs.tags }}
+          labels: ${{ steps.docker_meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ needs.prepare.outputs.tag || needs.prepare.outputs.version }}
+            COMMIT=${{ needs.prepare.outputs.commit }}
+            DATE=${{ needs.prepare.outputs.date }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
 
-      - id: meta-cli
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository }}-cli
-          tags: |
-            type=ref,event=branch
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable={{is_default_branch}}
-
-      - name: Build and push CLI CI image (klados + jq)
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: Dockerfile.cli
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta-cli.outputs.tags }}
-          labels: ${{ steps.meta-cli.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - id: meta-proxy
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository }}-proxy
-          tags: |
-            type=ref,event=branch
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable={{is_default_branch}}
-
-      - name: Build and push klados-proxy (share-ingress) image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: Dockerfile.proxy
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta-proxy.outputs.tags }}
-          labels: ${{ steps.meta-proxy.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-  release-assets:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [docker]
+  release:
+    name: Publish CLI, Helm chart & GitHub Release
+    if: needs.prepare.outputs.is_release == 'true'
+    needs: [prepare, verify, docker]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25"
+          go-version-file: go.mod
 
-      - name: Build CLI release archives
+      - uses: azure/setup-helm@v4
+
+      - name: Build cross-platform CLI archives and install manifest
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          BUILD_DATE: ${{ needs.prepare.outputs.date }}
+          REPO_LOWER: ${{ needs.prepare.outputs.repo_lower }}
         run: |
+          set -euo pipefail
           mkdir -p dist
+
+          LDFLAGS="-s -w -X github.com/spichen/klados/internal/version.Version=${TAG} -X github.com/spichen/klados/internal/version.Commit=${COMMIT} -X github.com/spichen/klados/internal/version.Date=${BUILD_DATE}"
+
           for pair in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64"; do
-            set -- $pair
-            GOOS=$1 GOARCH=$2 CGO_ENABLED=0 go build -ldflags="-s -w" -o dist/klados ./cmd/klados
+            set -- ${pair}
+            GOOS=$1 GOARCH=$2 CGO_ENABLED=0 go build -trimpath -ldflags="${LDFLAGS}" -o dist/klados ./cmd/klados
             tar -C dist -czf "dist/klados_${1}_${2}.tar.gz" klados
             rm -f dist/klados
           done
-          KLADOS_IMAGE="ghcr.io/${{ github.repository }}:${{ github.ref_name }}" \
-            ./scripts/generate-install-manifest.sh dist/install.yaml
-          (cd dist && sha256sum klados_*.tar.gz install.yaml > checksums.txt)
 
-      - name: Package & push OCI Helm chart
-        uses: azure/setup-helm@v4
-      - run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
-          helm package charts/klados --version "${VERSION}" --app-version "${VERSION}" --destination dist
-          helm push "dist/klados-${VERSION}.tgz" "oci://ghcr.io/${{ github.repository_owner }}/charts"
+          for arch in amd64 arm64; do
+            GOOS=windows GOARCH=${arch} CGO_ENABLED=0 go build -trimpath -ldflags="${LDFLAGS}" -o dist/klados.exe ./cmd/klados
+            zip -j "dist/klados_windows_${arch}.zip" dist/klados.exe
+            rm -f dist/klados.exe
+          done
+
+          KLADOS_IMAGE="ghcr.io/${REPO_LOWER}:${TAG}" \
+            ./scripts/generate-install-manifest.sh dist/install.yaml
+
+      - name: Package and publish OCI Helm chart
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          DRAFT: ${{ needs.prepare.outputs.draft }}
+          OWNER_LOWER: ${{ needs.prepare.outputs.owner_lower }}
+        run: |
+          set -euo pipefail
+          helm package charts/klados \
+            --version "${VERSION}" \
+            --app-version "${TAG}" \
+            --destination dist
+
+          if [[ "${DRAFT}" != "true" ]]; then
+            echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+            helm push "dist/klados-${VERSION}.tgz" "oci://ghcr.io/${OWNER_LOWER}/charts"
+          else
+            echo "Draft release enabled; skipping OCI Helm chart push."
+          fi
+
+      - name: Generate SHA256 checksums
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum klados_*.tar.gz klados_*.zip install.yaml klados-*.tgz > checksums.txt)
+          cat dist/checksums.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Klados ${{ needs.prepare.outputs.tag }}
+          draft: ${{ needs.prepare.outputs.draft == 'true' }}
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
           generate_release_notes: true
+          body: |
+            ## Installation
+
+            ### CLI (`klados`)
+            ```bash
+            curl -fsSL https://klados.io/install.sh | sh -s -- --version ${{ needs.prepare.outputs.tag }}
+            ```
+
+            ### Kubernetes Operator (single manifest)
+            ```bash
+            kubectl apply -f https://github.com/${{ github.repository }}/releases/download/${{ needs.prepare.outputs.tag }}/install.yaml
+            ```
+
+            ### Helm (OCI)
+            ```bash
+            helm upgrade --install klados oci://ghcr.io/${{ needs.prepare.outputs.owner_lower }}/charts/klados \
+              --version ${{ needs.prepare.outputs.version }} \
+              --namespace klados-system --create-namespace
+            ```
+
+            ### Container Images
+            - Operator: `ghcr.io/${{ needs.prepare.outputs.repo_lower }}:${{ needs.prepare.outputs.tag }}`
+            - CLI: `ghcr.io/${{ needs.prepare.outputs.repo_lower }}-cli:${{ needs.prepare.outputs.tag }}`
+            - Proxy: `ghcr.io/${{ needs.prepare.outputs.repo_lower }}-proxy:${{ needs.prepare.outputs.tag }}`
           files: |
             dist/klados_*.tar.gz
+            dist/klados_*.zip
             dist/install.yaml
+            dist/klados-*.tgz
             dist/checksums.txt

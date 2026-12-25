@@ -22,6 +22,7 @@ import (
 	"github.com/spichen/klados/internal/controller"
 	"github.com/spichen/klados/internal/poddefaults"
 	"github.com/spichen/klados/internal/redis"
+	"github.com/spichen/klados/internal/version"
 )
 
 var (
@@ -152,7 +153,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	setupLog.Info("starting klados manager", "leaderElection", enableLeaderElection, "watchNamespace", watchNamespace)
+	setupLog.Info("starting klados manager", "version", version.Version, "commit", version.Commit, "date", version.Date, "leaderElection", enableLeaderElection, "watchNamespace", watchNamespace)
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)

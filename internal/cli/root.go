@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
+	"github.com/spichen/klados/internal/version"
 )
 
 // PreviewSummary is the structured output designed for both humans and AI coding agents.
@@ -197,9 +198,10 @@ func NewRootCmd() *cobra.Command {
 	gf := &globalFlags{}
 
 	rootCmd := &cobra.Command{
-		Use:   "klados",
-		Short: "Deploy, inspect, and tear down ephemeral PreviewEnvironments",
-		Long:  "klados is a fast CLI for developers and AI coding agents to manage Klados PreviewEnvironment resources.",
+		Use:     "klados",
+		Short:   "Deploy, inspect, and tear down ephemeral PreviewEnvironments",
+		Long:    "klados is a fast CLI for developers and AI coding agents to manage Klados PreviewEnvironment resources.",
+		Version: version.String(),
 	}
 
 	rootCmd.PersistentFlags().StringVarP(&gf.namespace, "namespace", "n", "staging", "Kubernetes namespace for PreviewEnvironment resources")
@@ -213,6 +215,7 @@ func NewRootCmd() *cobra.Command {
 		newLogsCmd(gf),
 		newRenewCmd(gf),
 		newDownCmd(gf),
+		newVersionCmd(gf),
 	)
 
 	return rootCmd

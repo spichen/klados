@@ -221,7 +221,7 @@ spec:
                     useBaggage:
                       type: boolean
                       default: false
-                      description: Match and propagate preview token via W3C baggage header (baggage: klados-preview=<token>).
+                      description: "Match and propagate preview token via W3C baggage header (baggage: klados-preview=<token>)."
                     baggageKey:
                       type: string
                       default: klados-preview
