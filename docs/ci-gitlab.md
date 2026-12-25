@@ -1,6 +1,8 @@
 # GitLab CI integration
 
-Integrate Klados with GitLab Merge Request pipelines and Dynamic Environments—using either the drop-in Nx monorepo template or a standalone single-service pipeline, with automatic `on_stop` and `auto_stop_in` teardown.
+Deploy isolated preview environments on every GitLab Merge Request with GitLab Dynamic Environments (`dotenv` `PREVIEW_URL`) and automatic `on_stop` and `auto_stop_in` teardown.
+
+> Deploying from a monorepo or Nx workspace? See the dedicated [Monorepo guide](monorepo.md) and [Nx guide](monorepo-nx.md).
 
 ---
 
@@ -11,47 +13,14 @@ Configure the following in **Settings → CI/CD → Variables** (mark `PREVIEW_K
 | Variable | Required | Description |
 | --- | --- | --- |
 | `PREVIEW_KUBECONFIG` | Yes | Base64-encoded kubeconfig bound to the least-privilege `klados-agent` Role (see [config/rbac/rbac.yaml](../config/rbac/rbac.yaml)). |
-| `BASE_DOMAIN` / `PROXY_DOMAIN` | Yes | Wildcard domain for Gateway API subdomain routes (`staging.example.com`) or `klados-proxy` (`preview.example.com`). |
+| `PROXY_DOMAIN` / `BASE_DOMAIN` | Yes | Wildcard domain for `klados-proxy` (`preview.example.com`) or Gateway API subdomain routes (`staging.example.com`). |
 | `PG_CLUSTER` | Optional | CloudNativePG `Cluster` name in `PREVIEW_NAMESPACE` (for example, `staging-pg`). |
-| `APP_DEPLOYMENTS_MAP` | Optional | JSON map translating Nx project names to one or more Kubernetes Deployments, routes, and mesh flags. |
 
 ---
 
-## Option 1: Drop-in Nx monorepo template
+## Complete merge request pipeline
 
-Klados provides a ready-to-use GitLab CI template at [deploy/gitlab/.gitlab-ci.preview.yml](../deploy/gitlab/.gitlab-ci.preview.yml):
-
-```yaml
-include:
-  - local: 'deploy/gitlab/.gitlab-ci.preview.yml'
-
-variables:
-  PREVIEW_NAMESPACE: "staging"
-  BASE_DOMAIN: "staging.example.com"
-  PG_CLUSTER: "staging-pg"
-  PG_MODE: "pg18-reflink"              # or "ephemeral-schema" / "snapshot-clone"
-  PG_TEMPLATE_DB: "staging_template"
-  REDIS_MODE: "ephemeral"
-  PREVIEW_TTL: "24h"
-  APP_DEPLOYMENTS_MAP: |
-    {
-      "core": [{"deployment": "oi-apps-core", "route": "staging-gateway-route"}],
-      "monitoring": [
-        {"deployment": "monitoring-api", "route": "staging-gateway-route"},
-        {"deployment": "monitoring-worker"}
-      ]
-    }
-```
-
-How the template works:
-
-1. `build_affected_apps` runs `npx --yes nx show projects --affected --type=app --json | jq -r '.[]'`, builds and pushes only affected images to `$CI_REGISTRY_IMAGE`, and passes `AFFECTED_APPS` via a `dotenv` artifact.
-2. `deploy_preview` runs in `ghcr.io/spichen/klados-cli:latest`, expands each affected app via `APP_DEPLOYMENTS_MAP` (or cluster-side `ServiceProfile` CRDs), executes `klados up --wait --json`, and exports `PREVIEW_URL` in `deploy.env`.
-3. `stop_preview` runs automatically via `on_stop` and `auto_stop_in: 24 hours` with `allow_failure: true` (so MR pipelines don't block) and `GIT_STRATEGY: none` (so teardown succeeds after source branch deletion).
-
----
-
-## Option 2: Standalone pipeline (single service / non-Nx)
+Add these three jobs to `.gitlab-ci.yml`:
 
 ```yaml
 stages:
@@ -137,3 +106,11 @@ stop_preview:
   script:
     - klados down "${PREVIEW_NAME}" --namespace "${PREVIEW_NAMESPACE}" --wait
 ```
+
+---
+
+## Dynamic Environments & teardown notes
+
+- **`dotenv` `PREVIEW_URL`:** Exporting `PREVIEW_URL` in `artifacts.reports.dotenv: deploy.env` populates `environment.url` dynamically and adds a **View app** button directly on the Merge Request.
+- **`allow_failure: true` on `stop_preview`:** Keeps manual stop jobs from blocking MR pipelines while still enabling manual stop and automatic teardown on merge.
+- **`GIT_STRATEGY: none`:** Ensures `stop_preview` succeeds even after the MR's source branch is deleted on merge.

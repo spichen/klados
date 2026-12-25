@@ -209,7 +209,7 @@ func TestWorkloadCloning_InitContainersVolumesConfigMapsNetworkPoliciesAnnotatio
 
 	replicas := int32(1)
 	baseCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "substrate-config", Namespace: "staging"},
+		ObjectMeta: metav1.ObjectMeta{Name: "ext-config", Namespace: "staging"},
 		Data: map[string]string{
 			"setup.yaml": "core_url: http://core:8080",
 			"keep.txt":   "untouched",
@@ -250,9 +250,9 @@ func TestWorkloadCloning_InitContainersVolumesConfigMapsNetworkPoliciesAnnotatio
 								{Name: "IAM_URL", Value: "http://iam:8080/v1"},
 							},
 							VolumeMounts: []corev1.VolumeMount{
-								{Name: "agentic-session", MountPath: "/sessions"},
+								{Name: "session-storage", MountPath: "/sessions"},
 								{Name: "shared-rwx", MountPath: "/shared", SubPath: "data"},
-								{Name: "setup-vol", MountPath: "/etc/substrate"},
+								{Name: "setup-vol", MountPath: "/etc/ext-env"},
 							},
 						},
 						{
@@ -261,9 +261,9 @@ func TestWorkloadCloning_InitContainersVolumesConfigMapsNetworkPoliciesAnnotatio
 						},
 					},
 					Volumes: []corev1.Volume{
-						{Name: "agentic-session", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "staging-sessions"}}},
+						{Name: "session-storage", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "staging-sessions"}}},
 						{Name: "shared-rwx", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "staging-rwx"}}},
-						{Name: "setup-vol", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "substrate-config"}}}},
+						{Name: "setup-vol", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "ext-config"}}}},
 					},
 				},
 			},
@@ -323,11 +323,11 @@ func TestWorkloadCloning_InitContainersVolumesConfigMapsNetworkPoliciesAnnotatio
 						{Name: "API_TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "tokens"}, Key: "api"}}},
 					},
 					VolumeOverrides: []previewv1alpha1.VolumeOverride{
-						{Name: "agentic-session", Mode: previewv1alpha1.VolumeOverrideEphemeralPVC, PVC: &previewv1alpha1.PVCVolumeOverride{Size: "2Gi"}},
+						{Name: "session-storage", Mode: previewv1alpha1.VolumeOverrideEphemeralPVC, PVC: &previewv1alpha1.PVCVolumeOverride{Size: "2Gi"}},
 						{Name: "shared-rwx", Mode: previewv1alpha1.VolumeOverrideSubPath, SubPathPrefix: "previews"},
 					},
 					ConfigMapOverrides: []previewv1alpha1.ConfigMapOverride{
-						{Name: "substrate-config", Data: map[string]string{"setup.yaml": "core_url: http://core-mr-20:8080"}},
+						{Name: "ext-config", Data: map[string]string{"setup.yaml": "core_url: http://core-mr-20:8080"}},
 					},
 				},
 				{
@@ -391,13 +391,13 @@ func TestWorkloadCloning_InitContainersVolumesConfigMapsNetworkPoliciesAnnotatio
 
 	// W2: ephemeralPVC created & bound, subPath prefixed, ConfigMap cloned & rewired!
 	if dep.Spec.Template.Spec.Volumes[0].PersistentVolumeClaim.ClaimName == "staging-sessions" {
-		t.Fatalf("expected agentic-session volume replaced with ephemeral PVC (W2)")
+		t.Fatalf("expected session-storage volume replaced with ephemeral PVC (W2)")
 	}
 	if dep.Spec.Template.Spec.Containers[0].VolumeMounts[1].SubPath != "previews/mr-20/data" {
 		t.Fatalf("expected subPath isolated to previews/mr-20/data (W2), got %q", dep.Spec.Template.Spec.Containers[0].VolumeMounts[1].SubPath)
 	}
 	clonedCMName := dep.Spec.Template.Spec.Volumes[2].ConfigMap.Name
-	if clonedCMName == "substrate-config" {
+	if clonedCMName == "ext-config" {
 		t.Fatalf("expected setup-vol ConfigMap rewired to cloned ConfigMap (W2)")
 	}
 	clonedCM := &corev1.ConfigMap{}
@@ -553,8 +553,8 @@ func TestLifecycle_ServiceRemovalCleanupStatefulSetHooksPolicyAndSafety(t *testi
 				{TargetService: "web", Image: "ghcr.io/myorg/web:mr-30"},
 			},
 			Hooks: &previewv1alpha1.HooksSpec{
-				PreProvision: []previewv1alpha1.HookJobSpec{{Name: "substrate-up", Image: "ghcr.io/myorg/cli:1"}},
-				PostTeardown: []previewv1alpha1.HookJobSpec{{Name: "substrate-down", Image: "ghcr.io/myorg/cli:1"}},
+				PreProvision: []previewv1alpha1.HookJobSpec{{Name: "ext-up", Image: "ghcr.io/myorg/cli:1"}},
+				PostTeardown: []previewv1alpha1.HookJobSpec{{Name: "ext-down", Image: "ghcr.io/myorg/cli:1"}},
 			},
 		},
 	}
@@ -579,7 +579,7 @@ func TestLifecycle_ServiceRemovalCleanupStatefulSetHooksPolicyAndSafety(t *testi
 
 	// Mark preProvision hook succeeded.
 	preJob := &batchv1.Job{}
-	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-hook-pre-mr-30-substrate-up"}, preJob); err != nil {
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-hook-pre-mr-30-ext-up"}, preJob); err != nil {
 		t.Fatalf("get preProvision hook job: %v", err)
 	}
 	preJob.Status.Succeeded = 1
@@ -662,7 +662,7 @@ func TestLifecycle_ServiceRemovalCleanupStatefulSetHooksPolicyAndSafety(t *testi
 		t.Fatalf("expected requeue waiting for postTeardown hook (X1), res=%+v err=%v", res, err)
 	}
 	postJob := &batchv1.Job{}
-	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-hook-post-mr-30-substrate-down"}, postJob); err != nil {
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-hook-post-mr-30-ext-down"}, postJob); err != nil {
 		t.Fatalf("get postTeardown hook job: %v", err)
 	}
 	postJob.Status.Succeeded = 1
@@ -700,7 +700,7 @@ func TestStatefulSet_HeadlessServicePVCRetentionAndVolumeOverride(t *testing.T) 
 						{
 							Name:  "collector",
 							Image: "ghcr.io/org/collector:staging",
-							Env:   []corev1.EnvVar{{Name: "ATESPACE", Value: "staging"}},
+							Env:   []corev1.EnvVar{{Name: "APP_NAMESPACE", Value: "staging"}},
 						},
 					},
 					Volumes: []corev1.Volume{
@@ -731,7 +731,7 @@ func TestStatefulSet_HeadlessServicePVCRetentionAndVolumeOverride(t *testing.T) 
 				{
 					TargetService: "agent-trace-collector",
 					Image:         "ghcr.io/org/collector:mr-70",
-					EnvOverrides:  []previewv1alpha1.EnvVarOverride{{Name: "ATESPACE", Value: "prev-$(PREVIEW_ID)"}},
+					EnvOverrides:  []previewv1alpha1.EnvVarOverride{{Name: "APP_NAMESPACE", Value: "prev-$(PREVIEW_ID)"}},
 					VolumeOverrides: []previewv1alpha1.VolumeOverride{
 						{Name: "scratch-vol", Mode: previewv1alpha1.VolumeOverrideEmptyDir},
 					},
@@ -759,7 +759,7 @@ func TestStatefulSet_HeadlessServicePVCRetentionAndVolumeOverride(t *testing.T) 
 	}
 
 	// Verify StatefulSet has PersistentVolumeClaimRetentionPolicy=Delete, 1 remaining VCT ("wal-data"),
-	// and PREVIEW_ID prepended at index 0 so $(PREVIEW_ID) works in ATESPACE!
+	// and PREVIEW_ID prepended at index 0 so $(PREVIEW_ID) works in APP_NAMESPACE!
 	prevSts := &appsv1.StatefulSet{}
 	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "agent-trace-collector-mr-70"}, prevSts); err != nil {
 		t.Fatalf("get preview StatefulSet: %v", err)

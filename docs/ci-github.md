@@ -160,48 +160,9 @@ jobs:
 
 ---
 
-## Multi-service & monorepo swaps
+## Monorepos & Nx
 
-Use path filtering (such as `dorny/paths-filter@v3`) or Nx affected detection to build only changed services and pass repeatable `--swap` flags to a single `klados up` call:
-
-```yaml
-- name: Detect changed services
-  uses: dorny/paths-filter@v3
-  id: changes
-  with:
-    filters: |
-      api:
-        - 'services/api/**'
-      billing:
-        - 'services/billing/**'
-      web:
-        - 'apps/web/**'
-
-- name: Build changed images and assemble --swap flags
-  id: build
-  run: |
-    SWAPS=""
-    TAG="pr-${{ github.event.pull_request.number }}-${{ github.sha }}"
-    if [ "${{ steps.changes.outputs.api }}" = "true" ]; then
-      IMG="ghcr.io/${{ github.repository }}/api:${TAG}"
-      docker build -f services/api/Dockerfile -t "${IMG}" .
-      docker push "${IMG}"
-      SWAPS="${SWAPS} --swap api-service=${IMG}"
-    fi
-    if [ "${{ steps.changes.outputs.billing }}" = "true" ]; then
-      IMG="ghcr.io/${{ github.repository }}/billing:${TAG}"
-      docker build -f services/billing/Dockerfile -t "${IMG}" .
-      docker push "${IMG}"
-      SWAPS="${SWAPS} --swap billing-service=${IMG},mesh=true"
-    fi
-    if [ "${{ steps.changes.outputs.web }}" = "true" ]; then
-      IMG="ghcr.io/${{ github.repository }}/web:${TAG}"
-      docker build -f apps/web/Dockerfile -t "${IMG}" .
-      docker push "${IMG}"
-      SWAPS="${SWAPS} --swap web-app=${IMG}"
-    fi
-    echo "swaps=${SWAPS}" >> "$GITHUB_OUTPUT"
-```
+For multi-service monorepo path filtering and Nx affected workflows, see the dedicated [Monorepo guide](monorepo.md) and [Nx guide](monorepo-nx.md).
 
 ---
 

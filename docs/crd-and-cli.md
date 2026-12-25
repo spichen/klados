@@ -177,9 +177,10 @@ klados version
 
 ---
 
-## CI/CD integration
+## CI/CD & monorepo integration
 
-See the dedicated CI/CD guides:
+See the dedicated integration guides:
 
-- [GitHub Actions](ci-github.md) — Pull request workflows, GHCR builds, sticky PR comments, GitHub Environments, and monorepo path filtering.
-- [GitLab CI](ci-gitlab.md) — Nx monorepo template ([deploy/gitlab/.gitlab-ci.preview.yml](../deploy/gitlab/.gitlab-ci.preview.yml)), standalone pipelines, Dynamic Environments, and `on_stop` teardown.
+- [GitHub Actions](ci-github.md) — Pull request workflows, GHCR builds, sticky PR comments, and GitHub Environments.
+- [GitLab CI](ci-gitlab.md) — Merge request pipelines, Dynamic Environments, and `on_stop` teardown.
+- [Monorepo](monorepo.md) & [Nx](monorepo-nx.md) — Multi-service path filtering, Nx `--affected` detection, and the drop-in GitLab CI template ([deploy/gitlab/.gitlab-ci.preview.yml](../deploy/gitlab/.gitlab-ci.preview.yml)).

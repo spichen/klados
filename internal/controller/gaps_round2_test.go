@@ -323,7 +323,7 @@ func TestGap_X3_X4_OnceHookPersistencePreCreatedPVCAndConfigMapHookOutputs(t *te
 
 	baseCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "app-cfg", Namespace: "staging"},
-		Data:       map[string]string{"config.yaml": "substrate: default\napi: http://core:8080"},
+		Data:       map[string]string{"config.yaml": "ext_env: default\napi: http://core:8080"},
 	}
 	baseDeploy := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: "core", Namespace: "staging"},
@@ -357,7 +357,7 @@ func TestGap_X3_X4_OnceHookPersistencePreCreatedPVCAndConfigMapHookOutputs(t *te
 				{Name: "session-data", Mode: previewv1alpha1.VolumeOverrideEphemeralPVC, PVC: &previewv1alpha1.PVCVolumeOverride{Size: "2Gi"}},
 			},
 			ConfigMapOverrides: []previewv1alpha1.ConfigMapOverride{
-				{Name: "app-cfg", Data: map[string]string{"config.yaml": "substrate: {{.HookOutput.SUBSTRATE_URL}}\napi: http://core:8080"}},
+				{Name: "app-cfg", Data: map[string]string{"config.yaml": "ext_env: {{.HookOutput.EXT_ENV_URL}}\napi: http://core:8080"}},
 			},
 			Hooks: &previewv1alpha1.HooksSpec{
 				PreProvision: []previewv1alpha1.HookJobSpec{
@@ -397,28 +397,28 @@ func TestGap_X3_X4_OnceHookPersistencePreCreatedPVCAndConfigMapHookOutputs(t *te
 		t.Fatalf("expected KLADOS_PVC_SESSION_DATA=%s on hook job (X4), got %+v", pvcName, hookJob.Spec.Template.Spec.Containers[0].Env)
 	}
 
-	// Mark hook succeeded with dynamic output SUBSTRATE_URL.
+	// Mark hook succeeded with dynamic output EXT_ENV_URL.
 	hookJob.Status.Succeeded = 1
 	_ = c.Status().Update(ctx, hookJob)
 	_ = c.Create(ctx, &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "hook-pod-1", Namespace: "staging", Labels: map[string]string{"job-name": hookJob.Name}},
 		Status: corev1.PodStatus{
 			ContainerStatuses: []corev1.ContainerStatus{
-				{Name: "hook", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: "SUBSTRATE_URL=https://sub.pr-hooks.internal"}}},
+				{Name: "hook", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Message: "EXT_ENV_URL=https://sub.pr-hooks.internal"}}},
 			},
 		},
 	})
 
 	_, _ = r.Reconcile(ctx, req)
 
-	// Verify ConfigMap received BOTH {{.HookOutput.SUBSTRATE_URL}} (X4) AND rewritten http://core-pr-hooks:8080 (R5)!
+	// Verify ConfigMap received BOTH {{.HookOutput.EXT_ENV_URL}} (X4) AND rewritten http://core-pr-hooks:8080 (R5)!
 	clonedCMName := safeResourceName("app-cfg", "core", "pr-hooks")
 	clonedCM := &corev1.ConfigMap{}
 	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: clonedCMName}, clonedCM); err != nil {
 		t.Fatalf("get cloned configmap: %v", err)
 	}
 	cfgYaml := clonedCM.Data["config.yaml"]
-	if !strings.Contains(cfgYaml, "substrate: https://sub.pr-hooks.internal") {
+	if !strings.Contains(cfgYaml, "ext_env: https://sub.pr-hooks.internal") {
 		t.Fatalf("expected HookOutput rendered in ConfigMap (X4), got: %q", cfgYaml)
 	}
 	if !strings.Contains(cfgYaml, "api: http://core-pr-hooks:8080") {
@@ -444,7 +444,7 @@ func TestGap_X3_X4_OnceHookPersistencePreCreatedPVCAndConfigMapHookOutputs(t *te
 	}
 	// And ConfigMap STILL has the persisted hook output value!
 	_ = c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: clonedCMName}, clonedCM)
-	if !strings.Contains(clonedCM.Data["config.yaml"], "substrate: https://sub.pr-hooks.internal") {
+	if !strings.Contains(clonedCM.Data["config.yaml"], "ext_env: https://sub.pr-hooks.internal") {
 		t.Fatalf("expected persisted HookOutput retained after Job TTL deletion, got: %q", clonedCM.Data["config.yaml"])
 	}
 }

@@ -72,6 +72,7 @@ In-repo Markdown guides:
 - [Zero-Code Service Integration](docs/zero-code-integration.md)
 - [GitHub Actions CI Integration](docs/ci-github.md)
 - [GitLab CI Integration](docs/ci-gitlab.md)
+- [Monorepo & Nx Integration](docs/monorepo.md)
 - [CRDs & CLI Reference](docs/crd-and-cli.md)
 
 ## License

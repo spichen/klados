@@ -67,6 +67,12 @@
         </div>
 
         <div class="sidebar-group">
+          <div class="sidebar-title">Monorepo</div>
+          <a class="sidebar-link" href="monorepo.html">Overview</a>
+          <a class="sidebar-link" href="monorepo-nx.html">Nx</a>
+        </div>
+
+        <div class="sidebar-group">
           <div class="sidebar-title">Reference</div>
           <a class="sidebar-link" href="reference.html">CRDs &amp; CLI reference</a>
         </div>
@@ -300,80 +306,6 @@ jobs:
         </div>
       </section>
 
-      <!-- Multi-service & Monorepo -->
-      <section id="monorepo" class="docs-section">
-        <h2>Multi-service &amp; monorepo pull requests</h2>
-        <p>
-          In a monorepo, use path filtering (for example, <code>dorny/paths-filter@v3</code> or <code>nx show projects --affected</code>) to build only the services modified by the PR and pass repeatable <code>--swap</code> flags to a single <code>klados up</code> invocation. Unchanged services automatically stay on the shared baseline:
-        </p>
-
-        <div class="terminal">
-          <div class="terminal-bar">
-            <span>Swapping only changed services in a GitHub Actions monorepo</span>
-            <button class="copy-btn" type="button">Copy</button>
-          </div>
-          <pre>      - name: Detect changed services
-        uses: dorny/paths-filter@v3
-        id: changes
-        with:
-          filters: |
-            api:
-              - 'services/api/**'
-              - 'packages/shared/**'
-            billing:
-              - 'services/billing/**'
-            web:
-              - 'apps/web/**'
-
-      - name: Build changed images and assemble --swap flags
-        id: build
-        run: |
-          SWAPS=""
-          TAG="pr-${{ github.event.pull_request.number }}-${{ github.sha }}"
-
-          if [ "${{ steps.changes.outputs.api }}" = "true" ]; then
-            IMG="ghcr.io/${{ github.repository }}/api:${TAG}"
-            docker build -f services/api/Dockerfile -t "${IMG}" .
-            docker push "${IMG}"
-            SWAPS="${SWAPS} --swap api-service=${IMG}"
-          fi
-
-          if [ "${{ steps.changes.outputs.billing }}" = "true" ]; then
-            IMG="ghcr.io/${{ github.repository }}/billing:${TAG}"
-            docker build -f services/billing/Dockerfile -t "${IMG}" .
-            docker push "${IMG}"
-            SWAPS="${SWAPS} --swap billing-service=${IMG},mesh=true"
-          fi
-
-          if [ "${{ steps.changes.outputs.web }}" = "true" ]; then
-            IMG="ghcr.io/${{ github.repository }}/web:${TAG}"
-            docker build -f apps/web/Dockerfile -t "${IMG}" .
-            docker push "${IMG}"
-            SWAPS="${SWAPS} --swap web-app=${IMG}"
-          fi
-
-          echo "swaps=${SWAPS}" &gt;&gt; "$GITHUB_OUTPUT"
-
-      - name: Deploy multi-service preview
-        if: steps.build.outputs.swaps != ''
-        run: |
-          # shellcheck disable=SC2086
-          klados up "pr-${{ github.event.pull_request.number }}" \
-            --namespace "${PREVIEW_NAMESPACE}" \
-            ${{ steps.build.outputs.swaps }} \
-            --routing-mode proxy \
-            --proxy-domain "${PROXY_DOMAIN}" \
-            --baggage --random-header \
-            --pg-cluster "${PG_CLUSTER}" --pg-mode ephemeral-schema \
-            --redis-mode ephemeral --idle-sleep-after 30m \
-            --wait --json</pre>
-        </div>
-
-        <div class="callout">
-          <strong>Using <code>ServiceProfile</code> in monorepos:</strong> If your platform team defines cluster-side <code>ServiceProfile</code> resources (such as <code>api</code>, <code>billing</code>, and <code>web</code>), CI only needs to pass <code>--swap &lt;profile&gt;=&lt;image&gt;</code>—route refs, mesh routing, volume overrides, and database bindings are resolved automatically in the cluster.
-        </div>
-      </section>
-
       <!-- PR Comment & Environments & Security -->
       <section id="pr-comment" class="docs-section">
         <h2>Using the CLI container image &amp; security notes</h2>
@@ -388,6 +320,10 @@ jobs:
             <strong>Sticky comments + GitHub Environments:</strong> Combining the <code>&lt;!-- klados-preview --&gt;</code> comment marker with the job's <code>environment.url</code> gives reviewers both a clean single status table in the PR timeline and GitHub's native <strong>View deployment</strong> button.
           </li>
         </ul>
+
+        <div class="callout">
+          <strong>Deploying from a monorepo or Nx workspace?</strong> See the dedicated <a href="monorepo.html">Monorepo overview</a> and <a href="monorepo-nx.html">Nx guide</a> for path filtering, affected-app detection, and multi-service <code>--swap</code> workflows.
+        </div>
       </section>
 
       <nav class="doc-pager" aria-label="Pagination">
@@ -406,7 +342,6 @@ jobs:
       <div class="docs-toc-title">On this page</div>
       <a class="docs-toc-link active" href="#prerequisites">Prerequisites &amp; secrets</a>
       <a class="docs-toc-link" href="#workflow">Complete PR workflow</a>
-      <a class="docs-toc-link" href="#monorepo">Multi-service &amp; monorepo</a>
       <a class="docs-toc-link" href="#pr-comment">Container image &amp; security</a>
     </aside>
   </div>

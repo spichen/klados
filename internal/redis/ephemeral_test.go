@@ -39,7 +39,7 @@ func TestEphemeralProvisioner_LifecycleWithAuthAndNetworkPolicy(t *testing.T) {
 			Image:         "app:mr-42",
 			Redis: &previewv1alpha1.RedisSpec{
 				Mode:            previewv1alpha1.RedisModeEphemeral,
-				EnvVarNames:     []string{"TENANT_PURGE_REDIS_URL"},
+				EnvVarNames:     []string{"JOBS_REDIS_URL"},
 				MaxMemory:       "256mb",
 				MaxMemoryPolicy: "volatile-lru",
 				ExtraArgs:       []string{"--hz", "20"},
@@ -82,7 +82,7 @@ func TestEphemeralProvisioner_LifecycleWithAuthAndNetworkPolicy(t *testing.T) {
 	if res.ServiceName != "redis-prev-mr-42" || !strings.HasPrefix(res.URL, "redis://:") || !strings.HasSuffix(res.URL, "@redis-prev-mr-42:6379/0") {
 		t.Fatalf("expected password-authenticated redis URL, got: %+v", res)
 	}
-	if res.EnvVars["REDIS_URL"] != res.URL || res.EnvVars["TENANT_PURGE_REDIS_URL"] != res.URL {
+	if res.EnvVars["REDIS_URL"] != res.URL || res.EnvVars["JOBS_REDIS_URL"] != res.URL {
 		t.Fatalf("expected multiple Redis env vars (D4), got %+v", res.EnvVars)
 	}
 

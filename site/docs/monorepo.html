@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Monorepo — Klados Documentation</title>
+  <meta name="description" content="Deploy multi-service preview environments from a monorepo: detect changed apps, swap only affected services, and map logical apps to Kubernetes workloads." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <img class="brand-mark-svg" src="../favicon.svg" width="36" height="36" alt="" aria-hidden="true" />
+        <span>klados</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../index.html" class="nav-keep">Home</a>
+        <a href="index.html" class="active nav-keep">Documentation</a>
+        <a href="ci.html">CI/CD</a>
+        <a href="../index.html#playground" class="btn btn-primary btn-sm">Live simulator</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container docs-layout docs-layout-wide">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <button id="docs-sidebar-toggle" class="docs-sidebar-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar-nav">
+        <span>Documentation menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+
+      <div id="docs-sidebar-nav" class="docs-sidebar-nav">
+        <div class="docs-search-wrap">
+          <input id="docs-search" class="docs-search" type="search" placeholder="Search all docs..." aria-label="Search all documentation" autocomplete="off" />
+          <span class="docs-search-kbd" aria-hidden="true">/</span>
+          <div id="docs-search-results" class="docs-search-results" role="region" aria-label="Search results"></div>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Getting started</div>
+          <a class="sidebar-link" href="index.html">Overview &amp; installation</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Core concepts</div>
+          <a class="sidebar-link" href="architecture.html">Architecture &amp; routing</a>
+          <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Stateful services</div>
+          <a class="sidebar-link" href="stateful-services.html">Overview</a>
+          <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
+          <a class="sidebar-link" href="redis.html">Redis</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">CI/CD integration</div>
+          <a class="sidebar-link" href="ci.html">CI overview &amp; RBAC</a>
+          <a class="sidebar-link" href="ci-github.html">GitHub Actions</a>
+          <a class="sidebar-link" href="ci-gitlab.html">GitLab CI</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Monorepo</div>
+          <a class="sidebar-link active" href="monorepo.html">Overview</a>
+          <a class="sidebar-link" href="monorepo-nx.html">Nx</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Reference</div>
+          <a class="sidebar-link" href="reference.html">CRDs &amp; CLI reference</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+        <a href="index.html">Docs</a>
+        <span aria-hidden="true">/</span>
+        <span>Monorepo</span>
+      </nav>
+
+      <h1>Monorepo previews</h1>
+      <p class="docs-lead">
+        Klados is built for multi-service monorepos: detect which apps a pull request actually changed, build only those images, and swap them together inside a single preview environment while untouched services stay shared on baseline.
+      </p>
+
+      <div class="doc-cards">
+        <a class="doc-card" href="monorepo-nx.html">
+          <span class="doc-card-kicker">Build system guide</span>
+          <span class="doc-card-title">Nx →</span>
+          <span class="doc-card-desc">Detect affected apps with <code>nx show projects --affected</code>, map Nx projects to Deployments, and use the drop-in GitLab CI template or GitHub Actions.</span>
+        </a>
+        <a class="doc-card" href="reference.html#serviceprofile">
+          <span class="doc-card-kicker">Cluster mapping</span>
+          <span class="doc-card-title">ServiceProfile CRDs →</span>
+          <span class="doc-card-desc">Map one logical monorepo app to multiple Kubernetes Deployments, routes, and locked isolation rules in the cluster.</span>
+        </a>
+      </div>
+
+      <!-- Pattern -->
+      <section id="pattern" class="docs-section">
+        <h2>How monorepo previews work</h2>
+        <ol class="step-list">
+          <li><strong>Detect changed apps:</strong> Use your monorepo tool's dependency graph (such as Nx <code>--affected</code>) or CI path filters (such as <code>dorny/paths-filter</code>) to find which deployable apps are impacted by the PR or MR—including apps that depend on a changed shared library.</li>
+          <li><strong>Build only changed images:</strong> Build and push Docker images only for those affected services, tagged with the PR/MR identifier and commit SHA.</li>
+          <li><strong>Pass repeatable <code>--swap</code> flags:</strong> Run one <code>klados up</code> command passing <code>--swap &lt;app&gt;=&lt;image&gt;</code> for every affected service. All swapped services share the preview's PostgreSQL branch, ephemeral Redis, and routing context.</li>
+          <li><strong>Leave everything else on baseline:</strong> Unchanged services are never cloned or rebuilt—preview traffic falls back to the shared baseline workloads automatically.</li>
+        </ol>
+      </section>
+
+      <!-- Mapping apps to Kubernetes workloads -->
+      <section id="mapping" class="docs-section">
+        <h2>Mapping monorepo apps to Kubernetes workloads</h2>
+        <p>
+          In many monorepos, a single logical app maps to a differently named Deployment or expands into multiple workloads (for example, an API <code>Deployment</code> plus a background worker <code>Deployment</code>). You have two options:
+        </p>
+        <ul>
+          <li>
+            <strong>Cluster-side <code>ServiceProfile</code> CRDs (recommended):</strong>
+            Platform engineers define each logical app once as a <code>ServiceProfile</code> in the baseline namespace (mapping e.g. <code>monitoring</code> to both <code>monitoring-api</code> and <code>monitoring-worker</code> with their routes, mesh flags, volume overrides, and DB bindings). CI only needs to pass <code>--swap monitoring=&lt;image&gt;</code>.
+          </li>
+          <li>
+            <strong>CI-side mapping:</strong>
+            Keep a JSON map (such as <code>APP_DEPLOYMENTS_MAP</code>) or explicit path-filter rules in your CI pipeline that expand each changed app into one or more <code>--swap &lt;deployment&gt;=&lt;image&gt;[,route=...][,mesh=true]</code> flags.
+          </li>
+        </ul>
+      </section>
+
+      <!-- Path filtering example -->
+      <section id="path-filter" class="docs-section">
+        <h2>Tool-agnostic path filtering (GitHub Actions)</h2>
+        <p>
+          If your monorepo doesn't use Nx, use path filtering (for example, <code>dorny/paths-filter@v3</code>) to build only modified services and assemble repeatable <code>--swap</code> arguments:
+        </p>
+
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>Swapping only changed services with paths-filter in GitHub Actions</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>      - name: Detect changed services
+        uses: dorny/paths-filter@v3
+        id: changes
+        with:
+          filters: |
+            api:
+              - 'services/api/**'
+              - 'packages/shared/**'
+            billing:
+              - 'services/billing/**'
+            web:
+              - 'apps/web/**'
+
+      - name: Build changed images and assemble --swap flags
+        id: build
+        run: |
+          SWAPS=""
+          TAG="pr-${{ github.event.pull_request.number }}-${{ github.sha }}"
+
+          if [ "${{ steps.changes.outputs.api }}" = "true" ]; then
+            IMG="ghcr.io/${{ github.repository }}/api:${TAG}"
+            docker build -f services/api/Dockerfile -t "${IMG}" .
+            docker push "${IMG}"
+            SWAPS="${SWAPS} --swap api-service=${IMG}"
+          fi
+
+          if [ "${{ steps.changes.outputs.billing }}" = "true" ]; then
+            IMG="ghcr.io/${{ github.repository }}/billing:${TAG}"
+            docker build -f services/billing/Dockerfile -t "${IMG}" .
+            docker push "${IMG}"
+            SWAPS="${SWAPS} --swap billing-service=${IMG},mesh=true"
+          fi
+
+          if [ "${{ steps.changes.outputs.web }}" = "true" ]; then
+            IMG="ghcr.io/${{ github.repository }}/web:${TAG}"
+            docker build -f apps/web/Dockerfile -t "${IMG}" .
+            docker push "${IMG}"
+            SWAPS="${SWAPS} --swap web-app=${IMG}"
+          fi
+
+          echo "swaps=${SWAPS}" &gt;&gt; "$GITHUB_OUTPUT"
+
+      - name: Deploy multi-service preview
+        if: steps.build.outputs.swaps != ''
+        run: |
+          # shellcheck disable=SC2086
+          klados up "pr-${{ github.event.pull_request.number }}" \
+            --namespace "${PREVIEW_NAMESPACE}" \
+            ${{ steps.build.outputs.swaps }} \
+            --routing-mode proxy \
+            --proxy-domain "${PROXY_DOMAIN}" \
+            --baggage --random-header \
+            --pg-cluster "${PG_CLUSTER}" --pg-mode ephemeral-schema \
+            --redis-mode ephemeral --idle-sleep-after 30m \
+            --wait --json</pre>
+        </div>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a class="doc-pager-link" href="ci-gitlab.html">
+          <span class="doc-pager-label">← Previous</span>
+          <span class="doc-pager-title">GitLab CI</span>
+        </a>
+        <a class="doc-pager-link doc-pager-next" href="monorepo-nx.html">
+          <span class="doc-pager-label">Next →</span>
+          <span class="doc-pager-title">Nx</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="docs-toc-title">On this page</div>
+      <a class="docs-toc-link active" href="#pattern">How it works</a>
+      <a class="docs-toc-link" href="#mapping">Workload mapping</a>
+      <a class="docs-toc-link" href="#path-filter">Path filtering example</a>
+    </aside>
+  </div>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong>Klados</strong>: Ephemeral preview environment operator for Kubernetes</span>
+      <a href="../index.html">← Back to landing page</a>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

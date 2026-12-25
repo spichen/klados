@@ -135,7 +135,7 @@ func TestAllocator_AuthTLSAndMultiEnvVars(t *testing.T) {
 	p.Spec.Redis.UsernameKey = "username"
 	p.Spec.Redis.PasswordKey = "password"
 	p.Spec.Redis.TLS = true
-	p.Spec.Redis.EnvVarNames = []string{"TENANT_PURGE_REDIS_URL"}
+	p.Spec.Redis.EnvVarNames = []string{"JOBS_REDIS_URL"}
 
 	a, err := alloc.Allocate(ctx, c, p)
 	if err != nil {
@@ -145,7 +145,7 @@ func TestAllocator_AuthTLSAndMultiEnvVars(t *testing.T) {
 	if a.URL != expectedURL {
 		t.Fatalf("expected %s, got %s", expectedURL, a.URL)
 	}
-	if a.EnvVars["REDIS_URL"] != expectedURL || a.EnvVars["TENANT_PURGE_REDIS_URL"] != expectedURL {
+	if a.EnvVars["REDIS_URL"] != expectedURL || a.EnvVars["JOBS_REDIS_URL"] != expectedURL {
 		t.Fatalf("expected both Redis env vars populated, got %+v", a.EnvVars)
 	}
 

@@ -8,7 +8,7 @@ import (
 // ServiceProfileWorkload defines one Kubernetes Deployment or StatefulSet managed as part of a ServiceProfile.
 // A single logical app (e.g. an Nx project like "monitoring" or "core") can expand into one or more workloads.
 type ServiceProfileWorkload struct {
-	// TargetService is the actual Kubernetes Deployment or StatefulSet name in the namespace (e.g. "oi-apps-core").
+	// TargetService is the actual Kubernetes Deployment or StatefulSet name in the namespace (e.g. "core-api").
 	TargetService string `json:"targetService"`
 
 	// WorkloadKind selects "Deployment" or "StatefulSet". Auto-detected when omitted.
@@ -47,11 +47,11 @@ type ServiceProfileWorkload struct {
 	// +optional
 	EnvOverrides []EnvVarOverride `json:"envOverrides,omitempty"`
 
-	// VolumeOverrides defines mandatory or default volume isolations (e.g. isolating agentic-session).
+	// VolumeOverrides defines mandatory or default volume isolations (e.g. isolating session-storage).
 	// +optional
 	VolumeOverrides []VolumeOverride `json:"volumeOverrides,omitempty"`
 
-	// ConfigMapOverrides defines mandatory or default ConfigMap overrides (e.g. Substrate setup file).
+	// ConfigMapOverrides defines mandatory or default ConfigMap overrides (e.g. external system setup file).
 	// +optional
 	ConfigMapOverrides []ConfigMapOverride `json:"configMapOverrides,omitempty"`
 
@@ -85,12 +85,12 @@ type ServiceProfileSpec struct {
 	// +optional
 	Postgres *PostgresSpec `json:"postgres,omitempty"`
 
-	// Redis defines default Redis settings (such as extra envVarNames like TENANT_PURGE_REDIS_URL)
+	// Redis defines default Redis settings (such as extra envVarNames like JOBS_REDIS_URL)
 	// automatically merged when this service is previewed.
 	// +optional
 	Redis *RedisSpec `json:"redis,omitempty"`
 
-	// Hooks defines mandatory preProvision and postTeardown Jobs (e.g. Agent Substrate teardown)
+	// Hooks defines mandatory preProvision and postTeardown Jobs (e.g. external resource teardown)
 	// automatically attached whenever this service is included in a PreviewEnvironment.
 	// +optional
 	Hooks *HooksSpec `json:"hooks,omitempty"`

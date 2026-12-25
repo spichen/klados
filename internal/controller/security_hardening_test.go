@@ -187,7 +187,7 @@ func TestSecurity_S3_LockedServiceProfileCannotBeBypassed(t *testing.T) {
 			},
 			Hooks: &previewv1alpha1.HooksSpec{
 				PostTeardown: []previewv1alpha1.HookJobSpec{
-					{Name: "substrate-cleanup", Image: "ghcr.io/myorg/substrate:1", Command: []string{"cleanup"}},
+					{Name: "ext-cleanup", Image: "ghcr.io/myorg/ext-cli:1", Command: []string{"cleanup"}},
 				},
 			},
 		},
@@ -215,7 +215,7 @@ func TestSecurity_S3_LockedServiceProfileCannotBeBypassed(t *testing.T) {
 			},
 			Hooks: &previewv1alpha1.HooksSpec{
 				PostTeardown: []previewv1alpha1.HookJobSpec{
-					{Name: "substrate-cleanup", Image: "ghcr.io/myorg/noop:1", Command: []string{"true"}},
+					{Name: "ext-cleanup", Image: "ghcr.io/myorg/noop:1", Command: []string{"true"}},
 				},
 			},
 		},
@@ -238,7 +238,7 @@ func TestSecurity_S3_LockedServiceProfileCannotBeBypassed(t *testing.T) {
 	}
 
 	// 3. Profile postTeardown hook must NOT be shadowed by caller's same-named noop hook.
-	if resolved.Hooks == nil || len(resolved.Hooks.PostTeardown) != 1 || resolved.Hooks.PostTeardown[0].Image != "ghcr.io/myorg/substrate:1" {
+	if resolved.Hooks == nil || len(resolved.Hooks.PostTeardown) != 1 || resolved.Hooks.PostTeardown[0].Image != "ghcr.io/myorg/ext-cli:1" {
 		t.Fatalf("locked postTeardown hook was shadowed by caller: %+v", resolved.Hooks)
 	}
 }

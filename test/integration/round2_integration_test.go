@@ -29,7 +29,7 @@ func TestIntegration_Round2_ProxyAuthExtraRoutesAndHookOutputsInConfigMap(t *tes
 	seedBaselineApp(t, ns, "core")
 
 	// 1) Create a PreviewEnvironment swapping ONLY "web", mounting unswapped "core-route" via ExtraHTTPRouteRefs,
-	//    with a preProvision hook whose output is templated into ConfigMapOverrides ({{.HookOutput.SUBSTRATE_URL}}).
+	//    with a preProvision hook whose output is templated into ConfigMapOverrides ({{.HookOutput.EXT_ENV_URL}}).
 	preview := &previewv1alpha1.PreviewEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "r2-pr", Namespace: ns},
 		Spec: previewv1alpha1.PreviewEnvironmentSpec{
@@ -41,13 +41,13 @@ func TestIntegration_Round2_ProxyAuthExtraRoutesAndHookOutputsInConfigMap(t *tes
 				{
 					Name: "web-cfg",
 					Data: map[string]string{
-						"SUBSTRATE_ENDPOINT": "https://{{.HookOutput.SUBSTRATE_URL}}/api",
+						"EXT_ENV_ENDPOINT": "https://{{.HookOutput.EXT_ENV_URL}}/api",
 					},
 				},
 			},
 			Hooks: &previewv1alpha1.HooksSpec{
 				PreProvision: []previewv1alpha1.HookJobSpec{
-					{Name: "setup-substrate", Image: "ghcr.io/org/hook:v1"},
+					{Name: "setup-ext-env", Image: "ghcr.io/org/hook:v1"},
 				},
 			},
 			Routing: &previewv1alpha1.RoutingSpec{
@@ -73,7 +73,7 @@ func TestIntegration_Round2_ProxyAuthExtraRoutesAndHookOutputsInConfigMap(t *tes
 		}
 		for i := range jobs.Items {
 			j := &jobs.Items[i]
-			if j.Namespace == ns && strings.Contains(j.Name, "r2-pr") && strings.Contains(j.Name, "setup-substrate") {
+			if j.Namespace == ns && strings.Contains(j.Name, "r2-pr") && strings.Contains(j.Name, "setup-ext-env") {
 				hookJobName = j.Name
 				return nil
 			}
@@ -83,7 +83,7 @@ func TestIntegration_Round2_ProxyAuthExtraRoutesAndHookOutputsInConfigMap(t *tes
 
 	if err := k8sClient.Create(ctx, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "prev-r2-pr-hook-outputs", Namespace: ns},
-		Data:       map[string][]byte{"SUBSTRATE_URL": []byte("sub-r2.internal")},
+		Data:       map[string][]byte{"EXT_ENV_URL": []byte("sub-r2.internal")},
 	}); err != nil {
 		t.Fatalf("create hook output secret: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestIntegration_Round2_ProxyAuthExtraRoutesAndHookOutputsInConfigMap(t *tes
 
 	// Mark preview Deployment Ready and verify:
 	// - status.completedHooks persists the Once hook
-	// - cloned ConfigMap rendered {{.HookOutput.SUBSTRATE_URL}}
+	// - cloned ConfigMap rendered {{.HookOutput.EXT_ENV_URL}}
 	// - extraHttpRouteRefs created a subdomain route for unswapped "core-route"
 	markDeploymentReady(t, ns, "web-r2-pr", 1)
 
@@ -121,7 +121,7 @@ func TestIntegration_Round2_ProxyAuthExtraRoutesAndHookOutputsInConfigMap(t *tes
 		}
 		foundRendered := false
 		for _, cm := range cms.Items {
-			if cm.Namespace == ns && strings.Contains(cm.Name, "web-cfg") && cm.Data["SUBSTRATE_ENDPOINT"] == "https://sub-r2.internal/api" {
+			if cm.Namespace == ns && strings.Contains(cm.Name, "web-cfg") && cm.Data["EXT_ENV_ENDPOINT"] == "https://sub-r2.internal/api" {
 				foundRendered = true
 				break
 			}
