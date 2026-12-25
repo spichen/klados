@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -1133,4 +1134,188 @@ func TestGap_L11_RemovingServiceOrDeletingProfileStillRunsPostTeardownHook(t *te
 	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-hook-post-mr-l11-substrate-down"}, delJob); err != nil {
 		t.Fatalf("CRITICAL (L11): expected substrate-down Job during reconcileDelete even when core & ServiceProfile were removed: %v", err)
 	}
+}
+
+// hookFixture reconciles a web+core preview whose locked "core" profile has setup and cleanup hooks,
+// completing every hook Job as it appears and recording "<phase>:<image>" in the order they ran.
+type hookFixture struct {
+	t   *testing.T
+	c   client.Client
+	r   *PreviewEnvironmentReconciler
+	req ctrl.Request
+	ran []string
+}
+
+func newHookFixture(t *testing.T) *hookFixture {
+	t.Helper()
+	scheme := buildTestScheme(t)
+	locked := true
+	mkDeploy := func(name string) *appsv1.Deployment {
+		l := map[string]string{"app": name}
+		return &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "staging"},
+			Spec: appsv1.DeploymentSpec{
+				Selector: &metav1.LabelSelector{MatchLabels: l},
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: l},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: name, Image: "app:1"}}},
+				},
+			},
+		}
+	}
+	profile := &previewv1alpha1.ServiceProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: "core", Namespace: "staging"},
+		Spec: previewv1alpha1.ServiceProfileSpec{
+			LockOverrides: &locked,
+			Hooks: &previewv1alpha1.HooksSpec{
+				PreProvision: []previewv1alpha1.HookJobSpec{{Name: "setup", Image: "platform:1"}},
+				PostTeardown: []previewv1alpha1.HookJobSpec{{Name: "cleanup", Image: "platform:1"}},
+			},
+		},
+	}
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "mr-1", Namespace: "staging", Generation: 1},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			Services:      []previewv1alpha1.ServiceOverride{{TargetService: "web"}, {TargetService: "core"}},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithStatusSubresource(&previewv1alpha1.PreviewEnvironment{}, &batchv1.Job{}).
+		WithObjects(mkDeploy("core"), mkDeploy("web"), profile, preview).Build()
+	return &hookFixture{
+		t: t, c: c, r: &PreviewEnvironmentReconciler{Client: c, Scheme: scheme},
+		req: ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "staging", Name: "mr-1"}},
+	}
+}
+
+func (f *hookFixture) reconcile() {
+	f.t.Helper()
+	if _, err := f.r.Reconcile(context.Background(), f.req); err != nil {
+		f.t.Fatalf("reconcile: %v", err)
+	}
+}
+
+func (f *hookFixture) settle() {
+	f.t.Helper()
+	ctx := context.Background()
+	for i := 0; i < 10; i++ {
+		f.reconcile()
+		jobs := &batchv1.JobList{}
+		if err := f.c.List(ctx, jobs); err != nil {
+			f.t.Fatal(err)
+		}
+		for k := range jobs.Items {
+			j := &jobs.Items[k]
+			if j.Status.Succeeded > 0 {
+				continue
+			}
+			phase, _ := hookJobIdentity(j)
+			f.ran = append(f.ran, phase+":"+j.Spec.Template.Spec.Containers[0].Image)
+			j.Status.Succeeded = 1
+			if err := f.c.Status().Update(ctx, j); err != nil {
+				f.t.Fatal(err)
+			}
+		}
+	}
+}
+
+func (f *hookFixture) edit(services []string, callerCleanup string) {
+	f.t.Helper()
+	p := &previewv1alpha1.PreviewEnvironment{}
+	if err := f.c.Get(context.Background(), f.req.NamespacedName, p); err != nil {
+		f.t.Fatal(err)
+	}
+	p.Spec.Services = nil
+	for _, s := range services {
+		p.Spec.Services = append(p.Spec.Services, previewv1alpha1.ServiceOverride{TargetService: s})
+	}
+	p.Spec.Hooks = nil
+	if callerCleanup != "" {
+		p.Spec.Hooks = &previewv1alpha1.HooksSpec{PostTeardown: []previewv1alpha1.HookJobSpec{{Name: callerCleanup, Image: "caller:1"}}}
+	}
+	p.Generation++
+	if err := f.c.Update(context.Background(), p); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *hookFixture) delete() {
+	f.t.Helper()
+	p := &previewv1alpha1.PreviewEnvironment{ObjectMeta: metav1.ObjectMeta{Name: f.req.Name, Namespace: f.req.Namespace}}
+	if err := f.c.Delete(context.Background(), p); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *hookFixture) expectRan(step string, want ...string) {
+	f.t.Helper()
+	if strings.Join(f.ran, " ") != strings.Join(want, " ") {
+		f.t.Fatalf("%s: hooks ran %v, want %v", step, f.ran, want)
+	}
+	f.ran = nil
+}
+
+// TestGap_S10_CallerHookCannotReplaceProfileTeardownHook verifies that removing a service while adding
+// a caller hook with the same name (or the same Job name) never suppresses the profile's cleanup hook.
+func TestGap_S10_CallerHookCannotReplaceProfileTeardownHook(t *testing.T) {
+	t.Run("service removed, then preview deleted", func(t *testing.T) {
+		f := newHookFixture(t)
+		f.settle()
+		f.expectRan("create", "pre:platform:1")
+		f.edit([]string{"web"}, "cleanup")
+		f.settle()
+		f.expectRan("remove core", "post:platform:1")
+		f.delete()
+		f.settle()
+		f.expectRan("delete", "post:caller:1")
+	})
+	t.Run("preview deleted before the removal is reconciled", func(t *testing.T) {
+		f := newHookFixture(t)
+		f.settle()
+		f.expectRan("create", "pre:platform:1")
+		f.edit([]string{"web"}, "cleanup")
+		f.delete()
+		f.settle()
+		f.expectRan("delete", "post:platform:1")
+	})
+	t.Run("different hook name that maps to the same Job name", func(t *testing.T) {
+		f := newHookFixture(t)
+		f.settle()
+		f.expectRan("create", "pre:platform:1")
+		f.edit([]string{"web", "core"}, "Cleanup")
+		f.delete()
+		f.settle()
+		f.expectRan("delete", "post:caller:1", "post:platform:1")
+	})
+}
+
+// TestGap_L12_ReaddedServiceRunsPreProvisionAgain verifies that setup hooks run again after their
+// service was removed (and cleaned up) and added back, including when the removal came mid-setup.
+func TestGap_L12_ReaddedServiceRunsPreProvisionAgain(t *testing.T) {
+	t.Run("setup finished before removal", func(t *testing.T) {
+		f := newHookFixture(t)
+		f.settle()
+		f.expectRan("create", "pre:platform:1")
+		f.edit([]string{"web"}, "")
+		f.settle()
+		f.expectRan("remove core", "post:platform:1")
+		f.edit([]string{"web", "core"}, "")
+		f.settle()
+		f.expectRan("re-add core", "pre:platform:1")
+		f.delete()
+		f.settle()
+		f.expectRan("delete", "post:platform:1")
+	})
+	t.Run("setup still running at removal", func(t *testing.T) {
+		f := newHookFixture(t)
+		f.reconcile()
+		f.reconcile() // starts the setup Job, which is left running
+		f.edit([]string{"web"}, "")
+		f.settle()
+		f.expectRan("remove core", "post:platform:1")
+		f.edit([]string{"web", "core"}, "")
+		f.settle()
+		f.expectRan("re-add core", "pre:platform:1")
+	})
 }

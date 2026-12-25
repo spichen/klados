@@ -219,6 +219,7 @@ spec:
           mode: ephemeralPVC
           pvc:
             size: 5Gi
+            sharedName: sessions # optional: services using the same name mount one PVC
   redis:
     mode: ephemeral
     envVarNames: ["JOBS_REDIS_URL"]</pre>

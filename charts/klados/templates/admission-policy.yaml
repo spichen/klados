@@ -28,8 +28,8 @@ spec:
       message: "hostPath volumeOverrides are denied by admission policy"
     - expression: "!has(object.spec.services) || object.spec.services.all(s, !has(s.volumeOverrides) || s.volumeOverrides.all(v, !has(v.volumeSource) || !has(v.volumeSource.hostPath)))"
       message: "hostPath volumeOverrides in spec.services are denied by admission policy"
-    - expression: "!has(object.spec.hooks) || ((!has(object.spec.hooks.preProvision) || object.spec.hooks.preProvision.all(h, !has(h.serviceAccountName) || h.serviceAccountName == '')) && (!has(object.spec.hooks.postTeardown) || object.spec.hooks.postTeardown.all(h, !has(h.serviceAccountName) || h.serviceAccountName == '')))"
-      message: "caller hooks cannot specify serviceAccountName (define privileged hooks in a ServiceProfile)"
+    - expression: "!has(object.spec.hooks) || ((!has(object.spec.hooks.preProvision) || object.spec.hooks.preProvision.all(h, (!has(h.serviceAccountName) || h.serviceAccountName == '') && (!has(h.tokenAudience) || h.tokenAudience == ''))) && (!has(object.spec.hooks.postTeardown) || object.spec.hooks.postTeardown.all(h, (!has(h.serviceAccountName) || h.serviceAccountName == '') && (!has(h.tokenAudience) || h.tokenAudience == ''))))"
+      message: "caller hooks cannot specify serviceAccountName or tokenAudience (define privileged hooks in a ServiceProfile)"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

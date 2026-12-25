@@ -111,7 +111,7 @@ roleRef:
 ```
 
 2. **Substrate API authentication for `postTeardown`:**
-   Because Klados hook Jobs cannot mount custom projected ServiceAccount token volumes, authenticate teardown hooks against Substrate's API using an authorized account that Substrate recognizes—for example, requesting a short-lived token inside the hook via client credentials mounted from a Kubernetes `Secret` (`envFrom: [{ secretRef: { name: substrate-hook-credentials } }]`), or exchanging a token from your cluster's identity provider before calling the Substrate API.
+   Set `tokenAudience` on the profile hook to the audience Substrate expects. Klados mounts a token for the hook's `serviceAccountName` at `/var/run/secrets/klados/token`. Authorize that ServiceAccount in Substrate.
 
 ### 2. Platform-owned `ServiceProfile`
 
@@ -144,10 +144,12 @@ spec:
           value: "http://core-api-$(PREVIEW_ID).staging.svc.cluster.local:8080"
         # Include the preview app's address in Substrate's actor egress allowlist:
         - name: SUBSTRATE_ACTOR_EGRESS
-          value: "core-api-$(PREVIEW_ID).staging.svc.cluster.local:8080,api.staging.example.com:443"
+          value: "http://core-api-$(PREVIEW_ID).staging.svc.cluster.local:8080,https://api.staging.example.com"
       volumeOverrides:
         - name: agentic-session
           mode: ephemeralPVC
+          pvc:
+            accessModes: [ReadWriteMany] # core-api and the actors mount it from different nodes
       configMapOverrides:
         - name: substrate-setup
           data:
@@ -156,16 +158,24 @@ spec:
               sharedVolumes:
                 - name: agentic-session
                   volumeId: "{{.HookOutput.SESSION_VOLUME_ID}}"
-                  mountPath: /sessions
+                  volumeType: nfs.csi.k8s.io # the CSI driver behind your StorageClass
+                  accessMode: ACCESS_MODE_READ_WRITE_MANY
+                  deleteTrigger: DELETE_TRIGGER_MANUAL
               actorTemplate:
-                name: agent-runtime
-                sharedVolumeMounts:
-                  - name: agentic-session
-                    mountPath: /sessions
-                env:
-                  # Placeholder env var read by actors to call back into the preview app:
-                  - name: CORE_BASE_URL
-                    value: "http://{{.WorkloadName}}.{{.BaseNamespace}}.svc.cluster.local:8080"
+                containers:
+                  - name: runtime
+                    env:
+                      # Placeholder env var read by actors to call back into the preview app:
+                      - name: CORE_BASE_URL
+                        value: "http://{{.WorkloadName}}.{{.BaseNamespace}}.svc.cluster.local:8080"
+                    volumeMounts:
+                      - name: session
+                        mountPath: /sessions
+                volumes:
+                  - name: session
+                    external:
+                      sharedVolume:
+                        name: agentic-session
   hooks:
     # When core-api creates its own atespace, shared volumes, and base template at startup from
     # setup.yaml, preProvision does NOT need to create actors or templates—use it to resolve the
@@ -191,26 +201,17 @@ spec:
       - name: substrate-down
         image: registry.example.com/org/substrate-cli:1
         serviceAccountName: klados-substrate-hook
+        # Mounts a token with this audience at /var/run/secrets/klados/token:
+        tokenAudience: api.ate-system.svc
         env:
           - name: SUBSTRATE_API_URL
-            value: "https://substrate.agent-substrate.svc.cluster.local"
-          - name: TOKEN_ENDPOINT
-            value: "https://auth.staging.example.com/oauth/token"
-        envFrom:
-          # Secret containing CLIENT_ID / CLIENT_SECRET for an account authorized by Substrate:
-          - secretRef:
-              name: substrate-hook-credentials
+            value: "https://api.ate-system.svc"
         command: ["sh", "-eu", "-c"]
         args:
           - |
             ATESPACE="preview-${PREVIEW_ID}"
-            # 1. Request a short-lived Substrate API token (hook Jobs do not mount projected tokens):
-            TOKEN=$(curl -sfS -X POST "${TOKEN_ENDPOINT}" \
-              -d "grant_type=client_credentials" \
-              -d "client_id=${CLIENT_ID}" \
-              -d "client_secret=${CLIENT_SECRET}" \
-              -d "audience=${SUBSTRATE_API_URL}" | jq -r '.access_token')
-            # 2. Tear down preview resources inside the atespace in order:
+            TOKEN=$(cat /var/run/secrets/klados/token)
+            # Tear down preview resources inside the atespace in order:
             #    actors -> templates -> shared volumes -> atespace
             substrate-cli --api "${SUBSTRATE_API_URL}" --token "${TOKEN}" --atespace "${ATESPACE}" delete-actors --all
             substrate-cli --api "${SUBSTRATE_API_URL}" --token "${TOKEN}" --atespace "${ATESPACE}" delete-templates --all
@@ -249,8 +250,10 @@ klados up "pr-${PR_NUMBER}" -n staging \
 ## Operational gotchas
 
 - **Use FQDNs across namespaces:** Always configure actor callbacks with `<workload>.<baseNamespace>.svc.cluster.local:<port>`.
-- **Substrate actor egress policy AND `NetworkPolicy`:** Actors cannot reach any destination that is not permitted by Substrate's per-actor egress allowlist (`SUBSTRATE_ACTOR_EGRESS`), so add `{{.WorkloadName}}.{{.BaseNamespace}}.svc.cluster.local:<port>` there (and check any IAM destination grants if your Substrate enforces them). On the Kubernetes side, Klados clones `NetworkPolicy` resources inside `baseNamespace`, but does not modify policies in Substrate's namespace—ensure actor pod egress permits traffic to `baseNamespace` (or pods labeled `app.kubernetes.io/managed-by: klados`).
+- **Substrate actor egress policy AND `NetworkPolicy`:** Actors cannot reach any destination that is not permitted by Substrate's per-actor egress allowlist (`SUBSTRATE_ACTOR_EGRESS`), so add `http://{{.WorkloadName}}.{{.BaseNamespace}}.svc.cluster.local:<port>` there. Each entry needs an `http://`, `https://`, or `tls://` scheme. Also check any IAM destination grants if your Substrate enforces them. On the Kubernetes side, Klados clones `NetworkPolicy` resources inside `baseNamespace`, but does not modify policies in Substrate's namespace—ensure actor pod egress permits traffic to `baseNamespace` (or pods labeled `app.kubernetes.io/managed-by: klados`).
 - **Sweeper isolation via atespace:** Putting each preview in its own atespace (`SUBSTRATE_ATESPACE=preview-$(PREVIEW_ID)`) keeps a cloned app's sweepers away from baseline actors and templates as long as those sweepers only query their own atespace. Without an isolated atespace and session volume, a cloned `core` can suspend staging's live agent sessions or delete baseline templates and spec folders.
+- **Images passed in environment variables:** The image registry allowlists check image fields, not variables such as `SUBSTRATE_ACTOR_IMAGE`. If callers aren't trusted to choose the actor image, restrict it in your app or in Substrate.
+- **Services that share the session volume:** If other swapped services mount the same files, set the same `pvc.sharedName` on each service's `ephemeralPVC` override. Otherwise each service gets its own empty volume.
 - **Volume binding mode for `ephemeralPVC`:** If your default `StorageClass` uses `volumeBindingMode: WaitForFirstConsumer`, the pre-created PVC won't bind (and won't have a PV `volumeHandle`) until a pod mounts it. Set `volumeOverrides[].pvc.storageClassName` to an `Immediate`-binding `StorageClass` (or create the storage volume directly in the `preProvision` hook) when reading `volumeId` before workloads start.
 - **Idle scale-to-zero (`idleSleepAfter`):** Only north-south requests through `klados-proxy` wake a sleeping preview. Direct in-cluster ClusterIP callbacks from long-running actor sandboxes bypass `klados-proxy` and fail if `core-api-<preview>` has scaled to `0`. Set `idleSleepAfter` higher than your longest agent session, or omit it for previews running async actors.
 - **Teardown safety when services are removed:** Klados records registered `postTeardown` hooks in `status.registeredTeardownHooks`. If `core` is removed from `spec.services` (or the whole preview is deleted), Klados still runs `substrate-down` before deleting the preview's PVCs and secrets.

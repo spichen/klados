@@ -83,6 +83,7 @@ spec:
           mode: ephemeralPVC                                 # emptyDir, ephemeralPVC, subPath, configMap, secret, or replace
           pvc:
             size: 5Gi
+            sharedName: sessions                             # optional: services using the same name mount one PVC
       configMapOverrides:
         - name: external-env-config
           data:
@@ -105,6 +106,7 @@ spec:
         command: ["/bin/sh", "-c"]
         args: ["external-env cleanup --namespace preview-$PREVIEW_ID"]
         serviceAccountName: core-preview-hooks
+        tokenAudience: api.external-env.svc                  # optional: mounts a token at /var/run/secrets/klados/token
         continueOnFailure: true
 ```
 

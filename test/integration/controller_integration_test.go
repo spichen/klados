@@ -234,7 +234,23 @@ func TestIntegration_ValidatingAdmissionPolicy(t *testing.T) {
 		t.Fatalf("expected empty services spec to be rejected by VAP, got err=%v", err)
 	}
 
-	// Valid PreviewEnvironment is accepted
+	// Reject a caller hook that asks for a ServiceAccount token
+	tokenHook := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "token-hook", Namespace: ns},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: ns,
+			TargetService: "api",
+			Image:         "ghcr.io/org/api:pr-1",
+			Hooks: &previewv1alpha1.HooksSpec{
+				PostTeardown: []previewv1alpha1.HookJobSpec{{Name: "down", Image: "img:1", TokenAudience: "api.example.svc"}},
+			},
+		},
+	}
+	if err := k8sClient.Create(ctx, tokenHook); err == nil || !strings.Contains(err.Error(), "tokenAudience") {
+		t.Fatalf("expected caller hook tokenAudience to be rejected by VAP, got err=%v", err)
+	}
+
+	// Valid PreviewEnvironment is accepted, and the CRD schema keeps pvc.sharedName
 	good := &previewv1alpha1.PreviewEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: "valid-vap", Namespace: ns},
 		Spec: previewv1alpha1.PreviewEnvironmentSpec{
@@ -242,10 +258,19 @@ func TestIntegration_ValidatingAdmissionPolicy(t *testing.T) {
 			TargetService: "api",
 			Image:         "ghcr.io/org/api:pr-1",
 			TTL:           "12h",
+			VolumeOverrides: []previewv1alpha1.VolumeOverride{{
+				Name: "data", Mode: previewv1alpha1.VolumeOverrideEphemeralPVC, PVC: &previewv1alpha1.PVCVolumeOverride{SharedName: "files"},
+			}},
+			Services: []previewv1alpha1.ServiceOverride{{TargetService: "api", VolumeOverrides: []previewv1alpha1.VolumeOverride{{
+				Name: "data", Mode: previewv1alpha1.VolumeOverrideEphemeralPVC, PVC: &previewv1alpha1.PVCVolumeOverride{SharedName: "files"},
+			}}}},
 		},
 	}
 	if err := k8sClient.Create(ctx, good); err != nil {
 		t.Fatalf("expected valid PreviewEnvironment to pass VAP, got err=%v", err)
+	}
+	if good.Spec.VolumeOverrides[0].PVC.SharedName != "files" || good.Spec.Services[0].VolumeOverrides[0].PVC.SharedName != "files" {
+		t.Fatalf("CRD schema dropped pvc.sharedName: %+v", good.Spec)
 	}
 	_ = k8sClient.Delete(ctx, good)
 }

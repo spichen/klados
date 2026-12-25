@@ -180,6 +180,8 @@ spec:
                                   type: array
                                   items:
                                     type: string
+                                sharedName:
+                                  type: string
                             subPathPrefix:
                               type: string
                             configMapName:
@@ -517,6 +519,8 @@ spec:
                             type: array
                             items:
                               type: string
+                          sharedName:
+                            type: string
                       subPathPrefix:
                         type: string
                       configMapName:
@@ -594,6 +598,8 @@ spec:
                               x-kubernetes-preserve-unknown-fields: true
                           serviceAccountName:
                             type: string
+                          tokenAudience:
+                            type: string
                           timeoutSeconds:
                             type: integer
                             minimum: 1
@@ -647,6 +653,8 @@ spec:
                               type: object
                               x-kubernetes-preserve-unknown-fields: true
                           serviceAccountName:
+                            type: string
+                          tokenAudience:
                             type: string
                           timeoutSeconds:
                             type: integer

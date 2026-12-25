@@ -452,6 +452,15 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		pvcEnvs,
 	)
 
+	// 9d. Forget setup hooks of removed services so they run again if the service is added back (L12).
+	var currentPreHooks []previewv1alpha1.HookJobSpec
+	if resolved.Hooks != nil {
+		currentPreHooks = resolved.Hooks.PreProvision
+	}
+	if err := forgetRemovedPreProvisionHooks(ctx, r.Client, preview, currentPreHooks); err != nil {
+		return ctrl.Result{}, fmt.Errorf("forget removed preProvision hooks: %w", err)
+	}
+
 	// 10. Run preProvision lifecycle hooks (X1, X3, X4, S9) and collect dynamic key/value outputs into preview Secret & ConfigMaps!
 	if resolved.Hooks != nil && len(resolved.Hooks.PreProvision) > 0 {
 		hooksDone, hookOutRes, newlyCompleted, hookMsg, hookErr := reconcileHooks(
@@ -562,7 +571,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 
 	// 12. Run stale postTeardown hooks for any removed services (L11) before pruning their PVCs,
 	// and prune stale workloads/services/ConfigMaps/PVCs/NetworkPolicies (L1).
-	staleTeardown := findStaleTeardownHooks(preview.Status.RegisteredTeardownHooks, currentPostHooks)
+	staleTeardown := findStaleTeardownHooks(preview.Status.RegisteredTeardownHooks, currentPostHooks, resolved.ProfileHookNames)
 	if len(staleTeardown) > 0 {
 		// Stop removed workloads/Services first while keeping their PVCs alive until postTeardown finishes.
 		if err := cleanupStaleWorkloads(ctx, r.Client, ns, preview.Name, artifacts, false); err != nil {

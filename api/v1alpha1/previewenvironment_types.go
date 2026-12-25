@@ -568,6 +568,11 @@ type PVCVolumeOverride struct {
 	// AccessModes defaults to [ReadWriteOnce].
 	// +optional
 	AccessModes []corev1.PersistentVolumeAccessMode `json:"accessModes,omitempty"`
+	// SharedName makes every ephemeralPVC override in the preview with the same sharedName mount one PVC,
+	// for services that exchange files through a volume. Set the same size, storage class and access modes
+	// on each, with ReadWriteMany when the pods can run on different nodes.
+	// +optional
+	SharedName string `json:"sharedName,omitempty"`
 }
 
 // VolumeOverride isolates or replaces a baseline Pod volume for a preview workload.
@@ -643,6 +648,10 @@ type HookJobSpec struct {
 	EnvFrom []corev1.EnvFromSource `json:"envFrom,omitempty"`
 	// +optional
 	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+	// TokenAudience mounts a token for the hook's ServiceAccount with this audience at
+	// /var/run/secrets/klados/token. Only hooks defined in a ServiceProfile may set it.
+	// +optional
+	TokenAudience string `json:"tokenAudience,omitempty"`
 	// TimeoutSeconds sets activeDeadlineSeconds on the hook Job. Defaults to 300.
 	// +optional
 	TimeoutSeconds *int64 `json:"timeoutSeconds,omitempty"`

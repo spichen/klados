@@ -125,13 +125,13 @@ func (p *PolicyConfig) ValidateResolved(
 	// 1. Callers must never impersonate arbitrary ServiceAccounts via hook Jobs (only ServiceProfiles may set serviceAccountName).
 	if preview.Spec.Hooks != nil {
 		for _, h := range preview.Spec.Hooks.PreProvision {
-			if strings.TrimSpace(h.ServiceAccountName) != "" {
-				return "HookServiceAccountDenied", fmt.Errorf("caller preProvision hook %q cannot specify serviceAccountName (define privileged hooks in a ServiceProfile)", h.Name)
+			if strings.TrimSpace(h.ServiceAccountName) != "" || h.TokenAudience != "" {
+				return "HookServiceAccountDenied", fmt.Errorf("caller preProvision hook %q cannot specify serviceAccountName or tokenAudience (define privileged hooks in a ServiceProfile)", h.Name)
 			}
 		}
 		for _, h := range preview.Spec.Hooks.PostTeardown {
-			if strings.TrimSpace(h.ServiceAccountName) != "" {
-				return "HookServiceAccountDenied", fmt.Errorf("caller postTeardown hook %q cannot specify serviceAccountName (define privileged hooks in a ServiceProfile)", h.Name)
+			if strings.TrimSpace(h.ServiceAccountName) != "" || h.TokenAudience != "" {
+				return "HookServiceAccountDenied", fmt.Errorf("caller postTeardown hook %q cannot specify serviceAccountName or tokenAudience (define privileged hooks in a ServiceProfile)", h.Name)
 			}
 		}
 	}

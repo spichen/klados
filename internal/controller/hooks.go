@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 
@@ -47,6 +48,13 @@ func hookCompletionKey(phase, hookName string, generation int64, runPolicy strin
 	return fmt.Sprintf("%s:%s", phase, hookName)
 }
 
+// isOrphanedProfileHook reports whether a registered postTeardown hook came from a ServiceProfile that
+// no longer applies. A caller hook that reuses its name must not replace it or count as it (S10).
+func isOrphanedProfileHook(reg previewv1alpha1.RegisteredTeardownHook, profileHookNames map[string]struct{}) bool {
+	_, active := profileHookNames["post:"+reg.Hook.Name]
+	return reg.FromProfile && !active
+}
+
 // mergeRegisteredTeardownHooks records all currently active postTeardown hooks in status while
 // preserving previously registered hooks whose services were removed until their teardown completes (L11).
 func mergeRegisteredTeardownHooks(
@@ -78,7 +86,7 @@ func mergeRegisteredTeardownHooks(
 	seen := make(map[string]struct{}, len(existing)+len(current))
 	for _, reg := range existing {
 		seen[reg.Hook.Name] = struct{}{}
-		if cur, stillActive := curByName[reg.Hook.Name]; stillActive {
+		if cur, stillActive := curByName[reg.Hook.Name]; stillActive && !isOrphanedProfileHook(reg, profileHookNames) {
 			_, isProf := profileHookNames["post:"+cur.Name]
 			mergedPVCs := copyPVCEnvs(reg.PVCEnvVars)
 			if len(pvcEnvs) > 0 {
@@ -117,6 +125,7 @@ func mergeRegisteredTeardownHooks(
 func findStaleTeardownHooks(
 	registered []previewv1alpha1.RegisteredTeardownHook,
 	current []previewv1alpha1.HookJobSpec,
+	profileHookNames map[string]struct{},
 ) []previewv1alpha1.RegisteredTeardownHook {
 	if len(registered) == 0 {
 		return nil
@@ -127,7 +136,7 @@ func findStaleTeardownHooks(
 	}
 	var stale []previewv1alpha1.RegisteredTeardownHook
 	for _, reg := range registered {
-		if _, active := curNames[reg.Hook.Name]; !active {
+		if _, active := curNames[reg.Hook.Name]; !active || isOrphanedProfileHook(reg, profileHookNames) {
 			stale = append(stale, *reg.DeepCopy())
 		}
 	}
@@ -191,7 +200,16 @@ func combineDeleteTeardownHooks(
 
 	var hooks []previewv1alpha1.HookJobSpec
 	seen := make(map[string]struct{}, len(current)+len(registered))
+	orphaned := make(map[string]struct{}, len(registered))
+	for _, reg := range registered {
+		if isOrphanedProfileHook(reg, profileHookNames) {
+			orphaned[reg.Hook.Name] = struct{}{}
+		}
+	}
 	for _, h := range current {
+		if _, ok := orphaned[h.Name]; ok {
+			continue
+		}
 		hooks = append(hooks, *h.DeepCopy())
 		seen[h.Name] = struct{}{}
 	}
@@ -205,6 +223,50 @@ func combineDeleteTeardownHooks(
 		}
 	}
 	return hooks, profNames, pvcEnvs
+}
+
+// forgetRemovedPreProvisionHooks drops the completion keys and Jobs of preProvision hooks that no longer
+// apply, so they run again if their service is added back (L12).
+func forgetRemovedPreProvisionHooks(
+	ctx context.Context,
+	c client.Client,
+	preview *previewv1alpha1.PreviewEnvironment,
+	current []previewv1alpha1.HookJobSpec,
+) error {
+	active := make(map[string]struct{}, len(current))
+	for _, h := range current {
+		active[h.Name] = struct{}{}
+	}
+	kept := make([]string, 0, len(preview.Status.CompletedHooks))
+	for _, key := range preview.Status.CompletedHooks {
+		// Keys are "<phase>:<name>" or "<phase>:<name>:g<generation>" (see hookCompletionKey).
+		parts := strings.SplitN(key, ":", 3)
+		if parts[0] == "pre" && len(parts) > 1 {
+			if _, ok := active[parts[1]]; !ok {
+				continue
+			}
+		}
+		kept = append(kept, key)
+	}
+	preview.Status.CompletedHooks = kept
+
+	jobs := &batchv1.JobList{}
+	labels := previewEnvLabels(preview.Name)
+	labels["klados.io/component"] = "hook"
+	if err := c.List(ctx, jobs, client.InNamespace(preview.Spec.BaseNamespace), client.MatchingLabels(labels)); err != nil {
+		return err
+	}
+	bg := metav1.DeletePropagationBackground
+	for i := range jobs.Items {
+		phase, name := hookJobIdentity(&jobs.Items[i])
+		if _, ok := active[name]; ok || phase != "pre" {
+			continue
+		}
+		if err := c.Delete(ctx, &jobs.Items[i], &client.DeleteOptions{PropagationPolicy: &bg}); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 func deleteSpecificHookJobs(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment, phase string, hooks []previewv1alpha1.HookJobSpec) {
@@ -316,6 +378,15 @@ func reconcileHooks(
 			return false, hookOutputsResult{All: collectedOutputs, Profile: profileOutputs}, newlyCompleted, fmt.Sprintf("Running %s hook %q (Job %s)", phase, h.Name, jobName), nil
 		} else if err != nil {
 			return false, hookOutputsResult{All: collectedOutputs, Profile: profileOutputs}, newlyCompleted, "", err
+		}
+
+		// Names such as "Cleanup" and "cleanup" share one Job name. Another hook's Job must not count as this one's (S10).
+		if _, owner := hookJobIdentity(existing); owner != "" && owner != h.Name {
+			bg := metav1.DeletePropagationBackground
+			if delErr := c.Delete(ctx, existing, &client.DeleteOptions{PropagationPolicy: &bg}); delErr != nil && !apierrors.IsNotFound(delErr) {
+				return false, hookOutputsResult{All: collectedOutputs, Profile: profileOutputs}, newlyCompleted, "", delErr
+			}
+			return false, hookOutputsResult{All: collectedOutputs, Profile: profileOutputs}, newlyCompleted, fmt.Sprintf("Replacing Job %s of hook %q with %s hook %q", jobName, owner, phase, h.Name), nil
 		}
 
 		if existing.Status.Succeeded > 0 {
@@ -462,6 +533,22 @@ func cleanupHookJobs(ctx context.Context, c client.Client, preview *previewv1alp
 	return nil
 }
 
+// hookJobIdentity returns the phase and exact hook name a hook Job was created for. Both come from
+// reserved env vars, which neither callers nor hook definitions can override.
+func hookJobIdentity(job *batchv1.Job) (phase, hookName string) {
+	for _, ctr := range job.Spec.Template.Spec.Containers {
+		for _, e := range ctr.Env {
+			switch e.Name {
+			case "KLADOS_HOOK_PHASE":
+				phase = e.Value
+			case "KLADOS_HOOK_NAME":
+				hookName = e.Value
+			}
+		}
+	}
+	return phase, hookName
+}
+
 func isHookJobFailed(job *batchv1.Job) bool {
 	for _, cond := range job.Status.Conditions {
 		if cond.Type == batchv1.JobFailed && cond.Status == corev1.ConditionTrue {
@@ -473,6 +560,9 @@ func isHookJobFailed(job *batchv1.Job) bool {
 	}
 	return false
 }
+
+// hookTokenFile is where a hook that sets tokenAudience finds its ServiceAccount token.
+const hookTokenFile = "/var/run/secrets/klados/token"
 
 func buildHookJob(
 	ns, jobName, phase string,
@@ -568,6 +658,20 @@ func buildHookJob(
 				TerminationMessagePolicy: corev1.TerminationMessageReadFile,
 			},
 		},
+	}
+	if h.TokenAudience != "" {
+		podSpec.Volumes = []corev1.Volume{{
+			Name: "klados-token",
+			VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+				Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
+					Audience: h.TokenAudience,
+					Path:     path.Base(hookTokenFile),
+				}}},
+			}},
+		}}
+		podSpec.Containers[0].VolumeMounts = []corev1.VolumeMount{{
+			Name: "klados-token", MountPath: path.Dir(hookTokenFile), ReadOnly: true,
+		}}
 	}
 	defaults.Apply(&podSpec)
 	poddefaults.ApplyHelperSecurityDefaults(&podSpec)
