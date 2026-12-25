@@ -17,10 +17,40 @@ jobs:
         run: go vet ./...
       - name: Test (unit)
         run: go test -v -race ./...
+      - name: Cache envtest binaries
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/kubebuilder-envtest
+          key: envtest-${{ runner.os }}-${{ runner.arch }}-k8s-1.32
+
       - name: Setup envtest
         run: |
-          go install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
-          echo "KUBEBUILDER_ASSETS=$(setup-envtest use -p path)" >> "$GITHUB_ENV"
+          BIN_DIR="$HOME/.local/share/kubebuilder-envtest"
+          ASSETS=""
+          if [ -d "${BIN_DIR}/k8s" ]; then
+            EXISTING=$(find "${BIN_DIR}/k8s" -maxdepth 2 -name kube-apiserver -print -quit 2>/dev/null || true)
+            if [ -n "${EXISTING}" ]; then
+              ASSETS=$(dirname "${EXISTING}")
+              echo "Using cached envtest assets at ${ASSETS}"
+            fi
+          fi
+          if [ -z "${ASSETS}" ]; then
+            go install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
+            for attempt in 1 2 3 4 5; do
+              if ASSETS=$(setup-envtest use 1.32.x --bin-dir "${BIN_DIR}" -p path); then
+                if [ -n "${ASSETS}" ]; then
+                  break
+                fi
+              fi
+              echo "setup-envtest attempt ${attempt} failed; retrying in $((attempt * 5))s..." >&2
+              sleep $((attempt * 5))
+            done
+          fi
+          if [ -z "${ASSETS}" ]; then
+            echo "ERROR: failed to download envtest assets after 5 attempts" >&2
+            exit 1
+          fi
+          echo "KUBEBUILDER_ASSETS=${ASSETS}" >> "$GITHUB_ENV"
       - name: Test (integration + coverage)
         run: |
           mkdir -p .coverage
