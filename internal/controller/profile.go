@@ -1,0 +1,331 @@
+package controller
+
+import (
+	"context"
+	"fmt"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
+)
+
+// ResolvedPreview holds the expanded workloads, Postgres, Redis, and Hooks produced by merging
+// a PreviewEnvironment with any matching platform-owned ServiceProfiles in baseNamespace.
+type ResolvedPreview struct {
+	Services          []previewv1alpha1.ServiceOverride
+	Postgres          *previewv1alpha1.PostgresSpec
+	Redis             *previewv1alpha1.RedisSpec
+	Hooks             *previewv1alpha1.HooksSpec
+	MatchedProfiles   map[string]*previewv1alpha1.ServiceProfile
+	UnmatchedServices []string
+	// CallerHadCustomHooks / CallerHadCustomVolumes track caller-provided fields before profile merge
+	// so KladosPolicy.BlockCustomHooks / BlockCustomVolumeOverrides allow profile hooks while blocking caller ones.
+	CallerHadCustomHooks   bool
+	CallerHadCustomVolumes bool
+}
+
+// resolvePreviewWithProfiles looks up ServiceProfiles in baseNamespace for each requested service,
+// validates profile cloneability & image allowlists, expands logical apps into 1..N workloads,
+// and merges locked/default volume, ConfigMap, env, DB, Redis, and hook definitions.
+func resolvePreviewWithProfiles(
+	ctx context.Context,
+	c client.Client,
+	preview *previewv1alpha1.PreviewEnvironment,
+) (*ResolvedPreview, string, error) {
+	rawServices := preview.EffectiveServices()
+	resolved := &ResolvedPreview{
+		MatchedProfiles: make(map[string]*previewv1alpha1.ServiceProfile),
+	}
+
+	if preview.Spec.Hooks != nil && (len(preview.Spec.Hooks.PreProvision) > 0 || len(preview.Spec.Hooks.PostTeardown) > 0) {
+		resolved.CallerHadCustomHooks = true
+	}
+	if len(preview.Spec.VolumeOverrides) > 0 {
+		resolved.CallerHadCustomVolumes = true
+	}
+
+	if preview.Spec.Postgres != nil {
+		resolved.Postgres = preview.Spec.Postgres.DeepCopy()
+	}
+	if preview.Spec.Redis != nil {
+		resolved.Redis = preview.Spec.Redis.DeepCopy()
+	}
+	if preview.Spec.Hooks != nil {
+		resolved.Hooks = preview.Spec.Hooks.DeepCopy()
+	}
+
+	ns := preview.Spec.BaseNamespace
+	for _, callerSvc := range rawServices {
+		if len(callerSvc.VolumeOverrides) > 0 {
+			resolved.CallerHadCustomVolumes = true
+		}
+
+		profileName := callerSvc.ProfileRef
+		if profileName == "" {
+			profileName = callerSvc.TargetService
+		}
+
+		profile := &previewv1alpha1.ServiceProfile{}
+		err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: profileName}, profile)
+		if err != nil {
+			if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) || runtime.IsNotRegisteredError(err) {
+				if callerSvc.ProfileRef != "" && apierrors.IsNotFound(err) {
+					return nil, "ProfileNotFound", fmt.Errorf("ServiceProfile %s/%s not found", ns, callerSvc.ProfileRef)
+				}
+				resolved.UnmatchedServices = append(resolved.UnmatchedServices, callerSvc.TargetService)
+				resolved.Services = append(resolved.Services, callerSvc)
+				continue
+			}
+			return nil, "ProfileError", fmt.Errorf("get ServiceProfile %s/%s: %w", ns, profileName, err)
+		}
+
+		resolved.MatchedProfiles[callerSvc.TargetService] = profile
+
+		// Enforce profile cloneability (X2).
+		if !profile.Spec.IsCloneable() {
+			return nil, "ServiceNotCloneable", fmt.Errorf("ServiceProfile %s/%s marks service %q as not cloneable", ns, profile.Name, callerSvc.TargetService)
+		}
+
+		// Enforce per-profile image registry allowlist (S1).
+		if len(profile.Spec.AllowedImageRegistries) > 0 {
+			pol := &PolicyConfig{AllowedImageRegistries: profile.Spec.AllowedImageRegistries}
+			if !pol.isImageAllowed(callerSvc.Image) {
+				return nil, "ImageNotAllowed", fmt.Errorf("image %q violates ServiceProfile %s/%s allowedImageRegistries %v",
+					callerSvc.Image, ns, profile.Name, profile.Spec.AllowedImageRegistries)
+			}
+			for _, co := range callerSvc.Containers {
+				if co.Image != "" && !pol.isImageAllowed(co.Image) {
+					return nil, "ImageNotAllowed", fmt.Errorf("container %q image %q violates ServiceProfile %s/%s allowedImageRegistries %v",
+						co.Name, co.Image, ns, profile.Name, profile.Spec.AllowedImageRegistries)
+				}
+			}
+		}
+
+		// Expand into profile workloads (1-to-1 or 1-to-many Nx app -> Deployments mapping - M5).
+		workloads := profile.Spec.Workloads
+		if len(workloads) == 0 {
+			workloads = []previewv1alpha1.ServiceProfileWorkload{{TargetService: callerSvc.TargetService}}
+		}
+		locked := profile.Spec.IsLockOverrides()
+		expandedTargetNames := make([]string, 0, len(workloads))
+		for _, pw := range workloads {
+			merged := mergeServiceWithProfileWorkload(callerSvc, pw, locked)
+			resolved.Services = append(resolved.Services, merged)
+			expandedTargetNames = append(expandedTargetNames, merged.TargetService)
+		}
+
+		// Merge profile Postgres databases (auto-scoping to the expanded workloads if DB.Services is empty).
+		if profile.Spec.Postgres != nil && profile.Spec.Postgres.IsEnabled() {
+			resolved.Postgres = mergePostgresSpecs(resolved.Postgres, profile.Spec.Postgres, expandedTargetNames)
+		}
+
+		// Merge profile Redis settings (e.g. extra envVarNames like TENANT_PURGE_REDIS_URL).
+		if profile.Spec.Redis != nil {
+			resolved.Redis = mergeRedisSpecs(resolved.Redis, profile.Spec.Redis)
+		}
+
+		// Merge profile lifecycle hooks (e.g. Agent Substrate teardown).
+		if profile.Spec.Hooks != nil {
+			resolved.Hooks = mergeHooksSpecs(resolved.Hooks, profile.Spec.Hooks)
+		}
+	}
+
+	return resolved, "", nil
+}
+
+func mergeServiceWithProfileWorkload(
+	caller previewv1alpha1.ServiceOverride,
+	pw previewv1alpha1.ServiceProfileWorkload,
+	locked bool,
+) previewv1alpha1.ServiceOverride {
+	out := *caller.DeepCopy()
+	out.TargetService = pw.TargetService
+
+	if pw.WorkloadKind != "" && (locked || out.WorkloadKind == "") {
+		out.WorkloadKind = pw.WorkloadKind
+	}
+	if pw.ServiceName != "" && (locked || out.ServiceName == "") {
+		out.ServiceName = pw.ServiceName
+	}
+	if pw.ContainerName != "" && (locked || out.ContainerName == "") {
+		out.ContainerName = pw.ContainerName
+	}
+	if pw.HTTPRouteRef != "" && (locked || out.HTTPRouteRef == "") {
+		out.HTTPRouteRef = pw.HTTPRouteRef
+	}
+	if pw.MeshRouting {
+		out.MeshRouting = true
+	}
+	if pw.SubdomainPrefix != "" && (locked || out.SubdomainPrefix == "") {
+		out.SubdomainPrefix = pw.SubdomainPrefix
+	}
+	if pw.UpdateInitContainers != nil && (locked || out.UpdateInitContainers == nil) {
+		v := *pw.UpdateInitContainers
+		out.UpdateInitContainers = &v
+	}
+	if pw.Resources != nil && (locked || out.Resources == nil) {
+		out.Resources = pw.Resources.DeepCopy()
+	}
+
+	// Merge EnvOverrides, VolumeOverrides, ConfigMapOverrides, and Containers.
+	// When locked=true, profile entries come LAST so they override/enforce over caller entries.
+	if locked {
+		out.EnvOverrides = append(append([]previewv1alpha1.EnvVarOverride(nil), caller.EnvOverrides...), pw.EnvOverrides...)
+		out.VolumeOverrides = mergeVolumeOverrides(caller.VolumeOverrides, pw.VolumeOverrides)
+		out.ConfigMapOverrides = mergeConfigMapOverrides(caller.ConfigMapOverrides, pw.ConfigMapOverrides)
+		out.Containers = mergeContainerOverrides(caller.Containers, pw.Containers)
+	} else {
+		out.EnvOverrides = append(append([]previewv1alpha1.EnvVarOverride(nil), pw.EnvOverrides...), caller.EnvOverrides...)
+		out.VolumeOverrides = mergeVolumeOverrides(pw.VolumeOverrides, caller.VolumeOverrides)
+		out.ConfigMapOverrides = mergeConfigMapOverrides(pw.ConfigMapOverrides, caller.ConfigMapOverrides)
+		out.Containers = mergeContainerOverrides(pw.Containers, caller.Containers)
+	}
+	return out
+}
+
+func mergeContainerOverrides(base, override []previewv1alpha1.ContainerOverride) []previewv1alpha1.ContainerOverride {
+	if len(base) == 0 {
+		return override
+	}
+	if len(override) == 0 {
+		return base
+	}
+	byName := make(map[string]previewv1alpha1.ContainerOverride, len(base)+len(override))
+	var order []string
+	add := func(co previewv1alpha1.ContainerOverride) {
+		if existing, ok := byName[co.Name]; ok {
+			if co.Image != "" {
+				existing.Image = co.Image
+			}
+			existing.EnvOverrides = append(existing.EnvOverrides, co.EnvOverrides...)
+			if co.Resources != nil {
+				existing.Resources = co.Resources.DeepCopy()
+			}
+			byName[co.Name] = existing
+			return
+		}
+		order = append(order, co.Name)
+		byName[co.Name] = *co.DeepCopy()
+	}
+	for _, c := range base {
+		add(c)
+	}
+	for _, c := range override {
+		add(c)
+	}
+	out := make([]previewv1alpha1.ContainerOverride, 0, len(order))
+	for _, n := range order {
+		out = append(out, byName[n])
+	}
+	return out
+}
+
+func mergePostgresSpecs(existing, profilePG *previewv1alpha1.PostgresSpec, targetSvcs []string) *previewv1alpha1.PostgresSpec {
+	if profilePG == nil {
+		return existing
+	}
+	// If caller explicitly disabled Postgres, respect that unless profile requires it?
+	// Respect explicit enabled: false on caller.
+	if existing != nil && existing.Enabled != nil && !*existing.Enabled {
+		return existing
+	}
+	if existing == nil {
+		cp := profilePG.DeepCopy()
+		enabled := true
+		cp.Enabled = &enabled
+		return cp
+	}
+
+	out := existing.DeepCopy()
+	// Normalize existing databases list before appending profile databases.
+	existingDBs := out.EffectiveDatabases()
+	seen := make(map[string]struct{}, len(existingDBs))
+	for _, d := range existingDBs {
+		seen[d.Name+"@"+d.ClusterRef] = struct{}{}
+	}
+
+	profDBs := profilePG.EffectiveDatabases()
+	for _, pd := range profDBs {
+		key := pd.Name + "@" + pd.ClusterRef
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		if len(pd.Services) == 0 {
+			pd.Services = append([]string(nil), targetSvcs...)
+		}
+		existingDBs = append(existingDBs, pd)
+		seen[key] = struct{}{}
+	}
+	out.Databases = existingDBs
+	return out
+}
+
+func mergeRedisSpecs(existing, profileRedis *previewv1alpha1.RedisSpec) *previewv1alpha1.RedisSpec {
+	if profileRedis == nil {
+		return existing
+	}
+	if existing != nil && existing.Enabled != nil && !*existing.Enabled {
+		return existing
+	}
+	if existing == nil {
+		if !profileRedis.IsEnabled() {
+			return nil
+		}
+		return profileRedis.DeepCopy()
+	}
+
+	out := existing.DeepCopy()
+	seen := map[string]struct{}{}
+	if out.EnvVarName != "" {
+		seen[out.EnvVarName] = struct{}{}
+	}
+	for _, n := range out.EnvVarNames {
+		seen[n] = struct{}{}
+	}
+	addEnv := func(name string) {
+		if name == "" {
+			return
+		}
+		if _, ok := seen[name]; !ok {
+			out.EnvVarNames = append(out.EnvVarNames, name)
+			seen[name] = struct{}{}
+		}
+	}
+	addEnv(profileRedis.EnvVarName)
+	for _, n := range profileRedis.EnvVarNames {
+		addEnv(n)
+	}
+	return out
+}
+
+func mergeHooksSpecs(callerHooks, profileHooks *previewv1alpha1.HooksSpec) *previewv1alpha1.HooksSpec {
+	if profileHooks == nil {
+		return callerHooks
+	}
+	out := &previewv1alpha1.HooksSpec{}
+	if callerHooks != nil {
+		out = callerHooks.DeepCopy()
+	}
+
+	appendUnique := func(dst []previewv1alpha1.HookJobSpec, src []previewv1alpha1.HookJobSpec) []previewv1alpha1.HookJobSpec {
+		seen := make(map[string]struct{}, len(dst))
+		for _, h := range dst {
+			seen[h.Name] = struct{}{}
+		}
+		for _, h := range src {
+			if _, ok := seen[h.Name]; !ok {
+				dst = append(dst, *h.DeepCopy())
+				seen[h.Name] = struct{}{}
+			}
+		}
+		return dst
+	}
+
+	// Profile preProvision runs first (or unique append), profile postTeardown always runs.
+	out.PreProvision = appendUnique(append([]previewv1alpha1.HookJobSpec(nil), profileHooks.PreProvision...), out.PreProvision)
+	out.PostTeardown = appendUnique(out.PostTeardown, profileHooks.PostTeardown)
+	return out
+}

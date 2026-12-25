@@ -10,6 +10,56 @@ watchNamespace: ""
 
 leaderElect: true
 
+# Operator-level security and quota policies (S1, S2, W9).
+policy:
+  # Restrict all preview workloads, container overrides, and hooks to these registry prefixes.
+  # Example: ["ghcr.io/myorg/", "registry.gitlab.com/myorg/"]
+  allowedImageRegistries: []
+  # Optional allowlist of baseline service names (or "namespace/service") permitted to be cloned.
+  allowedServices: []
+  # Optional denylist of baseline services that must never be cloned (e.g. ["iam"]).
+  deniedServices: []
+  # Permit spec.baseNamespace != metadata.namespace (keep false unless required).
+  allowCrossNamespace: false
+  # Maximum concurrent active PreviewEnvironments per namespace (0 = unlimited).
+  maxPreviewsPerNamespace: 0
+
+# Operator-wide defaults applied to helper pods (SQL jobs, ephemeral Redis, hooks) (M9).
+helperPodDefaults:
+  imagePullSecrets: []
+  nodeSelector: {}
+  tolerations: []
+  postgresImage: ""
+  redisImage: ""
+
+# Native Kubernetes ValidatingAdmissionPolicy (CEL, K8s 1.30+) to reject cross-namespace/invalid specs at admission time.
+admissionPolicy:
+  enabled: false
+  maxTtl: "168h"
+
+# Optional klados-proxy (share-ingress) reverse proxy for subdomain previews and idle scale-to-zero wake-up.
+proxy:
+  enabled: false
+  replicaCount: 1
+  image:
+    repository: ghcr.io/spichen/klados-proxy
+    tag: latest
+    pullPolicy: IfNotPresent
+  proxyBaseDomain: ""
+  upstreamURL: ""
+  upstreamHost: ""
+  wakeTimeout: "60s"
+  gatewayRef:
+    name: ""
+    namespace: ""
+  resources:
+    requests:
+      cpu: 25m
+      memory: 32Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi
+
 serviceAccount:
   create: true
   name: ""

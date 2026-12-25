@@ -2,47 +2,86 @@ package postgres
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
+	"github.com/spichen/klados/internal/poddefaults"
 )
 
 const (
 	DefaultTemplateDatabase = "staging"
 	DefaultEnvVarName       = "DATABASE_URL"
 	DefaultPostgresImage    = "postgres:18-alpine"
+	DefaultSnapshotTimeout  = 2 * time.Minute
 )
 
 var nonAlnumRegex = regexp.MustCompile(`[^a-z0-9_]+`)
 
-// Result represents the current state of Postgres provisioning for a PreviewEnvironment.
+// Options configures runtime dependencies for Postgres provisioners.
+type Options struct {
+	Scheme      *runtime.Scheme
+	PodDefaults *poddefaults.Config
+	Now         func() time.Time
+}
+
+func (o Options) now() time.Time {
+	if o.Now != nil {
+		return o.Now()
+	}
+	return time.Now().UTC()
+}
+
+// Result represents the current state of Postgres provisioning for one database entry.
 type Result struct {
 	Ready         bool
+	LogicalName   string
+	ClusterRef    string
 	DatabaseName  string
+	RoleName      string
+	CopyMethod    string
 	ConnectionURL string
 	EnvVarName    string
+	EnvVars       map[string]string
+	Services      []string
 	Message       string
 }
 
-// Provisioner manages database isolation lifecycle for a PreviewEnvironment.
+// Provisioner manages database isolation lifecycle for a single database entry.
 type Provisioner interface {
 	Provision(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment) (Result, error)
 	Teardown(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment) (bool, error)
 }
 
-// NewProvisioner returns the appropriate Provisioner for the given PostgresMode.
-func NewProvisioner(mode previewv1alpha1.PostgresMode) Provisioner {
+// DatabaseProvisioner supports provisioning one PostgresDatabaseSpec inside a multi-database PreviewEnvironment.
+type DatabaseProvisioner interface {
+	Provisioner
+	ProvisionDatabase(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment, db previewv1alpha1.PostgresDatabaseSpec, multiDB bool, opts Options) (Result, error)
+	TeardownDatabase(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment, db previewv1alpha1.PostgresDatabaseSpec, multiDB bool) (bool, error)
+}
+
+// NewProvisioner returns the appropriate DatabaseProvisioner for the given PostgresMode.
+func NewProvisioner(mode previewv1alpha1.PostgresMode) DatabaseProvisioner {
 	switch mode {
 	case previewv1alpha1.PostgresModeSnapshotClone:
 		return &SnapshotProvisioner{}
+	case previewv1alpha1.PostgresModeEphemeralSchema:
+		return &EphemeralSchemaProvisioner{}
 	case previewv1alpha1.PostgresModeShared:
 		return &SharedProvisioner{}
 	default:
@@ -50,42 +89,175 @@ func NewProvisioner(mode previewv1alpha1.PostgresMode) Provisioner {
 	}
 }
 
-// SanitizeDBName produces a deterministic, SQL-safe PostgreSQL database name for a preview.
+// ProvisionAll provisions every database configured in preview.Spec.Postgres (P1).
+func ProvisionAll(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment, opts Options) ([]Result, error) {
+	dbs := preview.Spec.Postgres.EffectiveDatabases()
+	if len(dbs) == 0 {
+		return nil, nil
+	}
+	multiDB := len(dbs) > 1
+	results := make([]Result, 0, len(dbs))
+	for _, db := range dbs {
+		if db.ClusterRef == "" && db.Mode != previewv1alpha1.PostgresModeEphemeralSchema {
+			return nil, fmt.Errorf("postgres database %q requires clusterRef", db.Name)
+		}
+		prov := NewProvisioner(db.Mode)
+		res, err := prov.ProvisionDatabase(ctx, c, preview, db, multiDB, opts)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, res)
+	}
+	return results, nil
+}
+
+// TeardownAll tears down every database configured in preview.Spec.Postgres (P1).
+// Returns true once all databases have finished tearing down.
+func TeardownAll(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment) (bool, error) {
+	dbs := preview.Spec.Postgres.EffectiveDatabases()
+	if len(dbs) == 0 {
+		return true, nil
+	}
+	multiDB := len(dbs) > 1
+	allDone := true
+	for _, db := range dbs {
+		if db.ClusterRef == "" && db.Mode != previewv1alpha1.PostgresModeEphemeralSchema {
+			continue
+		}
+		prov := NewProvisioner(db.Mode)
+		done, err := prov.TeardownDatabase(ctx, c, preview, db, multiDB)
+		if err != nil {
+			return false, err
+		}
+		if !done {
+			allDone = false
+		}
+	}
+	return allDone, nil
+}
+
+// SanitizeDBName produces a deterministic, SQL-safe PostgreSQL identifier (<= 63 chars)
+// with a short SHA-256 hash suffix when truncating to avoid collisions (P12).
 func SanitizeDBName(previewName string) string {
-	s := strings.ToLower(previewName)
+	return sanitizeIdentifier("prev", previewName)
+}
+
+// SanitizeMultiDBName produces a collision-safe PostgreSQL database name for a specific logical DB in a preview.
+func SanitizeMultiDBName(previewName, dbKey string, multiDB bool) string {
+	if !multiDB || dbKey == "" {
+		return SanitizeDBName(previewName)
+	}
+	return sanitizeIdentifier("prev", previewName+"_"+dbKey)
+}
+
+// SanitizeRoleName produces a deterministic, collision-safe PostgreSQL role name for a preview DB (P4).
+func SanitizeRoleName(previewName, dbKey string, multiDB bool) string {
+	raw := previewName
+	if multiDB && dbKey != "" {
+		raw = previewName + "_" + dbKey
+	}
+	return sanitizeIdentifier("prev_role", raw)
+}
+
+func sanitizeIdentifier(prefix, raw string) string {
+	s := strings.ToLower(raw)
 	s = strings.ReplaceAll(s, "-", "_")
 	s = nonAlnumRegex.ReplaceAllString(s, "_")
 	s = strings.Trim(s, "_")
 	if s == "" {
 		s = "default"
 	}
-	name := "prev_" + s
-	if len(name) > 63 {
-		name = name[:63]
+	name := prefix + "_" + s
+	if len(name) <= 63 {
+		return name
 	}
-	return name
+	h := sha256.Sum256([]byte(prefix + "_" + raw))
+	hashSuffix := hex.EncodeToString(h[:4]) // 8 hex chars
+	maxPrefix := 63 - 1 - len(hashSuffix)   // 54
+	return strings.TrimRight(name[:maxPrefix], "_") + "_" + hashSuffix
 }
 
-func effectiveEnvVarName(spec *previewv1alpha1.PostgresSpec) string {
-	if spec != nil && spec.EnvVarName != "" {
-		return spec.EnvVarName
+func safeKubeName(parts ...string) string {
+	raw := strings.ToLower(strings.Join(parts, "-"))
+	re := regexp.MustCompile(`[^a-z0-9-]+`)
+	s := strings.Trim(re.ReplaceAllString(raw, "-"), "-")
+	if len(s) <= 63 {
+		return s
+	}
+	h := sha256.Sum256([]byte(raw))
+	suffix := hex.EncodeToString(h[:4])
+	return strings.TrimRight(s[:54], "-") + "-" + suffix
+}
+
+func effectiveDBEnvVarName(db previewv1alpha1.PostgresDatabaseSpec) string {
+	if db.EnvVarName != "" {
+		return db.EnvVarName
 	}
 	return DefaultEnvVarName
 }
 
-func effectiveTemplateDB(spec *previewv1alpha1.PostgresSpec) string {
-	if spec != nil && spec.TemplateDatabase != "" {
-		return spec.TemplateDatabase
+func effectiveDBTemplate(db previewv1alpha1.PostgresDatabaseSpec) string {
+	if db.TemplateDatabase != "" {
+		return db.TemplateDatabase
 	}
 	return DefaultTemplateDatabase
 }
 
-// resolveClusterCredentials looks up CNPG-managed credentials (<clusterRef>-superuser or <clusterRef>-app).
-func resolveClusterCredentials(ctx context.Context, c client.Client, namespace, clusterRef string) (username, password, secretName string, err error) {
-	candidates := []string{
+// buildConnectionEnvVars populates primary URL, additional URLs, and optional split env vars (P2).
+func buildConnectionEnvVars(db previewv1alpha1.PostgresDatabaseSpec, user, pass, host string, port int, dbName string) (string, map[string]string) {
+	connURL := buildPostgresURL(user, pass, host, port, dbName)
+	envs := map[string]string{}
+
+	primaryEnv := effectiveDBEnvVarName(db)
+	// Always inject URL env var unless SplitEnv is configured and EnvVarName was explicitly omitted?
+	// Keeping DATABASE_URL injected when EnvVarName is set OR when SplitEnv is nil ensures backwards compat.
+	if db.EnvVarName != "" || db.SplitEnv == nil {
+		envs[primaryEnv] = connURL
+	}
+	for _, extra := range db.EnvVarNames {
+		if extra != "" {
+			envs[extra] = connURL
+		}
+	}
+	if db.SplitEnv != nil {
+		if db.SplitEnv.HostEnv != "" {
+			envs[db.SplitEnv.HostEnv] = host
+		}
+		if db.SplitEnv.PortEnv != "" {
+			envs[db.SplitEnv.PortEnv] = strconv.Itoa(port)
+		}
+		if db.SplitEnv.UserEnv != "" {
+			envs[db.SplitEnv.UserEnv] = user
+		}
+		if db.SplitEnv.PasswordEnv != "" {
+			envs[db.SplitEnv.PasswordEnv] = pass
+		}
+		if db.SplitEnv.DatabaseEnv != "" {
+			envs[db.SplitEnv.DatabaseEnv] = dbName
+		}
+	}
+	return connURL, envs
+}
+
+// resolveAdminCredentials looks up CNPG admin credentials (<clusterRef>-superuser first, then <clusterRef>-app)
+// for administrative DDL jobs (CREATE DATABASE / CREATE ROLE / DROP DATABASE).
+func resolveAdminCredentials(ctx context.Context, c client.Client, namespace, clusterRef string) (username, password, secretName string, err error) {
+	return resolveCredentialsOrder(ctx, c, namespace, []string{
 		clusterRef + "-superuser",
 		clusterRef + "-app",
-	}
+	})
+}
+
+// resolveAppCredentials prefers least-privilege CNPG application credentials (<clusterRef>-app)
+// before falling back to <clusterRef>-superuser (P4).
+func resolveAppCredentials(ctx context.Context, c client.Client, namespace, clusterRef string) (username, password, secretName string, err error) {
+	return resolveCredentialsOrder(ctx, c, namespace, []string{
+		clusterRef + "-app",
+		clusterRef + "-superuser",
+	})
+}
+
+func resolveCredentialsOrder(ctx context.Context, c client.Client, namespace string, candidates []string) (username, password, secretName string, err error) {
 	for _, name := range candidates {
 		sec := &corev1.Secret{}
 		if getErr := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, sec); getErr == nil {
@@ -103,6 +275,24 @@ func resolveClusterCredentials(ctx context.Context, c client.Client, namespace, 
 		}
 	}
 	return "postgres", "", "", nil
+}
+
+func generateRandomPassword(numBytes int) (string, error) {
+	b := make([]byte, numBytes)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func setOwnerRefIfSameNamespace(preview *previewv1alpha1.PreviewEnvironment, obj metav1.Object, scheme *runtime.Scheme) {
+	if preview == nil || obj == nil || scheme == nil {
+		return
+	}
+	if preview.Namespace != obj.GetNamespace() {
+		return
+	}
+	_ = controllerutil.SetControllerReference(preview, obj, scheme)
 }
 
 func buildPostgresURL(username, password, host string, port int, dbName string) string {
@@ -123,22 +313,40 @@ func buildPostgresURL(username, password, host string, port int, dbName string) 
 type SharedProvisioner struct{}
 
 func (p *SharedProvisioner) Provision(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment) (Result, error) {
-	pg := preview.Spec.Postgres
-	dbName := effectiveTemplateDB(pg)
-	user, pass, _, err := resolveClusterCredentials(ctx, c, preview.Spec.BaseNamespace, pg.ClusterRef)
+	dbs := preview.Spec.Postgres.EffectiveDatabases()
+	if len(dbs) == 0 {
+		return Result{}, fmt.Errorf("postgres is not enabled")
+	}
+	return p.ProvisionDatabase(ctx, c, preview, dbs[0], false, Options{})
+}
+
+func (p *SharedProvisioner) Teardown(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment) (bool, error) {
+	return true, nil
+}
+
+func (p *SharedProvisioner) ProvisionDatabase(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment, db previewv1alpha1.PostgresDatabaseSpec, _ bool, _ Options) (Result, error) {
+	dbName := effectiveDBTemplate(db)
+	user, pass, _, err := resolveAppCredentials(ctx, c, preview.Spec.BaseNamespace, db.ClusterRef)
 	if err != nil {
 		return Result{}, err
 	}
-	host := fmt.Sprintf("%s-rw.%s.svc", pg.ClusterRef, preview.Spec.BaseNamespace)
+	host := fmt.Sprintf("%s-rw.%s.svc", db.ClusterRef, preview.Spec.BaseNamespace)
+	connURL, envs := buildConnectionEnvVars(db, user, pass, host, 5432, dbName)
 	return Result{
 		Ready:         true,
+		LogicalName:   db.Name,
+		ClusterRef:    db.ClusterRef,
 		DatabaseName:  dbName,
-		ConnectionURL: buildPostgresURL(user, pass, host, 5432, dbName),
-		EnvVarName:    effectiveEnvVarName(pg),
+		RoleName:      user,
+		CopyMethod:    "shared",
+		ConnectionURL: connURL,
+		EnvVarName:    effectiveDBEnvVarName(db),
+		EnvVars:       envs,
+		Services:      append([]string(nil), db.Services...),
 		Message:       "Connected to shared baseline Postgres cluster",
 	}, nil
 }
 
-func (p *SharedProvisioner) Teardown(_ context.Context, _ client.Client, _ *previewv1alpha1.PreviewEnvironment) (bool, error) {
+func (p *SharedProvisioner) TeardownDatabase(_ context.Context, _ client.Client, _ *previewv1alpha1.PreviewEnvironment, _ previewv1alpha1.PostgresDatabaseSpec, _ bool) (bool, error) {
 	return true, nil
 }

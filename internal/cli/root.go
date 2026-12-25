@@ -22,20 +22,23 @@ import (
 
 // PreviewSummary is the structured output designed for both humans and AI coding agents.
 type PreviewSummary struct {
-	Name             string                             `json:"name"`
-	Namespace        string                             `json:"namespace"`
-	TargetService    string                             `json:"targetService,omitempty"`
-	Image            string                             `json:"image,omitempty"`
-	Services         []previewv1alpha1.ServiceStatus    `json:"services,omitempty"`
-	Phase            previewv1alpha1.PreviewPhase       `json:"phase"`
-	PreviewURL       string                             `json:"previewUrl,omitempty"`
-	RoutingHeader    string                             `json:"routingHeader,omitempty"`
-	CurlExample      string                             `json:"curlExample,omitempty"`
-	PostgresDatabase string                             `json:"postgresDatabase,omitempty"`
-	RedisDbIndex     *int32                             `json:"redisDbIndex,omitempty"`
-	RedisService     string                             `json:"redisService,omitempty"`
-	ExpiresAt        string                             `json:"expiresAt,omitempty"`
-	Conditions       []previewv1alpha1.PreviewCondition `json:"conditions,omitempty"`
+	Name               string                                   `json:"name"`
+	Namespace          string                                   `json:"namespace"`
+	ObservedGeneration int64                                    `json:"observedGeneration,omitempty"`
+	TargetService      string                                   `json:"targetService,omitempty"`
+	Image              string                                   `json:"image,omitempty"`
+	Services           []previewv1alpha1.ServiceStatus          `json:"services,omitempty"`
+	Phase              previewv1alpha1.PreviewPhase             `json:"phase"`
+	PreviewURL         string                                   `json:"previewUrl,omitempty"`
+	RoutingHeader      string                                   `json:"routingHeader,omitempty"`
+	CurlExample        string                                   `json:"curlExample,omitempty"`
+	PostgresDatabase   string                                   `json:"postgresDatabase,omitempty"`
+	PostgresCopyMethod string                                   `json:"postgresCopyMethod,omitempty"`
+	PostgresDatabases  []previewv1alpha1.PostgresDatabaseStatus `json:"postgresDatabases,omitempty"`
+	RedisDbIndex       *int32                                   `json:"redisDbIndex,omitempty"`
+	RedisService       string                                   `json:"redisService,omitempty"`
+	ExpiresAt          string                                   `json:"expiresAt,omitempty"`
+	Conditions         []previewv1alpha1.PreviewCondition       `json:"conditions,omitempty"`
 }
 
 func summarizePreview(p *previewv1alpha1.PreviewEnvironment) PreviewSummary {
@@ -44,6 +47,7 @@ func summarizePreview(p *previewv1alpha1.PreviewEnvironment) PreviewSummary {
 		for _, specSvc := range p.EffectiveServices() {
 			svcs = append(svcs, previewv1alpha1.ServiceStatus{
 				TargetService: specSvc.TargetService,
+				WorkloadKind:  specSvc.WorkloadKind,
 				WorkloadName:  p.WorkloadNameFor(specSvc.TargetService),
 				Image:         specSvc.Image,
 			})
@@ -62,19 +66,22 @@ func summarizePreview(p *previewv1alpha1.PreviewEnvironment) PreviewSummary {
 	}
 
 	s := PreviewSummary{
-		Name:             p.Name,
-		Namespace:        p.Namespace,
-		TargetService:    targetService,
-		Image:            image,
-		Services:         svcs,
-		Phase:            p.Status.Phase,
-		PreviewURL:       p.Status.PreviewURL,
-		RoutingHeader:    p.Status.RoutingHeader,
-		PostgresDatabase: p.Status.PostgresDatabase,
-		RedisDbIndex:     p.Status.RedisDbIndex,
-		RedisService:     p.Status.RedisService,
-		ExpiresAt:        p.Status.ExpiresAt,
-		Conditions:       p.Status.Conditions,
+		Name:               p.Name,
+		Namespace:          p.Namespace,
+		ObservedGeneration: p.Status.ObservedGeneration,
+		TargetService:      targetService,
+		Image:              image,
+		Services:           svcs,
+		Phase:              p.Status.Phase,
+		PreviewURL:         p.Status.PreviewURL,
+		RoutingHeader:      p.Status.RoutingHeader,
+		PostgresDatabase:   p.Status.PostgresDatabase,
+		PostgresCopyMethod: p.Status.PostgresCopyMethod,
+		PostgresDatabases:  p.Status.PostgresDatabases,
+		RedisDbIndex:       p.Status.RedisDbIndex,
+		RedisService:       p.Status.RedisService,
+		ExpiresAt:          p.Status.ExpiresAt,
+		Conditions:         p.Status.Conditions,
 	}
 	if s.Phase == "" {
 		s.Phase = previewv1alpha1.PhasePending
@@ -108,7 +115,11 @@ func printSummary(w io.Writer, s PreviewSummary, asJSON bool) error {
 			if svc.MeshRouteName != "" {
 				meshPart = " mesh=" + svc.MeshRouteName
 			}
-			fmt.Fprintf(w, "  - %s (%s) ready=%v%s%s\n", svc.TargetService, svc.Image, svc.Ready, meshPart, urlPart)
+			msgPart := ""
+			if svc.Message != "" {
+				msgPart = " (" + svc.Message + ")"
+			}
+			fmt.Fprintf(w, "  - %s (%s) ready=%v%s%s%s\n", svc.TargetService, svc.Image, svc.Ready, meshPart, urlPart, msgPart)
 		}
 	} else if s.TargetService != "" {
 		fmt.Fprintf(w, "Service:   %s (%s)\n", s.TargetService, s.Image)
@@ -122,8 +133,17 @@ func printSummary(w io.Writer, s PreviewSummary, asJSON bool) error {
 	if s.CurlExample != "" {
 		fmt.Fprintf(w, "Curl:      %s\n", s.CurlExample)
 	}
-	if s.PostgresDatabase != "" {
-		fmt.Fprintf(w, "Postgres:  %s\n", s.PostgresDatabase)
+	if len(s.PostgresDatabases) > 1 {
+		fmt.Fprintln(w, "Postgres:")
+		for _, db := range s.PostgresDatabases {
+			fmt.Fprintf(w, "  - %s (%s/%s) role=%s copy=%s ready=%v\n", db.Name, db.ClusterRef, db.Database, db.Role, db.CopyMethod, db.Ready)
+		}
+	} else if s.PostgresDatabase != "" {
+		if s.PostgresCopyMethod != "" {
+			fmt.Fprintf(w, "Postgres:  %s (%s)\n", s.PostgresDatabase, s.PostgresCopyMethod)
+		} else {
+			fmt.Fprintf(w, "Postgres:  %s\n", s.PostgresDatabase)
+		}
 	}
 	if s.RedisService != "" {
 		fmt.Fprintf(w, "Redis:     %s (ephemeral)\n", s.RedisService)
@@ -191,6 +211,7 @@ func NewRootCmd() *cobra.Command {
 		newStatusCmd(gf),
 		newListCmd(gf),
 		newLogsCmd(gf),
+		newRenewCmd(gf),
 		newDownCmd(gf),
 	)
 

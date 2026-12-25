@@ -31,18 +31,48 @@ spec:
 
 > **Lock-free template tip:** Maintain a quiet `staging_template` database (refreshed nightly or on `main` deploy) and set `spec.postgres.templateDatabase: staging_template`. `CREATE DATABASE ... WITH TEMPLATE` requires zero active connections on the template database, so using a dedicated template prevents lock contention with live staging traffic.
 
-**How it works:** `klados` runs a short-lived Job executing:
+**How it works:** `klados` runs a short-lived Job (with `RestartPolicy: Never`) that:
+1. Verifies `templateDatabase` exists and has no active connections (or terminates them if `terminateTemplateConnections: true`), and inspects `SHOW file_copy_method` (reporting `status.postgresCopyMethod` and warning if not `clone`).
+2. Creates a **dedicated least-privilege PostgreSQL role** (`prev_role_<hash>`, `NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`) with a random password—never exposing CNPG superuser credentials to preview pods.
+3. Clones the database owned by that role:
 ```sql
-CREATE DATABASE "prev_mr_42" WITH TEMPLATE "staging_template" STRATEGY = FILE_COPY;
+CREATE DATABASE "prev_mr_42" WITH TEMPLATE "staging_template" OWNER "prev_role_mr_42" STRATEGY = FILE_COPY;
 ```
-On teardown, `klados` terminates preview connections and drops `"prev_mr_42"`.
+On teardown, `klados` drops `"prev_mr_42"` (`WITH (FORCE)`) and drops the preview role.
+
+### Multi-Database, Multi-Cluster & Split Connection Env Vars
+Use `spec.postgres.databases` to branch multiple logical databases (even across different CNPG clusters) and map each database to specific services, with optional split connection env vars (`hostEnv`, `portEnv`, `userEnv`, `passwordEnv`, `databaseEnv`) and multiple URL env vars (`envVarNames`):
+
+```yaml
+spec:
+  postgres:
+    mode: pg18-reflink
+    databases:
+      - name: core
+        clusterRef: main-pg
+        templateDatabase: core_template
+        services: ["core"]
+        envVarName: DATABASE_URL
+        splitEnv:
+          hostEnv: DB_HOST
+          portEnv: DB_PORT
+          userEnv: DB_USER
+          passwordEnv: DB_PASSWORD
+          databaseEnv: DB_NAME
+      - name: analytics
+        clusterRef: analytics-pg
+        templateDatabase: analytics_template
+        services: ["insights"]
+```
 
 ---
 
 ### Mode B: `snapshot-clone` (Full Instance Isolation)
-Best when you need full PostgreSQL superuser isolation, custom extensions/settings, or don't run PostgreSQL 18 yet.
+Best when you need full PostgreSQL instance isolation, custom extensions/settings, or don't run PostgreSQL 18 yet.
 
-**Prerequisites:** A CSI driver supporting `VolumeSnapshot` (AWS EBS, GCP PD, Azure Disk, Longhorn, Ceph/Rook, OpenEBS ZFS).
+**Prerequisites:** A CSI driver supporting `VolumeSnapshot` (AWS EBS, GCP PD, Azure Disk, Longhorn, Ceph/Rook, OpenEBS ZFS). Note that Barman object-store backups do not produce CSI `VolumeSnapshot` objects—`autoLatestSnapshot` fails cleanly after `snapshotWaitTimeout` (default `2m`) if no ready snapshot exists.
+
+**Cluster fidelity:** Klados reads the source CNPG `Cluster` and preserves `storage.size`, `storageClass`, `walStorage` (snapshotting & restoring both data and WAL volumes when configured), `imageName`, `postgresql` parameters/extensions, `resources`, UIDs/GIDs, and scheduling placement, while discovering the active primary PVC from `status.currentPrimary` and stripping staging `backup` configuration. Preview pods receive `<cluster>-app` credentials rather than superuser credentials.
 
 #### Pre-warmed Snapshots with `autoLatestSnapshot: true`
 Instead of waiting for a live snapshot on every preview creation, configure a CNPG `ScheduledBackup` (`method: volumeSnapshot`) to take periodic staging snapshots, then set:
@@ -70,21 +100,29 @@ Connects preview pods directly to the baseline staging database without branchin
 
 Configure via `spec.redis`:
 
-### Mode A: `ephemeral` (Recommended for BullMQ, Streams & Pub/Sub)
-Because **Redis Pub/Sub** is server-global across logical DB indexes (`SELECT N`), teams using BullMQ, Redis Streams, or Pub/Sub should use `mode: ephemeral`:
+> **Redis Cluster limitation:** Neither mode supports Redis Cluster topology (and `logical-db` relies on numbered databases `SELECT N`, which Redis Cluster does not support). If staging runs Redis Cluster, use `mode: ephemeral` (the default) for an isolated standalone Redis per preview; note that cluster-specific commands/hash-slot behavior will not be exercised in previews.
+
+### Mode A: `ephemeral` (Default — Recommended for BullMQ, Streams & Pub/Sub)
+Because **Redis Pub/Sub** is server-global across logical DB indexes (`SELECT N`), `ephemeral` is the default mode:
 
 ```yaml
 spec:
   redis:
     mode: ephemeral
-    image: redis:7-alpine   # optional, default: redis:7-alpine
-    port: 6379              # optional, default: 6379
-    envVarName: REDIS_URL   # optional, default: REDIS_URL
+    image: redis:7-alpine        # optional
+    port: 6379                   # optional
+    envVarName: REDIS_URL        # primary env var
+    envVarNames:                 # optional additional env vars
+      - TENANT_PURGE_REDIS_URL
+    auth: true                   # default true: random per-preview --requirepass
+    networkPolicy: true          # default true: restrict ingress to this preview's pods
+    maxMemory: "192mb"           # optional
+    maxMemoryPolicy: allkeys-lru # default allkeys-lru
 ```
 
-- Reconciles a lightweight 1-replica `Deployment` + `ClusterIP` `Service` (`redis-prev-<name>`, ~32Mi request, boots in `<1s`, persistence disabled via `--save "" --appendonly no`).
-- Injects `REDIS_URL=redis://redis-prev-<name>:6379/0` into all preview services in the CR.
-- Deletes the `Deployment` and `Service` on teardown—zero Pub/Sub leakage, no 63-DB limit, no `FLUSHDB`.
+- Reconciles a lightweight 1-replica `Deployment`, `ClusterIP` `Service` (`redis-prev-<name>`, 256Mi default limit), per-preview password `Secret` (`redis-prev-<name>-auth`), and isolating `NetworkPolicy`.
+- Injects `redis://:<password>@redis-prev-<name>:6379/0` into all configured Redis env vars across preview workloads and init containers.
+- Deletes all ephemeral Redis resources cleanly on teardown—zero Pub/Sub leakage, no 63-DB limit, no `FLUSHDB`.
 
-### Mode B: `logical-db` (Default / Backwards-Compatible)
-Allocates an exclusive logical DB index (`1..maxDbIndex`, reserving `0` for baseline) on a shared standalone Redis instance via optimistic locking on `ConfigMap/klados-redis-leases`. On teardown, executes `SELECT <idx>` + `FLUSHDB` over TCP RESP and releases the lease.
+### Mode B: `logical-db` (Shared Standalone Redis)
+Allocates an exclusive logical DB index (`1..maxDbIndex`, reserving `0` for baseline) on a shared **standalone** Redis instance via optimistic locking on `ConfigMap/klados-redis-leases`. Supports `authSecretRef` (`passwordKey`, optional `usernameKey`) and `tls: true` (`rediss://`). On teardown, executes `AUTH` (when configured) + `SELECT <idx>` + `FLUSHDB` over TCP/TLS RESP and releases the lease; if the shared Redis remains unreachable past the teardown timeout (default `2m`), Klados emits a `RedisFlushSkipped` Warning Event recording the unflushed DB index and releases the lease so deletion completes cleanly.

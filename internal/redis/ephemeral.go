@@ -2,18 +2,25 @@ package redis
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
+	"github.com/spichen/klados/internal/poddefaults"
 )
 
 const (
@@ -26,12 +33,16 @@ type EphemeralResult struct {
 	ServiceName string
 	URL         string
 	EnvVarName  string
+	EnvVars     map[string]string
 	Message     string
 }
 
-// EphemeralProvisioner manages a dedicated lightweight Redis Deployment + Service
-// per PreviewEnvironment, avoiding Pub/Sub cross-talk and logical DB limits.
-type EphemeralProvisioner struct{}
+// EphemeralProvisioner manages a dedicated lightweight Redis Deployment, Service,
+// per-preview password Secret, and isolating NetworkPolicy per PreviewEnvironment (D6, S5).
+type EphemeralProvisioner struct {
+	Scheme      *runtime.Scheme
+	PodDefaults *poddefaults.Config
+}
 
 // NewEphemeralProvisioner returns a new EphemeralProvisioner.
 func NewEphemeralProvisioner() *EphemeralProvisioner {
@@ -43,11 +54,17 @@ func EphemeralName(previewName string) string {
 	return "redis-prev-" + previewName
 }
 
-func effectiveEphemeralImage(spec *previewv1alpha1.RedisSpec) string {
-	if spec != nil && spec.Image != "" {
-		return spec.Image
+// EphemeralAuthSecretName returns the Secret name storing the per-preview ephemeral Redis password.
+func EphemeralAuthSecretName(previewName string) string {
+	return "redis-prev-" + previewName + "-auth"
+}
+
+func (p *EphemeralProvisioner) effectiveImage(spec *previewv1alpha1.RedisSpec) string {
+	var specImg string
+	if spec != nil {
+		specImg = spec.Image
 	}
-	return DefaultEphemeralImage
+	return p.PodDefaults.EffectiveRedisImage(specImg, DefaultEphemeralImage)
 }
 
 func ephemeralSelectorLabels(previewName string) map[string]string {
@@ -70,19 +87,167 @@ func buildEphemeralRedisHost(preview *previewv1alpha1.PreviewEnvironment, svcNam
 	return fmt.Sprintf("%s.%s.svc", svcName, preview.Spec.BaseNamespace)
 }
 
-// Provision reconciles the ephemeral Redis Deployment and ClusterIP Service, returning Ready=true once available.
+func (p *EphemeralProvisioner) setOwnerRef(preview *previewv1alpha1.PreviewEnvironment, obj metav1.Object) {
+	if preview == nil || obj == nil || p.Scheme == nil {
+		return
+	}
+	if preview.Namespace != obj.GetNamespace() {
+		return
+	}
+	_ = controllerutil.SetControllerReference(preview, obj, p.Scheme)
+}
+
+func (p *EphemeralProvisioner) ensureAuthSecret(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment) (string, error) {
+	ns := preview.Spec.BaseNamespace
+	secName := EphemeralAuthSecretName(preview.Name)
+	existing := &corev1.Secret{}
+	err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: secName}, existing)
+	if err == nil {
+		if pass := string(existing.Data["password"]); pass != "" {
+			return pass, nil
+		}
+		if pass := existing.StringData["password"]; pass != "" {
+			return pass, nil
+		}
+	} else if !apierrors.IsNotFound(err) {
+		return "", err
+	}
+
+	b := make([]byte, 20)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generate ephemeral redis password: %w", err)
+	}
+	pass := hex.EncodeToString(b)
+	sec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      secName,
+			Namespace: ns,
+			Labels:    ephemeralManagedLabels(preview.Name),
+		},
+		Type: corev1.SecretTypeOpaque,
+		StringData: map[string]string{
+			"password": pass,
+		},
+	}
+	p.setOwnerRef(preview, sec)
+	if createErr := c.Create(ctx, sec); createErr != nil {
+		if apierrors.IsAlreadyExists(createErr) {
+			if getErr := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: secName}, existing); getErr == nil {
+				if pw := string(existing.Data["password"]); pw != "" {
+					return pw, nil
+				}
+				return existing.StringData["password"], nil
+			}
+		}
+		return "", fmt.Errorf("create ephemeral redis auth secret %s: %w", secName, createErr)
+	}
+	return pass, nil
+}
+
+func defaultEphemeralResources(spec *previewv1alpha1.RedisSpec) corev1.ResourceRequirements {
+	if spec != nil && spec.Resources != nil {
+		return *spec.Resources.DeepCopy()
+	}
+	return corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("50m"),
+			corev1.ResourceMemory: resource.MustParse("64Mi"),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("500m"),
+			corev1.ResourceMemory: resource.MustParse("256Mi"),
+		},
+	}
+}
+
+func buildRedisContainerCommand(spec *previewv1alpha1.RedisSpec, port int32, useAuth bool, authSecretName string) ([]string, []string, []corev1.EnvVar) {
+	baseArgs := []string{"--save", "", "--appendonly", "no", "--port", fmt.Sprintf("%d", port)}
+	if spec != nil && spec.MaxMemory != "" {
+		baseArgs = append(baseArgs, "--maxmemory", spec.MaxMemory)
+		policy := spec.MaxMemoryPolicy
+		if policy == "" {
+			policy = "allkeys-lru"
+		}
+		baseArgs = append(baseArgs, "--maxmemory-policy", policy)
+	} else if spec != nil && spec.MaxMemoryPolicy != "" {
+		baseArgs = append(baseArgs, "--maxmemory-policy", spec.MaxMemoryPolicy)
+	} else {
+		baseArgs = append(baseArgs, "--maxmemory", "192mb", "--maxmemory-policy", "allkeys-lru")
+	}
+	if spec != nil && len(spec.ExtraArgs) > 0 {
+		baseArgs = append(baseArgs, spec.ExtraArgs...)
+	}
+
+	if !useAuth {
+		return nil, baseArgs, nil
+	}
+
+	// Pass password from Secret via environment variable so it is not stored in plaintext in Deployment args (S5).
+	env := []corev1.EnvVar{
+		{
+			Name: "REDIS_PASSWORD",
+			ValueFrom: &corev1.EnvVarSource{
+				SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: authSecretName},
+					Key:                  "password",
+				},
+			},
+		},
+	}
+	cmd := []string{"/bin/sh", "-c", `exec redis-server "$@" --requirepass "$REDIS_PASSWORD"`, "--"}
+	return cmd, baseArgs, env
+}
+
+// Provision reconciles the ephemeral Redis Deployment, ClusterIP Service, auth Secret, and NetworkPolicy.
 func (p *EphemeralProvisioner) Provision(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment) (EphemeralResult, error) {
 	ns := preview.Spec.BaseNamespace
 	name := EphemeralName(preview.Name)
-	port := effectivePort(preview.Spec.Redis)
-	image := effectiveEphemeralImage(preview.Spec.Redis)
-	envVar := effectiveEnvVarName(preview.Spec.Redis)
+	spec := preview.Spec.Redis
+	port := effectivePort(spec)
+	image := p.effectiveImage(spec)
+	envVar := effectiveEnvVarName(spec)
 	host := buildEphemeralRedisHost(preview, name)
-	url := fmt.Sprintf("redis://%s:%d/0", host, port)
+
+	useAuth := spec.EffectiveAuth()
+	var password string
+	if useAuth {
+		var err error
+		password, err = p.ensureAuthSecret(ctx, c, preview)
+		if err != nil {
+			return EphemeralResult{}, err
+		}
+	}
+	redisURL := buildRedisURL("redis", "", password, host, port, 0)
+	envVars := buildRedisEnvVars(spec, redisURL)
 
 	replicas := int32(1)
 	selectorLabels := ephemeralSelectorLabels(preview.Name)
 	managedLabels := ephemeralManagedLabels(preview.Name)
+
+	cmd, args, env := buildRedisContainerCommand(spec, port, useAuth, EphemeralAuthSecretName(preview.Name))
+	podSpec := corev1.PodSpec{
+		Containers: []corev1.Container{
+			{
+				Name:      "redis",
+				Image:     image,
+				Command:   cmd,
+				Args:      args,
+				Env:       env,
+				Ports:     []corev1.ContainerPort{{Name: "redis", ContainerPort: port, Protocol: corev1.ProtocolTCP}},
+				Resources: defaultEphemeralResources(spec),
+				ReadinessProbe: &corev1.Probe{
+					ProbeHandler: corev1.ProbeHandler{
+						TCPSocket: &corev1.TCPSocketAction{
+							Port: intstr.FromInt32(port),
+						},
+					},
+					InitialDelaySeconds: 1,
+					PeriodSeconds:       2,
+				},
+			},
+		},
+	}
+	p.PodDefaults.Apply(&podSpec)
 
 	desiredDeploy := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
@@ -92,67 +257,31 @@ func (p *EphemeralProvisioner) Provision(ctx context.Context, c client.Client, p
 		},
 		Spec: appsv1.DeploymentSpec{
 			Replicas: &replicas,
-			Selector: &metav1.LabelSelector{
-				MatchLabels: selectorLabels,
-			},
+			Selector: &metav1.LabelSelector{MatchLabels: selectorLabels},
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: managedLabels,
-				},
-				Spec: corev1.PodSpec{
-					Containers: []corev1.Container{
-						{
-							Name:  "redis",
-							Image: image,
-							Args:  []string{"--save", "", "--appendonly", "no"},
-							Ports: []corev1.ContainerPort{
-								{
-									Name:          "redis",
-									ContainerPort: port,
-									Protocol:      corev1.ProtocolTCP,
-								},
-							},
-							Resources: corev1.ResourceRequirements{
-								Requests: corev1.ResourceList{
-									corev1.ResourceCPU:    resource.MustParse("50m"),
-									corev1.ResourceMemory: resource.MustParse("32Mi"),
-								},
-								Limits: corev1.ResourceList{
-									corev1.ResourceCPU:    resource.MustParse("250m"),
-									corev1.ResourceMemory: resource.MustParse("128Mi"),
-								},
-							},
-							ReadinessProbe: &corev1.Probe{
-								ProbeHandler: corev1.ProbeHandler{
-									TCPSocket: &corev1.TCPSocketAction{
-										Port: intstr.FromInt32(port),
-									},
-								},
-								InitialDelaySeconds: 1,
-								PeriodSeconds:       2,
-							},
-						},
-					},
-				},
+				ObjectMeta: metav1.ObjectMeta{Labels: managedLabels},
+				Spec:       podSpec,
 			},
 		},
 	}
+	p.setOwnerRef(preview, desiredDeploy)
 
 	deployReady := false
-	existingDeploy := &appsv1.Deployment{}
-	err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, existingDeploy)
-	if apierrors.IsNotFound(err) {
-		if createErr := c.Create(ctx, desiredDeploy); createErr != nil {
-			return EphemeralResult{}, fmt.Errorf("create ephemeral redis deployment %s: %w", name, createErr)
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		existingDeploy := &appsv1.Deployment{}
+		getErr := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, existingDeploy)
+		if apierrors.IsNotFound(getErr) {
+			deployReady = false
+			return c.Create(ctx, desiredDeploy.DeepCopy())
+		} else if getErr != nil {
+			return getErr
 		}
-	} else if err != nil {
-		return EphemeralResult{}, err
-	} else {
 		existingDeploy.Labels = managedLabels
 		existingDeploy.Spec.Replicas = &replicas
 		existingDeploy.Spec.Template = desiredDeploy.Spec.Template
+		p.setOwnerRef(preview, existingDeploy)
 		if updateErr := c.Update(ctx, existingDeploy); updateErr != nil {
-			return EphemeralResult{}, fmt.Errorf("update ephemeral redis deployment %s: %w", name, updateErr)
+			return updateErr
 		}
 		if existingDeploy.Generation > 0 && existingDeploy.Status.ObservedGeneration > 0 &&
 			(existingDeploy.Status.ObservedGeneration < existingDeploy.Generation || existingDeploy.Status.UpdatedReplicas < 1) {
@@ -160,6 +289,10 @@ func (p *EphemeralProvisioner) Provision(ctx context.Context, c client.Client, p
 		} else {
 			deployReady = existingDeploy.Status.AvailableReplicas >= 1 || existingDeploy.Status.ReadyReplicas >= 1
 		}
+		return nil
+	})
+	if err != nil {
+		return EphemeralResult{}, fmt.Errorf("reconcile ephemeral redis deployment %s: %w", name, err)
 	}
 
 	desiredSvc := &corev1.Service{
@@ -181,21 +314,29 @@ func (p *EphemeralProvisioner) Provision(ctx context.Context, c client.Client, p
 			},
 		},
 	}
+	p.setOwnerRef(preview, desiredSvc)
 
-	existingSvc := &corev1.Service{}
-	err = c.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, existingSvc)
-	if apierrors.IsNotFound(err) {
-		if createErr := c.Create(ctx, desiredSvc); createErr != nil {
-			return EphemeralResult{}, fmt.Errorf("create ephemeral redis service %s: %w", name, createErr)
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		existingSvc := &corev1.Service{}
+		getErr := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, existingSvc)
+		if apierrors.IsNotFound(getErr) {
+			return c.Create(ctx, desiredSvc.DeepCopy())
+		} else if getErr != nil {
+			return getErr
 		}
-	} else if err != nil {
-		return EphemeralResult{}, err
-	} else {
 		existingSvc.Labels = managedLabels
 		existingSvc.Spec.Selector = selectorLabels
 		existingSvc.Spec.Ports = desiredSvc.Spec.Ports
-		if updateErr := c.Update(ctx, existingSvc); updateErr != nil {
-			return EphemeralResult{}, fmt.Errorf("update ephemeral redis service %s: %w", name, updateErr)
+		p.setOwnerRef(preview, existingSvc)
+		return c.Update(ctx, existingSvc)
+	}); err != nil {
+		return EphemeralResult{}, fmt.Errorf("reconcile ephemeral redis service %s: %w", name, err)
+	}
+
+	// Create NetworkPolicy isolating ephemeral Redis to pods belonging to this preview (S5).
+	if spec.EffectiveNetworkPolicy() {
+		if err := p.reconcileNetworkPolicy(ctx, c, preview, ns, name, port, selectorLabels, managedLabels); err != nil {
+			return EphemeralResult{}, err
 		}
 	}
 
@@ -207,13 +348,77 @@ func (p *EphemeralProvisioner) Provision(ctx context.Context, c client.Client, p
 	return EphemeralResult{
 		Ready:       deployReady,
 		ServiceName: name,
-		URL:         url,
+		URL:         redisURL,
 		EnvVarName:  envVar,
+		EnvVars:     envVars,
 		Message:     msg,
 	}, nil
 }
 
-// Teardown deletes the ephemeral Redis Deployment and Service for the preview.
+func (p *EphemeralProvisioner) reconcileNetworkPolicy(
+	ctx context.Context,
+	c client.Client,
+	preview *previewv1alpha1.PreviewEnvironment,
+	ns, name string,
+	port int32,
+	selectorLabels, managedLabels map[string]string,
+) error {
+	proto := corev1.ProtocolTCP
+	pPort := intstr.FromInt32(port)
+	desired := &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: ns,
+			Labels:    managedLabels,
+		},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: selectorLabels},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+			Ingress: []networkingv1.NetworkPolicyIngressRule{
+				{
+					Ports: []networkingv1.NetworkPolicyPort{
+						{Protocol: &proto, Port: &pPort},
+					},
+					From: []networkingv1.NetworkPolicyPeer{
+						{
+							PodSelector: &metav1.LabelSelector{
+								MatchLabels: map[string]string{
+									"klados.io/environment": preview.Name,
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	p.setOwnerRef(preview, desired)
+
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		existing := &networkingv1.NetworkPolicy{}
+		getErr := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, existing)
+		if apierrors.IsNotFound(getErr) {
+			return c.Create(ctx, desired.DeepCopy())
+		}
+		if getErr != nil {
+			return getErr
+		}
+		existing.Labels = managedLabels
+		existing.Spec = desired.Spec
+		p.setOwnerRef(preview, existing)
+		return c.Update(ctx, existing)
+	})
+	// Gracefully ignore if cluster scheme or RBAC doesn't support NetworkPolicies.
+	if apierrors.IsForbidden(err) || runtime.IsNotRegisteredError(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reconcile ephemeral redis NetworkPolicy %s: %w", name, err)
+	}
+	return nil
+}
+
+// Teardown deletes the ephemeral Redis Deployment, Service, auth Secret, and NetworkPolicy for the preview.
 func (p *EphemeralProvisioner) Teardown(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment) error {
 	ns := preview.Spec.BaseNamespace
 	name := EphemeralName(preview.Name)
@@ -223,6 +428,12 @@ func (p *EphemeralProvisioner) Teardown(ctx context.Context, c client.Client, pr
 	}
 	if err := c.Delete(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete ephemeral redis service %s: %w", name, err)
+	}
+	if err := c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: EphemeralAuthSecretName(preview.Name)}}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete ephemeral redis auth secret: %w", err)
+	}
+	if err := c.Delete(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsForbidden(err) && !runtime.IsNotRegisteredError(err) {
+		return fmt.Errorf("delete ephemeral redis networkpolicy %s: %w", name, err)
 	}
 	return nil
 }

@@ -1,0 +1,25 @@
+name: E2E (kind)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  kind-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: klados-e2e
+
+      - name: Run Klados end-to-end test suite
+        run: ./deploy/kind/e2e-test.sh klados-e2e

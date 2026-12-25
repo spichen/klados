@@ -1,0 +1,101 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: serviceprofiles.klados.io
+spec:
+  group: klados.io
+  names:
+    kind: ServiceProfile
+    listKind: ServiceProfileList
+    plural: serviceprofiles
+    singular: serviceprofile
+    shortNames:
+      - sp
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - name: Cloneable
+          type: boolean
+          jsonPath: .spec.cloneable
+        - name: Locked
+          type: boolean
+          jsonPath: .spec.lockOverrides
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                cloneable:
+                  type: boolean
+                  default: true
+                  description: Whether this service is safe to clone in preview environments.
+                lockOverrides:
+                  type: boolean
+                  default: true
+                  description: Prevent PreviewEnvironment callers from weakening this profile's volume, ConfigMap, env, or hook rules.
+                allowedImageRegistries:
+                  type: array
+                  items:
+                    type: string
+                workloads:
+                  type: array
+                  items:
+                    type: object
+                    required: [targetService]
+                    properties:
+                      targetService:
+                        type: string
+                        minLength: 1
+                      workloadKind:
+                        type: string
+                        enum: [Deployment, StatefulSet]
+                      serviceName:
+                        type: string
+                      containerName:
+                        type: string
+                      containers:
+                        type: array
+                        items:
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
+                      updateInitContainers:
+                        type: boolean
+                        default: true
+                      httpRouteRef:
+                        type: string
+                      meshRouting:
+                        type: boolean
+                      subdomainPrefix:
+                        type: string
+                      envOverrides:
+                        type: array
+                        items:
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
+                      volumeOverrides:
+                        type: array
+                        items:
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
+                      configMapOverrides:
+                        type: array
+                        items:
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
+                      resources:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                postgres:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                redis:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                hooks:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true

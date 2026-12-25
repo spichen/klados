@@ -4,6 +4,9 @@ metadata:
   name: klados
   namespace: staging
 ---
+# Operator Role scoped to a single namespace.
+# Note on Secrets (S4): the operator reads CNPG credentials (<cluster>-superuser / <cluster>-app)
+# and optional Redis auth secrets, and manages per-preview secrets (prev-*-secrets, prev-pg-role-*, redis-prev-*-auth).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -16,23 +19,38 @@ rules:
   - apiGroups: ["klados.io"]
     resources: ["previewenvironments/status", "previewenvironments/finalizers"]
     verbs: ["get", "update", "patch"]
+  - apiGroups: ["klados.io"]
+    resources: ["serviceprofiles", "kladospolicies"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
-    resources: ["deployments"]
+    resources: ["deployments", "statefulsets"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: [""]
-    resources: ["services", "secrets", "configmaps", "pods", "pods/log"]
+    resources: ["services", "secrets", "configmaps", "persistentvolumeclaims", "pods", "pods/log"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
   - apiGroups: ["batch"]
     resources: ["jobs"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["httproutes"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["gateways"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["snapshot.storage.k8s.io"]
     resources: ["volumesnapshots"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -50,6 +68,8 @@ roleRef:
   name: klados-manager
 ---
 # Least-privilege Role for CI pipelines and AI coding agents (no cluster-admin needed).
+# Pair with operator policy flags (--allowed-image-registries, --allowed-services, --denied-services)
+# so CI/agent principals can only deploy approved images and services (S1).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

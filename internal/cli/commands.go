@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
 	"text/tabwriter"
 	"time"
 
@@ -60,7 +62,7 @@ func newListCmd(gf *globalFlags) *cobra.Command {
 				return enc.Encode(summaries)
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "NAME\tPHASE\tSERVICE\tURL\tPG_DB\tREDIS_DB\tEXPIRES")
+			fmt.Fprintln(tw, "NAME\tPHASE\tSERVICE\tURL\tPG_DB\tREDIS\tEXPIRES")
 			for _, s := range summaries {
 				redisStr := "-"
 				if s.RedisService != "" {
@@ -80,15 +82,30 @@ func newListCmd(gf *globalFlags) *cobra.Command {
 	}
 }
 
+// sortPodsNewestFirst prefers Running pods and orders by CreationTimestamp descending (L9).
+func sortPodsNewestFirst(pods []corev1.Pod) {
+	sort.SliceStable(pods, func(i, j int) bool {
+		iRunning := pods[i].Status.Phase == corev1.PodRunning
+		jRunning := pods[j].Status.Phase == corev1.PodRunning
+		if iRunning != jRunning {
+			return iRunning
+		}
+		return pods[i].CreationTimestamp.After(pods[j].CreationTimestamp.Time)
+	})
+}
+
 func newLogsCmd(gf *globalFlags) *cobra.Command {
 	var (
-		service string
-		tail    int64
-		follow  bool
+		service   string
+		container string
+		tail      int64
+		follow    bool
+		allPods   bool
+		previous  bool
 	)
 	cmd := &cobra.Command{
 		Use:   "logs <name>",
-		Short: "Fetch logs from a preview pod",
+		Short: "Fetch logs from the newest preview pod (or all pods with --all)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, cs, err := newKubeClient(gf.kubeconfig)
@@ -102,11 +119,13 @@ func newLogsCmd(gf *globalFlags) *cobra.Command {
 
 			svcs := p.EffectiveServices()
 			targetService := service
-			containerName := p.Spec.ContainerName
+			containerName := container
 			if targetService == "" && len(svcs) > 0 {
 				targetService = svcs[0].TargetService
-				containerName = svcs[0].ContainerName
-			} else {
+				if containerName == "" {
+					containerName = svcs[0].ContainerName
+				}
+			} else if containerName == "" {
 				for _, s := range svcs {
 					if s.TargetService == targetService {
 						containerName = s.ContainerName
@@ -115,37 +134,121 @@ func newLogsCmd(gf *globalFlags) *cobra.Command {
 				}
 			}
 
+			labelSelector := fmt.Sprintf("klados.io/environment=%s", p.Name)
+			if !allPods || service != "" {
+				labelSelector = fmt.Sprintf("klados.io/environment=%s,klados.io/service=%s", p.Name, targetService)
+			}
+
 			pods, err := cs.CoreV1().Pods(p.Spec.BaseNamespace).List(cmd.Context(), metav1.ListOptions{
-				LabelSelector: fmt.Sprintf("klados.io/environment=%s,klados.io/service=%s", p.Name, targetService),
+				LabelSelector: labelSelector,
 			})
 			if err != nil {
 				return err
 			}
 			if len(pods.Items) == 0 {
-				return fmt.Errorf("no pods found for preview %s (service %s) in namespace %s", p.Name, targetService, p.Spec.BaseNamespace)
+				return fmt.Errorf("no pods found for preview %s in namespace %s (selector: %s)", p.Name, p.Spec.BaseNamespace, labelSelector)
 			}
 
-			podName := pods.Items[0].Name
-			opts := &corev1.PodLogOptions{
-				Container: containerName,
-				Follow:    follow,
-			}
-			if tail > 0 {
-				opts.TailLines = &tail
+			sortPodsNewestFirst(pods.Items)
+
+			targets := pods.Items[:1]
+			if allPods {
+				targets = pods.Items
 			}
 
-			stream, err := cs.CoreV1().Pods(p.Spec.BaseNamespace).GetLogs(podName, opts).Stream(cmd.Context())
-			if err != nil {
-				return err
+			for _, pod := range targets {
+				opts := &corev1.PodLogOptions{
+					Container: containerName,
+					Follow:    follow && !allPods,
+					Previous:  previous,
+				}
+				if tail > 0 {
+					opts.TailLines = &tail
+				}
+
+				stream, err := cs.CoreV1().Pods(p.Spec.BaseNamespace).GetLogs(pod.Name, opts).Stream(cmd.Context())
+				if err != nil {
+					if allPods {
+						fmt.Fprintf(cmd.ErrOrStderr(), "[%s] error fetching logs: %v\n", pod.Name, err)
+						continue
+					}
+					return err
+				}
+				if allPods {
+					scanner := bufio.NewScanner(stream)
+					for scanner.Scan() {
+						fmt.Fprintf(cmd.OutOrStdout(), "[%s] %s\n", pod.Name, scanner.Text())
+					}
+					_ = stream.Close()
+				} else {
+					_, copyErr := io.Copy(cmd.OutOrStdout(), stream)
+					_ = stream.Close()
+					if copyErr != nil {
+						return copyErr
+					}
+				}
 			}
-			defer stream.Close()
-			_, err = io.Copy(cmd.OutOrStdout(), stream)
-			return err
+			return nil
 		},
 	}
 	cmd.Flags().StringVarP(&service, "service", "s", "", "Target service name (for multi-service previews; defaults to first service)")
+	cmd.Flags().StringVarP(&container, "container", "c", "", "Container or initContainer name")
 	cmd.Flags().Int64Var(&tail, "tail", 100, "Number of recent log lines to display")
-	cmd.Flags().BoolVarP(&follow, "follow", "f", false, "Stream logs continuously")
+	cmd.Flags().BoolVarP(&follow, "follow", "f", false, "Stream logs continuously (single pod)")
+	cmd.Flags().BoolVar(&allPods, "all", false, "Print logs from all matching preview pods")
+	cmd.Flags().BoolVarP(&previous, "previous", "p", false, "Print logs for the previous terminated container instance")
+	return cmd
+}
+
+// newRenewCmd extends a live PreviewEnvironment's TTL by updating klados.io/renewed-at (L5).
+func newRenewCmd(gf *globalFlags) *cobra.Command {
+	var newTTL string
+	cmd := &cobra.Command{
+		Use:   "renew <name>",
+		Short: "Extend a PreviewEnvironment's TTL from now",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := args[0]
+			if newTTL != "" {
+				if d, err := time.ParseDuration(newTTL); err != nil || d <= 0 {
+					return fmt.Errorf("invalid --ttl %q", newTTL)
+				}
+			}
+			c, _, err := newKubeClient(gf.kubeconfig)
+			if err != nil {
+				return err
+			}
+			key := types.NamespacedName{Namespace: gf.namespace, Name: name}
+			p := &previewv1alpha1.PreviewEnvironment{}
+			if err := c.Get(cmd.Context(), key, p); err != nil {
+				return err
+			}
+			if p.Annotations == nil {
+				p.Annotations = map[string]string{}
+			}
+			nowStr := time.Now().UTC().Format(time.RFC3339)
+			p.Annotations["klados.io/renewed-at"] = nowStr
+			if newTTL != "" {
+				p.Spec.TTL = newTTL
+			}
+			if err := c.Update(cmd.Context(), p); err != nil {
+				return fmt.Errorf("renew PreviewEnvironment: %w", err)
+			}
+			if gf.asJSON {
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetIndent("", "  ")
+				return enc.Encode(map[string]string{
+					"name":      name,
+					"namespace": gf.namespace,
+					"renewedAt": nowStr,
+					"ttl":       p.EffectiveTTL(),
+				})
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Renewed PreviewEnvironment %s/%s (ttl=%s from %s)\n", gf.namespace, name, p.EffectiveTTL(), nowStr)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&newTTL, "ttl", "", "Optional new TTL duration (e.g. 24h, 48h)")
 	return cmd
 }
 

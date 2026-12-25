@@ -1,6 +1,6 @@
 # GitLab CI template for Nx monorepos deploying multi-service ephemeral
-# PreviewEnvironments with GAMMA east-west mesh routing, ephemeral Redis
-# (BullMQ / Streams / Pub/Sub), and CNPG Postgres branching.
+# PreviewEnvironments with Gateway API routing, ephemeral Redis (default),
+# and CloudNativePG Postgres branching.
 #
 # Include this in your monorepo's .gitlab-ci.yml and override the variables below
 # to match your staging cluster, Helm-deployed services, and registry.
@@ -9,25 +9,39 @@
 #   PREVIEW_KUBECONFIG  - Base64-encoded kubeconfig with the least-privilege `klados-agent` Role
 #   BASE_DOMAIN         - Staging wildcard base domain (e.g. staging.example.com)
 #   PG_CLUSTER          - CloudNativePG Cluster name in PREVIEW_NAMESPACE (optional)
+#
+# Mapping Nx apps to Kubernetes Deployments (M5):
+#   Set APP_DEPLOYMENTS_MAP as a JSON object mapping an Nx project name to one or more
+#   Kubernetes workload entries, e.g.:
+#     APP_DEPLOYMENTS_MAP: |
+#       {
+#         "core": [{"deployment": "oi-apps-core", "route": "staging-gateway-route"}],
+#         "monitoring": [
+#           {"deployment": "monitoring-api", "route": "staging-gateway-route"},
+#           {"deployment": "monitoring-worker"}
+#         ]
+#       }
+#   Any affected Nx app not present in APP_DEPLOYMENTS_MAP falls back to 1:1 naming
+#   using INGRESS_APPS / WORKER_APPS / ROUTE_SUFFIX.
 
 stages:
   - build
   - preview
 
 variables:
+  KLADOS_CLI_IMAGE: "ghcr.io/spichen/klados-cli:latest"
   PREVIEW_NAME: "mr-${CI_MERGE_REQUEST_IID}"
   PREVIEW_NAMESPACE: "staging"
   BASE_DOMAIN: "staging.example.com"
   PG_CLUSTER: "staging-pg"
   PG_MODE: "pg18-reflink"              # or "snapshot-clone" (pair with --pg-auto-snapshot)
   PG_TEMPLATE_DB: "staging_template"   # lock-free template DB for pg18-reflink
-  REDIS_MODE: "ephemeral"              # dedicated redis:7-alpine pod per preview
+  REDIS_MODE: "ephemeral"              # dedicated password-protected Redis pod per preview
   PREVIEW_TTL: "24h"
-  ROUTE_SUFFIX: "-route"               # e.g. app "api-service" -> HTTPRoute "api-service-route"
-  # Space-separated lists controlling how each Nx app is wired:
-  INGRESS_APPS: "api-service web-app"  # exposed via north-south Gateway HTTPRoute
-  WORKER_APPS: "worker-service"        # queue/background workers (no HTTP or mesh route)
-  # Any affected app not in INGRESS_APPS or WORKER_APPS gets GAMMA east-west mesh routing (mesh=true).
+  ROUTE_SUFFIX: "-route"               # fallback route suffix when not in APP_DEPLOYMENTS_MAP
+  INGRESS_APPS: "api-service web-app"  # fallback ingress apps
+  WORKER_APPS: "worker-service"        # fallback worker apps (no HTTP or mesh route)
+  APP_DEPLOYMENTS_MAP: "{}"            # optional JSON map: { "<nx-app>": [{"deployment":"...", "route":"...", "mesh":false, "kind":"Deployment", "service":"..."}] }
 
 build_affected_apps:
   stage: build
@@ -37,12 +51,13 @@ build_affected_apps:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   before_script:
-    - apk add --no-cache git nodejs npm
+    - apk add --no-cache git nodejs npm jq
     - echo "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
   script:
     - git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=50
     - |
-      AFFECTED=$(npx --yes nx show projects --affected --type=app --base="origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}" | tr '\n' ' ' | xargs)
+      # Parse Nx --json output reliably regardless of Nx version/output formatting (M4).
+      AFFECTED=$(npx --yes nx show projects --affected --type=app --base="origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}" --json | jq -r '.[]' | tr '\n' ' ' | xargs)
       echo "Affected Nx apps: ${AFFECTED:-<none>}"
       echo "AFFECTED_APPS=${AFFECTED}" > affected.env
       if [ -z "$AFFECTED" ]; then
@@ -61,6 +76,7 @@ build_affected_apps:
 
 deploy_preview:
   stage: preview
+  image: "${KLADOS_CLI_IMAGE}"
   needs:
     - job: build_affected_apps
       artifacts: true
@@ -86,6 +102,27 @@ deploy_preview:
       SWAP_ARGS=""
       for app in $AFFECTED_APPS; do
         IMG="${CI_REGISTRY_IMAGE}/${app}:${PREVIEW_NAME}-${CI_COMMIT_SHORT_SHA}"
+
+        # Check APP_DEPLOYMENTS_MAP for explicit Nx-app -> Deployment(s) mapping (M5).
+        MAPPED=$(echo "${APP_DEPLOYMENTS_MAP}" | jq -c --arg app "$app" '.[$app] // empty')
+        if [ -n "${MAPPED}" ]; then
+          for entry in $(echo "${MAPPED}" | jq -c '.[]'); do
+            DEP=$(echo "${entry}" | jq -r '.deployment')
+            ROUTE=$(echo "${entry}" | jq -r '.route // empty')
+            MESH=$(echo "${entry}" | jq -r '.mesh // false')
+            KIND=$(echo "${entry}" | jq -r '.kind // empty')
+            SVC=$(echo "${entry}" | jq -r '.service // empty')
+            SPEC="${DEP}=${IMG}"
+            [ -n "${ROUTE}" ] && SPEC="${SPEC},route=${ROUTE}"
+            [ "${MESH}" = "true" ] && SPEC="${SPEC},mesh=true"
+            [ -n "${KIND}" ] && SPEC="${SPEC},kind=${KIND}"
+            [ -n "${SVC}" ] && SPEC="${SPEC},svc=${SVC}"
+            SWAP_ARGS="${SWAP_ARGS} --swap ${SPEC}"
+          done
+          continue
+        fi
+
+        # Fallback 1:1 mapping using INGRESS_APPS and WORKER_APPS.
         case " ${INGRESS_APPS} " in
           *" ${app} "*)
             SWAP_ARGS="${SWAP_ARGS} --swap ${app}=${IMG},route=${app}${ROUTE_SUFFIX}"
@@ -124,6 +161,8 @@ deploy_preview:
 
 stop_preview:
   stage: preview
+  image: "${KLADOS_CLI_IMAGE}"
+  allow_failure: true
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       when: manual

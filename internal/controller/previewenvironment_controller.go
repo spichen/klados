@@ -4,20 +4,27 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
+	"github.com/spichen/klados/internal/poddefaults"
 	"github.com/spichen/klados/internal/postgres"
 	"github.com/spichen/klados/internal/redis"
 )
@@ -31,8 +38,11 @@ const (
 type PreviewEnvironmentReconciler struct {
 	client.Client
 	Scheme         *runtime.Scheme
+	Recorder       record.EventRecorder
 	RedisAllocator *redis.Allocator
 	EphemeralRedis *redis.EphemeralProvisioner
+	Policy         *PolicyConfig
+	PodDefaults    *poddefaults.Config
 	Now            func() time.Time
 }
 
@@ -47,17 +57,29 @@ func (r *PreviewEnvironmentReconciler) redisAllocator() *redis.Allocator {
 	if r.RedisAllocator != nil {
 		return r.RedisAllocator
 	}
-	return redis.NewAllocator()
+	a := redis.NewAllocator()
+	a.Now = r.Now
+	return a
 }
 
 func (r *PreviewEnvironmentReconciler) ephemeralRedis() *redis.EphemeralProvisioner {
 	if r.EphemeralRedis != nil {
 		return r.EphemeralRedis
 	}
-	return redis.NewEphemeralProvisioner()
+	return &redis.EphemeralProvisioner{
+		Scheme:      r.Scheme,
+		PodDefaults: r.PodDefaults,
+	}
 }
 
-// Reconcile drives the PreviewEnvironment lifecycle (provisioning, TTL expiration, and finalizer teardown).
+func (r *PreviewEnvironmentReconciler) recordEvent(preview *previewv1alpha1.PreviewEnvironment, eventType, reason, message string) {
+	if r.Recorder != nil && preview != nil {
+		r.Recorder.Event(preview, eventType, reason, message)
+	}
+}
+
+// Reconcile drives the PreviewEnvironment lifecycle (profiles, policies, TTL/idle-sleep, Postgres, Redis,
+// stateful hooks, workloads, Gateway/GAMMA routing, and finalizer teardown).
 func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
@@ -83,7 +105,47 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return ctrl.Result{Requeue: true}, nil
 	}
 
-	// 3. Evaluate TTL expiration.
+	// 2b. Generate a persistent random routing header token if requested (S3).
+	if preview.Spec.Routing != nil && preview.Spec.Routing.RandomHeaderValue && preview.Spec.Routing.HeaderValue == "" {
+		if preview.Annotations == nil || preview.Annotations[AnnotationHeaderToken] == "" {
+			tok, err := generateHeaderToken()
+			if err != nil {
+				return ctrl.Result{}, fmt.Errorf("generate routing header token: %w", err)
+			}
+			if preview.Annotations == nil {
+				preview.Annotations = map[string]string{}
+			}
+			preview.Annotations[AnnotationHeaderToken] = tok
+			if err := r.Update(ctx, preview); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{Requeue: true}, nil
+		}
+	}
+
+	// 2c. Detect spec generation change -> extend LastDeployedAt (L5) and reset stale phase (L2).
+	specChanged := preview.Generation > 0 && preview.Status.ObservedGeneration != preview.Generation
+	if specChanged {
+		nowTime := metav1.NewTime(r.now())
+		if preview.Status.ObservedGeneration > 0 {
+			preview.Status.LastDeployedAt = &nowTime
+		} else if preview.Status.LastDeployedAt == nil {
+			if !preview.CreationTimestamp.IsZero() {
+				ts := preview.CreationTimestamp
+				preview.Status.LastDeployedAt = &ts
+			} else {
+				preview.Status.LastDeployedAt = &nowTime
+			}
+		}
+		if preview.Status.Phase == previewv1alpha1.PhaseReady || preview.Status.Phase == previewv1alpha1.PhaseFailed || preview.Status.Phase == previewv1alpha1.PhaseSleeping {
+			preview.Status.Phase = previewv1alpha1.PhaseProvisioning
+		}
+	}
+
+	lastAct := metav1.NewTime(LatestActivityTime(preview, r.now()))
+	preview.Status.LastActiveAt = &lastAct
+
+	// 3. Evaluate TTL expiration (measured from latest of creation, last deploy, renewal, or proxy activity - L5).
 	expiresAt, expired, remaining, err := EvaluateTTL(preview, r.now())
 	if err != nil {
 		return r.failPreview(ctx, preview, "InvalidTTL", err.Error())
@@ -92,69 +154,183 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 
 	if expired {
 		logger.Info("PreviewEnvironment TTL expired, initiating deletion", "name", preview.Name, "expiresAt", preview.Status.ExpiresAt)
+		r.recordEvent(preview, corev1.EventTypeNormal, "TTLExpired", fmt.Sprintf("TTL expired at %s; deleting PreviewEnvironment", preview.Status.ExpiresAt))
 		if err := r.Delete(ctx, preview); err != nil && !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, nil
 	}
 
-	// 4. Validate target service(s) and their baseline Deployments and Services.
-	services := preview.EffectiveServices()
+	// 3b. Evaluate idle scale-to-zero window (spec.idleSleepAfter).
+	shouldSleep, untilSleep, idleErr := EvaluateIdleSleep(preview, r.now())
+	if idleErr != nil {
+		return r.failPreview(ctx, preview, "InvalidIdleSleepAfter", idleErr.Error())
+	}
+
+	// 4. Resolve platform-owned ServiceProfiles (expanding logical apps -> workloads, locked overrides, DBs, Redis, hooks).
+	resolved, profReason, profErr := resolvePreviewWithProfiles(ctx, r.Client, preview)
+	if profErr != nil {
+		return r.failPreview(ctx, preview, profReason, profErr.Error())
+	}
+
+	// 5. Enforce operator security & quota policies (static flags + KladosClusterPolicy + KladosPolicy CRDs).
+	if reason, policyErr := r.Policy.ValidateResolved(ctx, r.Client, preview, resolved); policyErr != nil {
+		return r.failPreview(ctx, preview, reason, policyErr.Error())
+	}
+
+	// 6. Validate resolved target service(s) and their baseline Deployments/StatefulSets and optional Services (W3, W4, X2).
+	services := resolved.Services
 	if len(services) == 0 {
 		return r.failPreview(ctx, preview, "InvalidSpec", "at least one service must be specified via spec.targetService or spec.services")
 	}
 
+	// Build a shallow copy of preview with resolved Postgres/Redis for provisioners.
+	effectivePreview := preview.DeepCopy()
+	effectivePreview.Spec.Postgres = resolved.Postgres
+	effectivePreview.Spec.Redis = resolved.Redis
+
 	ns := preview.Spec.BaseNamespace
-	baselineDeploys := make(map[string]*appsv1.Deployment, len(services))
+	baselineWorkloads := make(map[string]*baselineWorkload, len(services))
 	baselineSvcs := make(map[string]*corev1.Service, len(services))
+	swappedSvcHosts := make(map[string]string, len(services))
+
 	for _, svc := range services {
 		if svc.TargetService == "" || svc.Image == "" {
 			return r.failPreview(ctx, preview, "InvalidSpec", "each service entry requires targetService and image")
 		}
-		d := &appsv1.Deployment{}
-		if err := r.Get(ctx, types.NamespacedName{Namespace: ns, Name: svc.TargetService}, d); err != nil {
-			return r.failPreview(ctx, preview, "BaselineNotFound", fmt.Sprintf("baseline Deployment %s/%s: %v", ns, svc.TargetService, err))
+		bw, bwErr := fetchBaselineWorkload(ctx, r.Client, ns, svc)
+		if bwErr != nil {
+			return r.failPreview(ctx, preview, "BaselineNotFound", bwErr.Error())
 		}
+		if bw.isUnsafeToClone() {
+			return r.failPreview(ctx, preview, "ServiceNotCloneable",
+				fmt.Sprintf("baseline %s %s/%s is marked unsafe to clone (%s=false or %s=true)",
+					bw.Kind, ns, bw.Name, AnnotationCloneable, AnnotationUnsafeToClone))
+		}
+		baselineWorkloads[svc.TargetService] = bw
+
+		// Baseline Service is optional for worker workloads without HTTPRoute/MeshRouting (W4).
+		// For StatefulSets whose governing Service has a different name (e.g. *-headless), fall back to Spec.ServiceName.
+		svcName := svc.EffectiveServiceName()
 		s := &corev1.Service{}
-		if err := r.Get(ctx, types.NamespacedName{Namespace: ns, Name: svc.TargetService}, s); err != nil {
-			return r.failPreview(ctx, preview, "BaselineNotFound", fmt.Sprintf("baseline Service %s/%s: %v", ns, svc.TargetService, err))
+		svcErr := r.Get(ctx, types.NamespacedName{Namespace: ns, Name: svcName}, s)
+		if apierrors.IsNotFound(svcErr) && svc.ServiceName == "" &&
+			bw.Kind == previewv1alpha1.WorkloadKindStatefulSet && bw.StatefulSet != nil &&
+			bw.StatefulSet.Spec.ServiceName != "" && bw.StatefulSet.Spec.ServiceName != svcName {
+			svcName = bw.StatefulSet.Spec.ServiceName
+			svcErr = r.Get(ctx, types.NamespacedName{Namespace: ns, Name: svcName}, s)
 		}
-		baselineDeploys[svc.TargetService] = d
-		baselineSvcs[svc.TargetService] = s
+		if svcErr == nil {
+			baselineSvcs[svc.TargetService] = s
+			swappedSvcHosts[svcName] = preview.WorkloadNameFor(svc.TargetService)
+		} else if !apierrors.IsNotFound(svcErr) {
+			return ctrl.Result{}, svcErr
+		} else if svc.MeshRouting || effectiveHTTPRouteRef(preview, svc) != "" {
+			return r.failPreview(ctx, preview, "BaselineNotFound", fmt.Sprintf("baseline Service %s/%s required for routing: %v", ns, svcName, svcErr))
+		}
 	}
-	setCondition(preview, "BaselineValid", "True", "Validated", fmt.Sprintf("Validated %d baseline service(s)", len(services)))
+	setCondition(preview, "BaselineValid", "True", "Validated", fmt.Sprintf("Validated %d baseline workload(s)", len(services)))
 
 	if preview.Status.Phase == "" || preview.Status.Phase == previewv1alpha1.PhasePending {
 		preview.Status.Phase = previewv1alpha1.PhaseProvisioning
 	}
 
+	// Secret data holds Postgres, Redis, and dynamic preProvision hook outputs.
 	secretData := map[string]string{}
-	var secretEnvKeys []string
+	globalSecretEnvs := map[string]string{}
+	perSvcSecretEnvs := make(map[string]map[string]string, len(services))
 
-	// 5. Provision shared Postgres branch if enabled.
-	if preview.Spec.Postgres.IsEnabled() {
-		prov := postgres.NewProvisioner(preview.Spec.Postgres.Mode)
-		pgRes, pgErr := prov.Provision(ctx, r.Client, preview)
+	// 7. Provision Postgres (pg18-reflink, snapshot-clone, ephemeral-schema, or shared - single or multi-DB).
+	if effectivePreview.Spec.Postgres.IsEnabled() {
+		pgOpts := postgres.Options{
+			Scheme:      r.Scheme,
+			PodDefaults: r.PodDefaults,
+			Now:         r.Now,
+		}
+		pgResults, pgErr := postgres.ProvisionAll(ctx, r.Client, effectivePreview, pgOpts)
 		if pgErr != nil {
+			if apierrors.IsConflict(pgErr) {
+				return ctrl.Result{}, pgErr
+			}
 			setCondition(preview, "PostgresReady", "False", "ProvisionFailed", pgErr.Error())
 			return r.failPreview(ctx, preview, "PostgresError", pgErr.Error())
 		}
-		preview.Status.PostgresDatabase = pgRes.DatabaseName
-		if !pgRes.Ready {
-			setCondition(preview, "PostgresReady", "False", "Provisioning", pgRes.Message)
+
+		allPGReady := true
+		var waitingMsg string
+		dbStatuses := make([]previewv1alpha1.PostgresDatabaseStatus, 0, len(pgResults))
+		for idx, res := range pgResults {
+			if idx == 0 {
+				preview.Status.PostgresDatabase = res.DatabaseName
+				preview.Status.PostgresCopyMethod = res.CopyMethod
+			}
+			dbStatuses = append(dbStatuses, previewv1alpha1.PostgresDatabaseStatus{
+				Name:       res.LogicalName,
+				ClusterRef: res.ClusterRef,
+				Database:   res.DatabaseName,
+				Role:       res.RoleName,
+				CopyMethod: res.CopyMethod,
+				Ready:      res.Ready,
+				Message:    res.Message,
+			})
+			if res.CopyMethod == "copy" {
+				r.recordEvent(preview, corev1.EventTypeWarning, "SlowPostgresCopy",
+					fmt.Sprintf("CNPG cluster %s does not set file_copy_method=clone; database %s uses full file copy", res.ClusterRef, res.DatabaseName))
+			}
+			if !res.Ready {
+				allPGReady = false
+				if waitingMsg == "" {
+					waitingMsg = res.Message
+				}
+				continue
+			}
+
+			for envName, val := range res.EnvVars {
+				secKey := envName
+				if len(res.Services) > 0 {
+					prefix := res.LogicalName
+					if prefix == "" {
+						prefix = fmt.Sprintf("db%d", idx)
+					}
+					secKey = fmt.Sprintf("%s__%s", prefix, envName)
+					secretData[secKey] = val
+					for _, targetSvc := range res.Services {
+						if perSvcSecretEnvs[targetSvc] == nil {
+							perSvcSecretEnvs[targetSvc] = map[string]string{}
+						}
+						perSvcSecretEnvs[targetSvc][envName] = secKey
+					}
+				} else {
+					secretData[secKey] = val
+					globalSecretEnvs[envName] = secKey
+				}
+			}
+		}
+		preview.Status.PostgresDatabases = dbStatuses
+
+		if !allPGReady {
+			setCondition(preview, "PostgresReady", "False", "Provisioning", waitingMsg)
+			preview.Status.ObservedGeneration = preview.Generation
 			_ = r.Status().Update(ctx, preview)
 			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
 		}
-		setCondition(preview, "PostgresReady", "True", "Ready", pgRes.Message)
-		secretData[pgRes.EnvVarName] = pgRes.ConnectionURL
-		secretEnvKeys = append(secretEnvKeys, pgRes.EnvVarName)
+		setCondition(preview, "PostgresReady", "True", "Ready", fmt.Sprintf("Provisioned %d Postgres database(s)", len(pgResults)))
+	} else {
+		preview.Status.PostgresDatabase = ""
+		preview.Status.PostgresCopyMethod = ""
+		preview.Status.PostgresDatabases = nil
 	}
 
-	// 6. Provision shared Redis (ephemeral pod or logical DB lease) if enabled.
-	if preview.Spec.Redis.IsEnabled() {
-		if preview.Spec.Redis.EffectiveMode() == previewv1alpha1.RedisModeEphemeral {
-			epRes, redisErr := r.ephemeralRedis().Provision(ctx, r.Client, preview)
+	// 8. Provision Redis (ephemeral default or logical-db) and clean up inactive mode resources (D1..D6, S5, L7).
+	if effectivePreview.Spec.Redis.IsEnabled() {
+		if effectivePreview.Spec.Redis.EffectiveMode() == previewv1alpha1.RedisModeEphemeral {
+			_, _ = r.redisAllocator().ReleaseWithWarning(ctx, r.Client, effectivePreview)
+
+			epRes, redisErr := r.ephemeralRedis().Provision(ctx, r.Client, effectivePreview)
 			if redisErr != nil {
+				if apierrors.IsConflict(redisErr) {
+					return ctrl.Result{}, redisErr
+				}
 				setCondition(preview, "RedisReady", "False", "ProvisionFailed", redisErr.Error())
 				return r.failPreview(ctx, preview, "RedisError", redisErr.Error())
 			}
@@ -162,15 +338,23 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			preview.Status.RedisDbIndex = nil
 			if !epRes.Ready {
 				setCondition(preview, "RedisReady", "False", "Provisioning", epRes.Message)
+				preview.Status.ObservedGeneration = preview.Generation
 				_ = r.Status().Update(ctx, preview)
 				return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
 			}
 			setCondition(preview, "RedisReady", "True", "Ready", epRes.Message)
-			secretData[epRes.EnvVarName] = epRes.URL
-			secretEnvKeys = append(secretEnvKeys, epRes.EnvVarName)
+			for k, v := range epRes.EnvVars {
+				secretData[k] = v
+				globalSecretEnvs[k] = k
+			}
 		} else {
-			alloc, redisErr := r.redisAllocator().Allocate(ctx, r.Client, preview)
+			_ = r.ephemeralRedis().Teardown(ctx, r.Client, effectivePreview)
+
+			alloc, redisErr := r.redisAllocator().Allocate(ctx, r.Client, effectivePreview)
 			if redisErr != nil {
+				if apierrors.IsConflict(redisErr) {
+					return ctrl.Result{}, redisErr
+				}
 				setCondition(preview, "RedisReady", "False", "AllocationFailed", redisErr.Error())
 				return r.failPreview(ctx, preview, "RedisError", redisErr.Error())
 			}
@@ -178,71 +362,188 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			preview.Status.RedisDbIndex = &idx
 			preview.Status.RedisService = ""
 			setCondition(preview, "RedisReady", "True", "Allocated", fmt.Sprintf("Allocated Redis logical DB %d", idx))
-			secretData[alloc.EnvVarName] = alloc.URL
-			secretEnvKeys = append(secretEnvKeys, alloc.EnvVarName)
+			for k, v := range alloc.EnvVars {
+				secretData[k] = v
+				globalSecretEnvs[k] = k
+			}
 		}
+	} else {
+		_ = r.ephemeralRedis().Teardown(ctx, r.Client, effectivePreview)
+		_, _ = r.redisAllocator().ReleaseWithWarning(ctx, r.Client, effectivePreview)
+		preview.Status.RedisService = ""
+		preview.Status.RedisDbIndex = nil
 	}
 
-	sort.Strings(secretEnvKeys)
-
-	// 7. Reconcile shared per-preview Secret.
-	if len(secretData) > 0 {
-		if err := reconcileSecret(ctx, r.Client, preview, secretData); err != nil {
+	// 9. Reconcile shared per-preview Secret before preProvision hooks so hooks can read DB/Redis URLs.
+	hasSecret := len(secretData) > 0
+	if hasSecret {
+		if err := reconcileSecret(ctx, r.Client, r.Scheme, preview, secretData); err != nil {
+			if apierrors.IsConflict(err) {
+				return ctrl.Result{}, err
+			}
 			return ctrl.Result{}, fmt.Errorf("reconcile secret: %w", err)
 		}
 	}
 
-	// 8. Reconcile each swapped service's Deployment, Service, and Gateway API HTTPRoute.
-	multiService := len(services) > 1
-	allReady := true
-	svcStatuses := make([]previewv1alpha1.ServiceStatus, 0, len(services))
-
-	primaryURLSet := false
-	for i, svc := range services {
-		ready, err := reconcileDeployment(ctx, r.Client, preview, svc, baselineDeploys[svc.TargetService], secretEnvKeys)
-		if err != nil {
-			setCondition(preview, "WorkloadReady", "False", "ReconcileFailed", err.Error())
-			return r.failPreview(ctx, preview, "WorkloadError", err.Error())
+	// 10. Run preProvision lifecycle hooks (X1) and collect dynamic key/value outputs into preview Secret!
+	if resolved.Hooks != nil && len(resolved.Hooks.PreProvision) > 0 {
+		hooksDone, hookOutputs, hookMsg, hookErr := reconcileHooks(ctx, r.Client, r.Scheme, r.PodDefaults, preview, "pre", resolved.Hooks.PreProvision, hasSecret)
+		if hookErr != nil {
+			setCondition(preview, "HooksReady", "False", "PreProvisionFailed", hookErr.Error())
+			return r.failPreview(ctx, preview, "HookError", hookErr.Error())
 		}
-		if err := reconcileService(ctx, r.Client, preview, svc, baselineSvcs[svc.TargetService]); err != nil {
+		if !hooksDone {
+			setCondition(preview, "HooksReady", "False", "Running", hookMsg)
+			preview.Status.ObservedGeneration = preview.Generation
+			_ = r.Status().Update(ctx, preview)
+			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
+		}
+		setCondition(preview, "HooksReady", "True", "Completed", hookMsg)
+
+		if len(hookOutputs) > 0 {
+			outputKeys := make([]string, 0, len(hookOutputs))
+			for k, v := range hookOutputs {
+				secretData[k] = v
+				globalSecretEnvs[k] = k
+				outputKeys = append(outputKeys, k)
+			}
+			sort.Strings(outputKeys)
+			preview.Status.HookOutputKeys = outputKeys
+			hasSecret = true
+			if err := reconcileSecret(ctx, r.Client, r.Scheme, preview, secretData); err != nil {
+				if apierrors.IsConflict(err) {
+					return ctrl.Result{}, err
+				}
+				return ctrl.Result{}, fmt.Errorf("reconcile secret with hook outputs: %w", err)
+			}
+		}
+	} else {
+		preview.Status.HookOutputKeys = nil
+	}
+
+	// 11. Reconcile each swapped service's Deployment/StatefulSet (scaling to 0 if sleeping), optional Service, and NetworkPolicies.
+	desiredReplicas := int32(1)
+	if shouldSleep {
+		desiredReplicas = 0
+	}
+
+	artifacts := newWorkloadArtifacts()
+	allReady := true
+	var podDiagnostics []string
+	svcReadyMap := make(map[string]bool, len(services))
+	svcDiagMap := make(map[string]string, len(services))
+
+	for _, svc := range services {
+		svcSecretEnvs := mergeSecretEnvMaps(globalSecretEnvs, perSvcSecretEnvs[svc.TargetService])
+		bw := baselineWorkloads[svc.TargetService]
+
+		ready, diagMsg, wErr := reconcileWorkload(ctx, r.Client, r.Scheme, preview, svc, bw, svcSecretEnvs, swappedSvcHosts, desiredReplicas, artifacts)
+		if wErr != nil {
+			if apierrors.IsConflict(wErr) {
+				return ctrl.Result{}, wErr
+			}
+			setCondition(preview, "WorkloadReady", "False", "ReconcileFailed", wErr.Error())
+			return r.failPreview(ctx, preview, "WorkloadError", wErr.Error())
+		}
+
+		if err := reconcileService(ctx, r.Client, r.Scheme, preview, svc, baselineSvcs[svc.TargetService], artifacts); err != nil {
+			if apierrors.IsConflict(err) {
+				return ctrl.Result{}, err
+			}
 			setCondition(preview, "WorkloadReady", "False", "ServiceFailed", err.Error())
 			return r.failPreview(ctx, preview, "ServiceError", err.Error())
 		}
 
-		routingInfo, err := reconcileServiceRouting(ctx, r.Client, preview, svc, baselineSvcs[svc.TargetService], multiService)
-		if err != nil {
-			setCondition(preview, "RoutingReady", "False", "PatchFailed", err.Error())
-			return r.failPreview(ctx, preview, "RoutingError", err.Error())
+		if err := reconcileNetworkPolicies(ctx, r.Client, r.Scheme, preview, svc, bw.Template.Labels, artifacts); err != nil {
+			if apierrors.IsConflict(err) {
+				return ctrl.Result{}, err
+			}
+			setCondition(preview, "WorkloadReady", "False", "NetworkPolicyFailed", err.Error())
+			return r.failPreview(ctx, preview, "NetworkPolicyError", err.Error())
 		}
 
-		if i == 0 {
-			preview.Status.RoutingHeader = routingInfo.RoutingHeader
-			preview.Status.PreviewURL = routingInfo.PreviewURL
-		}
-		if !primaryURLSet && effectiveHTTPRouteRef(preview, svc) != "" {
-			preview.Status.PreviewURL = routingInfo.PreviewURL
-			primaryURLSet = true
-		}
+		svcReadyMap[svc.TargetService] = ready
+		svcDiagMap[svc.TargetService] = diagMsg
 		if !ready {
 			allReady = false
+			if diagMsg != "" {
+				podDiagnostics = append(podDiagnostics, diagMsg)
+			}
+		}
+	}
+
+	// 12. Prune stale workloads/services/ConfigMaps/PVCs/NetworkPolicies from removed services (L1).
+	if err := cleanupStaleWorkloads(ctx, r.Client, ns, preview.Name, artifacts); err != nil {
+		return ctrl.Result{}, fmt.Errorf("cleanup stale workloads: %w", err)
+	}
+
+	// 13. Reconcile separate Gateway API HTTPRoutes (header/baggage, subdomain/proxy, GAMMA mesh) & prune stale routes.
+	routingResults, routeErr := reconcileAllRouting(ctx, r.Client, r.Scheme, preview, services, baselineSvcs)
+	if routeErr != nil {
+		if apierrors.IsConflict(routeErr) {
+			return ctrl.Result{}, routeErr
+		}
+		setCondition(preview, "RoutingReady", "False", "ReconcileFailed", routeErr.Error())
+		return r.failPreview(ctx, preview, "RoutingError", routeErr.Error())
+	}
+
+	svcStatuses := make([]previewv1alpha1.ServiceStatus, 0, len(services))
+	primaryURLSet := false
+	for i, svc := range services {
+		rInfo := routingResults[svc.TargetService]
+		if i == 0 {
+			preview.Status.RoutingHeader = rInfo.RoutingHeader
+			preview.Status.PreviewURL = rInfo.PreviewURL
+		}
+		if !primaryURLSet && effectiveHTTPRouteRef(preview, svc) != "" {
+			preview.Status.PreviewURL = rInfo.PreviewURL
+			primaryURLSet = true
 		}
 		svcStatuses = append(svcStatuses, previewv1alpha1.ServiceStatus{
 			TargetService: svc.TargetService,
+			WorkloadKind:  baselineWorkloads[svc.TargetService].Kind,
 			WorkloadName:  preview.WorkloadNameFor(svc.TargetService),
 			Image:         svc.Image,
-			Ready:         ready,
-			PreviewURL:    routingInfo.PreviewURL,
-			MeshRouteName: routingInfo.MeshRouteName,
+			Ready:         svcReadyMap[svc.TargetService],
+			Message:       svcDiagMap[svc.TargetService],
+			PreviewURL:    rInfo.PreviewURL,
+			MeshRouteName: rInfo.MeshRouteName,
 		})
 	}
-
 	preview.Status.Services = svcStatuses
-	setCondition(preview, "RoutingReady", "True", "Patched", fmt.Sprintf("Gateway API routing configured for %d service(s)", len(services)))
+	setCondition(preview, "RoutingReady", "True", "Configured", fmt.Sprintf("Gateway API routing configured for %d service(s)", len(services)))
 
-	// 9. Update Status & requeue for TTL expiration.
+	// 14. Update Status (Sleeping, Provisioning, or Ready) & requeue.
+	preview.Status.ObservedGeneration = preview.Generation
+	prevPhase := preview.Status.Phase
+
+	if shouldSleep {
+		preview.Status.Sleeping = true
+		preview.Status.Phase = previewv1alpha1.PhaseSleeping
+		setCondition(preview, "WorkloadReady", "False", "Sleeping", fmt.Sprintf("Scaled to 0 replicas after %s idle", preview.Spec.IdleSleepAfter))
+		if err := r.Status().Update(ctx, preview); err != nil {
+			return ctrl.Result{}, err
+		}
+		if prevPhase != previewv1alpha1.PhaseSleeping {
+			previewPhaseTransitionsTotal.WithLabelValues(preview.Namespace, string(previewv1alpha1.PhaseSleeping)).Inc()
+			r.recordEvent(preview, corev1.EventTypeNormal, "Sleeping", fmt.Sprintf("Preview scaled to 0 replicas after %s idle", preview.Spec.IdleSleepAfter))
+		}
+		return ctrl.Result{RequeueAfter: remaining}, nil
+	}
+
+	preview.Status.Sleeping = false
+
 	if !allReady {
 		preview.Status.Phase = previewv1alpha1.PhaseProvisioning
-		setCondition(preview, "WorkloadReady", "False", "WaitingForPods", "Waiting for all preview pods to become ready")
+		waitReason := "WaitingForPods"
+		waitMsg := "Waiting for all preview pods to become ready"
+		if len(podDiagnostics) > 0 {
+			sort.Strings(podDiagnostics)
+			waitReason = "PodIssue"
+			waitMsg = strings.Join(podDiagnostics, "; ")
+			r.recordEvent(preview, corev1.EventTypeWarning, "PodIssue", waitMsg)
+		}
+		setCondition(preview, "WorkloadReady", "False", waitReason, waitMsg)
 		if err := r.Status().Update(ctx, preview); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -250,12 +551,25 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	}
 
 	preview.Status.Phase = previewv1alpha1.PhaseReady
-	setCondition(preview, "WorkloadReady", "True", "Ready", fmt.Sprintf("All %d preview Deployment(s) available", len(services)))
+	setCondition(preview, "WorkloadReady", "True", "Ready", fmt.Sprintf("All %d preview workload(s) available", len(services)))
+	setCondition(preview, "Ready", "True", "Ready", "PreviewEnvironment is ready")
 	if err := r.Status().Update(ctx, preview); err != nil {
 		return ctrl.Result{}, err
 	}
 
-	return ctrl.Result{RequeueAfter: remaining}, nil
+	if prevPhase != previewv1alpha1.PhaseReady {
+		previewPhaseTransitionsTotal.WithLabelValues(preview.Namespace, string(previewv1alpha1.PhaseReady)).Inc()
+		if !preview.CreationTimestamp.IsZero() {
+			provisionDurationSeconds.Observe(r.now().Sub(preview.CreationTimestamp.Time).Seconds())
+		}
+		r.recordEvent(preview, corev1.EventTypeNormal, "Ready", fmt.Sprintf("PreviewEnvironment ready at %s", preview.Status.PreviewURL))
+	}
+
+	requeueAfter := remaining
+	if untilSleep > 0 && untilSleep < requeueAfter {
+		requeueAfter = untilSleep
+	}
+	return ctrl.Result{RequeueAfter: requeueAfter}, nil
 }
 
 func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, preview *previewv1alpha1.PreviewEnvironment) (ctrl.Result, error) {
@@ -265,23 +579,57 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 
 	if preview.Status.Phase != previewv1alpha1.PhaseTerminating {
 		preview.Status.Phase = previewv1alpha1.PhaseTerminating
+		preview.Status.ObservedGeneration = preview.Generation
 		_ = r.Status().Update(ctx, preview)
+		previewPhaseTransitionsTotal.WithLabelValues(preview.Namespace, string(previewv1alpha1.PhaseTerminating)).Inc()
+		r.recordEvent(preview, corev1.EventTypeNormal, "Terminating", "Tearing down PreviewEnvironment resources")
 	}
 
-	// 1. Remove injected HTTPRoute rules & subdomain routes.
+	// Best-effort resolve profiles so profile-attached postTeardown hooks & Postgres/Redis are also torn down cleanly.
+	resolved, _, _ := resolvePreviewWithProfiles(ctx, r.Client, preview)
+	effectivePreview := preview.DeepCopy()
+	var effectiveHooks *previewv1alpha1.HooksSpec
+	if resolved != nil {
+		effectivePreview.Spec.Postgres = resolved.Postgres
+		effectivePreview.Spec.Redis = resolved.Redis
+		effectiveHooks = resolved.Hooks
+	} else {
+		effectiveHooks = preview.Spec.Hooks
+	}
+
+	// 1. Remove preview HTTPRoutes & any legacy injected baseline rules.
 	if err := cleanupRouting(ctx, r.Client, preview); err != nil {
 		return ctrl.Result{}, fmt.Errorf("cleanup routing: %w", err)
 	}
 
-	// 2. Delete all preview Deployments, Services, and Secret.
-	if err := cleanupWorkloads(ctx, r.Client, preview); err != nil {
+	// 2. Delete preview workloads, Services, ConfigMaps, PVCs, NetworkPolicies (keep Secret until postTeardown hooks finish).
+	if err := cleanupWorkloads(ctx, r.Client, preview, false); err != nil {
 		return ctrl.Result{}, fmt.Errorf("cleanup workloads: %w", err)
 	}
 
-	// 3. Clean up Postgres.
-	if preview.Spec.Postgres.IsEnabled() {
-		prov := postgres.NewProvisioner(preview.Spec.Postgres.Mode)
-		done, err := prov.Teardown(ctx, r.Client, preview)
+	// 3. Run postTeardown hooks (X1) while preview Secret (with dynamic preProvision outputs) / DB / Redis still exist.
+	if effectiveHooks != nil && len(effectiveHooks.PostTeardown) > 0 {
+		hooksDone, _, hookMsg, hookErr := reconcileHooks(ctx, r.Client, r.Scheme, r.PodDefaults, preview, "post", effectiveHooks.PostTeardown, true)
+		if hookErr != nil {
+			r.recordEvent(preview, corev1.EventTypeWarning, "PostTeardownHookFailed", hookErr.Error())
+			return ctrl.Result{}, fmt.Errorf("postTeardown hooks: %w", hookErr)
+		}
+		if !hooksDone {
+			setCondition(preview, "HooksReady", "False", "TeardownRunning", hookMsg)
+			_ = r.Status().Update(ctx, preview)
+			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
+		}
+	}
+
+	// 4. Delete hook Jobs, hook output Secret, and shared preview Secret.
+	_ = cleanupHookJobs(ctx, r.Client, preview)
+	if err := cleanupWorkloads(ctx, r.Client, preview, true); err != nil {
+		return ctrl.Result{}, fmt.Errorf("cleanup preview secret: %w", err)
+	}
+
+	// 5. Clean up Postgres (all databases / ephemeral Postgres pods).
+	if effectivePreview.Spec.Postgres.IsEnabled() {
+		done, err := postgres.TeardownAll(ctx, r.Client, effectivePreview)
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("cleanup postgres: %w", err)
 		}
@@ -290,20 +638,21 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		}
 	}
 
-	// 4. Clean up Redis (ephemeral Deployment/Service or SELECT + FLUSHDB + release lease).
-	if preview.Spec.Redis.IsEnabled() {
-		if preview.Spec.Redis.EffectiveMode() == previewv1alpha1.RedisModeEphemeral {
-			if err := r.ephemeralRedis().Teardown(ctx, r.Client, preview); err != nil {
-				return ctrl.Result{}, fmt.Errorf("cleanup ephemeral redis: %w", err)
-			}
-		} else {
-			if err := r.redisAllocator().Release(ctx, r.Client, preview); err != nil {
-				return ctrl.Result{}, fmt.Errorf("cleanup redis: %w", err)
-			}
+	// 6. Clean up Redis (ephemeral resources AND logical-db lease with unreachable-Redis timeout safety - D3).
+	if err := r.ephemeralRedis().Teardown(ctx, r.Client, effectivePreview); err != nil {
+		return ctrl.Result{}, fmt.Errorf("cleanup ephemeral redis: %w", err)
+	}
+	if effectivePreview.Spec.Redis.IsEnabled() && effectivePreview.Spec.Redis.EffectiveMode() == previewv1alpha1.RedisModeLogicalDB {
+		warn, err := r.redisAllocator().ReleaseWithWarning(ctx, r.Client, effectivePreview)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("cleanup redis: %w", err)
+		}
+		if warn != "" {
+			r.recordEvent(preview, corev1.EventTypeWarning, "RedisFlushSkipped", warn)
 		}
 	}
 
-	// 5. Remove finalizer.
+	// 7. Remove finalizer.
 	controllerutil.RemoveFinalizer(preview, FinalizerName)
 	if err := r.Update(ctx, preview); err != nil {
 		return ctrl.Result{}, err
@@ -312,10 +661,26 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 }
 
 func (r *PreviewEnvironmentReconciler) failPreview(ctx context.Context, preview *previewv1alpha1.PreviewEnvironment, reason, message string) (ctrl.Result, error) {
+	reconcileErrorsTotal.WithLabelValues(reason).Inc()
+	previewPhaseTransitionsTotal.WithLabelValues(preview.Namespace, string(previewv1alpha1.PhaseFailed)).Inc()
+	r.recordEvent(preview, corev1.EventTypeWarning, reason, message)
+
 	preview.Status.Phase = previewv1alpha1.PhaseFailed
+	preview.Status.ObservedGeneration = preview.Generation
 	setCondition(preview, "Ready", "False", reason, message)
 	_ = r.Status().Update(ctx, preview)
 	return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+}
+
+func mergeSecretEnvMaps(global, perSvc map[string]string) map[string]string {
+	out := make(map[string]string, len(global)+len(perSvc))
+	for k, v := range global {
+		out[k] = v
+	}
+	for k, v := range perSvc {
+		out[k] = v
+	}
+	return out
 }
 
 func setCondition(preview *previewv1alpha1.PreviewEnvironment, condType, status, reason, message string) {
@@ -338,9 +703,116 @@ func setCondition(preview *previewv1alpha1.PreviewEnvironment, condType, status,
 	})
 }
 
-// SetupWithManager registers the controller with the controller-runtime Manager.
+func (r *PreviewEnvironmentReconciler) mapBaselineWorkloadToPreviews(ctx context.Context, obj client.Object) []reconcile.Request {
+	if obj.GetLabels()["app.kubernetes.io/managed-by"] == "klados" {
+		if envName := obj.GetLabels()["klados.io/environment"]; envName != "" {
+			return r.findPreviewsByName(ctx, obj.GetNamespace(), envName)
+		}
+		return nil
+	}
+	list := &previewv1alpha1.PreviewEnvironmentList{}
+	if err := r.List(ctx, list); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range list.Items {
+		p := &list.Items[i]
+		if p.Spec.BaseNamespace != obj.GetNamespace() {
+			continue
+		}
+		for _, svc := range p.EffectiveServices() {
+			if svc.TargetService == obj.GetName() {
+				reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: p.Namespace, Name: p.Name}})
+				break
+			}
+		}
+	}
+	return reqs
+}
+
+func (r *PreviewEnvironmentReconciler) mapBaselineRouteToPreviews(ctx context.Context, obj client.Object) []reconcile.Request {
+	if obj.GetLabels()["app.kubernetes.io/managed-by"] == "klados" {
+		if envName := obj.GetLabels()["klados.io/environment"]; envName != "" {
+			return r.findPreviewsByName(ctx, obj.GetNamespace(), envName)
+		}
+		return nil
+	}
+	list := &previewv1alpha1.PreviewEnvironmentList{}
+	if err := r.List(ctx, list); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range list.Items {
+		p := &list.Items[i]
+		if p.Spec.BaseNamespace != obj.GetNamespace() {
+			continue
+		}
+		for _, svc := range p.EffectiveServices() {
+			if effectiveHTTPRouteRef(p, svc) == obj.GetName() {
+				reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: p.Namespace, Name: p.Name}})
+				break
+			}
+		}
+	}
+	return reqs
+}
+
+func (r *PreviewEnvironmentReconciler) mapPreviewPodToPreview(ctx context.Context, obj client.Object) []reconcile.Request {
+	envName := obj.GetLabels()["klados.io/environment"]
+	if envName == "" {
+		return nil
+	}
+	return r.findPreviewsByName(ctx, obj.GetNamespace(), envName)
+}
+
+func (r *PreviewEnvironmentReconciler) mapNamespacePolicyOrProfileToPreviews(ctx context.Context, obj client.Object) []reconcile.Request {
+	list := &previewv1alpha1.PreviewEnvironmentList{}
+	var opts []client.ListOption
+	if obj.GetNamespace() != "" {
+		opts = append(opts, client.InNamespace(obj.GetNamespace()))
+	}
+	if err := r.List(ctx, list, opts...); err != nil {
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		p := &list.Items[i]
+		reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: p.Namespace, Name: p.Name}})
+	}
+	return reqs
+}
+
+func (r *PreviewEnvironmentReconciler) findPreviewsByName(ctx context.Context, baseNS, envName string) []reconcile.Request {
+	list := &previewv1alpha1.PreviewEnvironmentList{}
+	if err := r.List(ctx, list); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range list.Items {
+		p := &list.Items[i]
+		if p.Name == envName && (p.Namespace == baseNS || p.Spec.BaseNamespace == baseNS) {
+			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: p.Namespace, Name: p.Name}})
+		}
+	}
+	return reqs
+}
+
+// SetupWithManager registers the controller and watches owned resources, baseline workloads/routes,
+// ServiceProfiles, KladosPolicies, and KladosClusterPolicies.
 func (r *PreviewEnvironmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&previewv1alpha1.PreviewEnvironment{}).
+		Owns(&appsv1.Deployment{}).
+		Owns(&appsv1.StatefulSet{}).
+		Owns(&corev1.Service{}).
+		Owns(&batchv1.Job{}).
+		Owns(&gatewayv1.HTTPRoute{}).
+		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.mapBaselineWorkloadToPreviews)).
+		Watches(&appsv1.StatefulSet{}, handler.EnqueueRequestsFromMapFunc(r.mapBaselineWorkloadToPreviews)).
+		Watches(&gatewayv1.HTTPRoute{}, handler.EnqueueRequestsFromMapFunc(r.mapBaselineRouteToPreviews)).
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.mapPreviewPodToPreview)).
+		Watches(&previewv1alpha1.ServiceProfile{}, handler.EnqueueRequestsFromMapFunc(r.mapNamespacePolicyOrProfileToPreviews)).
+		Watches(&previewv1alpha1.KladosPolicy{}, handler.EnqueueRequestsFromMapFunc(r.mapNamespacePolicyOrProfileToPreviews)).
+		Watches(&previewv1alpha1.KladosClusterPolicy{}, handler.EnqueueRequestsFromMapFunc(r.mapNamespacePolicyOrProfileToPreviews)).
 		Complete(r)
 }

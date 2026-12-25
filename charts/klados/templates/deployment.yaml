@@ -27,11 +27,43 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - --health-probe-bind-address=:8081
-            {{- if .Values.leaderElect }}
-            - --leader-elect
-            {{- end }}
+            - --leader-elect={{ .Values.leaderElect }}
             {{- if .Values.watchNamespace }}
             - --watch-namespace={{ .Values.watchNamespace }}
+            {{- end }}
+            {{- if .Values.policy.allowedImageRegistries }}
+            - --allowed-image-registries={{ join "," .Values.policy.allowedImageRegistries }}
+            {{- end }}
+            {{- if .Values.policy.allowedServices }}
+            - --allowed-services={{ join "," .Values.policy.allowedServices }}
+            {{- end }}
+            {{- if .Values.policy.deniedServices }}
+            - --denied-services={{ join "," .Values.policy.deniedServices }}
+            {{- end }}
+            {{- if .Values.policy.allowCrossNamespace }}
+            - --allow-cross-namespace=true
+            {{- end }}
+            {{- if gt (int .Values.policy.maxPreviewsPerNamespace) 0 }}
+            - --max-previews-per-namespace={{ .Values.policy.maxPreviewsPerNamespace }}
+            {{- end }}
+            {{- if .Values.helperPodDefaults.imagePullSecrets }}
+            - --helper-image-pull-secrets={{ join "," .Values.helperPodDefaults.imagePullSecrets }}
+            {{- end }}
+            {{- if .Values.helperPodDefaults.nodeSelector }}
+            {{- $pairs := list }}
+            {{- range $k, $v := .Values.helperPodDefaults.nodeSelector }}
+            {{- $pairs = append $pairs (printf "%s=%s" $k $v) }}
+            {{- end }}
+            - --helper-node-selector={{ join "," $pairs }}
+            {{- end }}
+            {{- if .Values.helperPodDefaults.tolerations }}
+            - --helper-tolerations={{ .Values.helperPodDefaults.tolerations | toJson }}
+            {{- end }}
+            {{- if .Values.helperPodDefaults.postgresImage }}
+            - --postgres-image={{ .Values.helperPodDefaults.postgresImage }}
+            {{- end }}
+            {{- if .Values.helperPodDefaults.redisImage }}
+            - --redis-image={{ .Values.helperPodDefaults.redisImage }}
             {{- end }}
           ports:
             - containerPort: 8080

@@ -2,22 +2,68 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"path"
+	"regexp"
+	"sort"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
 )
 
+const (
+	AnnotationCloneable     = "klados.io/cloneable"
+	AnnotationUnsafeToClone = "klados.io/unsafe-to-clone"
+)
+
+var defaultExcludedPodAnnotations = []string{
+	"kubectl.kubernetes.io/restartedAt",
+	"deployment.kubernetes.io/revision",
+	"deprecated.daemonset.template.generation",
+}
+
+// baselineWorkload abstracts a baseline Deployment or StatefulSet.
+type baselineWorkload struct {
+	Kind        previewv1alpha1.WorkloadKind
+	Name        string
+	Annotations map[string]string
+	Template    corev1.PodTemplateSpec
+	Deployment  *appsv1.Deployment
+	StatefulSet *appsv1.StatefulSet
+}
+
+func (b *baselineWorkload) isUnsafeToClone() bool {
+	if b.Annotations == nil {
+		return false
+	}
+	if strings.EqualFold(b.Annotations[AnnotationCloneable], "false") {
+		return true
+	}
+	if strings.EqualFold(b.Annotations[AnnotationUnsafeToClone], "true") {
+		return true
+	}
+	return false
+}
+
 func previewEnvLabels(previewName string) map[string]string {
 	return map[string]string{
 		"app.kubernetes.io/managed-by": "klados",
-		"klados.io/environment":      previewName,
+		"klados.io/environment":        previewName,
 	}
 }
 
@@ -29,65 +75,171 @@ func previewSelectorLabels(previewName, targetService string) map[string]string 
 }
 
 func previewManagedLabels(previewName, targetService string) map[string]string {
-	labels := previewSelectorLabels(previewName, targetService)
-	labels["app.kubernetes.io/managed-by"] = "klados"
-	return labels
+	l := previewSelectorLabels(previewName, targetService)
+	l["app.kubernetes.io/managed-by"] = "klados"
+	return l
 }
 
-// reconcileSecret creates or updates the shared per-preview Secret holding DATABASE_URL and REDIS_URL.
-func reconcileSecret(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment, secretData map[string]string) error {
+// setOwnerRefIfSameNamespace attaches a controller OwnerReference whenever the child resource
+// lives in the same namespace as the PreviewEnvironment (L4).
+func setOwnerRefIfSameNamespace(preview *previewv1alpha1.PreviewEnvironment, obj metav1.Object, scheme *runtime.Scheme) {
+	if preview == nil || obj == nil || scheme == nil {
+		return
+	}
+	if preview.Namespace != obj.GetNamespace() {
+		return
+	}
+	_ = controllerutil.SetControllerReference(preview, obj, scheme)
+}
+
+func safeResourceName(parts ...string) string {
+	name := strings.Join(parts, "-")
+	name = strings.ToLower(name)
+	if len(name) <= 63 {
+		return name
+	}
+	h := sha256.Sum256([]byte(name))
+	suffix := hex.EncodeToString(h[:4])
+	return strings.TrimRight(name[:54], "-") + "-" + suffix
+}
+
+func fetchBaselineWorkload(
+	ctx context.Context,
+	c client.Client,
+	ns string,
+	svc previewv1alpha1.ServiceOverride,
+) (*baselineWorkload, error) {
+	if svc.WorkloadKind == previewv1alpha1.WorkloadKindStatefulSet {
+		sts := &appsv1.StatefulSet{}
+		if err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: svc.TargetService}, sts); err != nil {
+			return nil, fmt.Errorf("baseline StatefulSet %s/%s: %w", ns, svc.TargetService, err)
+		}
+		return &baselineWorkload{
+			Kind:        previewv1alpha1.WorkloadKindStatefulSet,
+			Name:        sts.Name,
+			Annotations: sts.Annotations,
+			Template:    sts.Spec.Template,
+			StatefulSet: sts,
+		}, nil
+	}
+
+	d := &appsv1.Deployment{}
+	err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: svc.TargetService}, d)
+	if err == nil {
+		return &baselineWorkload{
+			Kind:        previewv1alpha1.WorkloadKindDeployment,
+			Name:        d.Name,
+			Annotations: d.Annotations,
+			Template:    d.Spec.Template,
+			Deployment:  d,
+		}, nil
+	}
+	if !apierrors.IsNotFound(err) || svc.WorkloadKind == previewv1alpha1.WorkloadKindDeployment {
+		return nil, fmt.Errorf("baseline Deployment %s/%s: %w", ns, svc.TargetService, err)
+	}
+
+	// Auto-detect StatefulSet when WorkloadKind is unspecified and Deployment was not found (W3).
+	sts := &appsv1.StatefulSet{}
+	if stsErr := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: svc.TargetService}, sts); stsErr == nil {
+		return &baselineWorkload{
+			Kind:        previewv1alpha1.WorkloadKindStatefulSet,
+			Name:        sts.Name,
+			Annotations: sts.Annotations,
+			Template:    sts.Spec.Template,
+			StatefulSet: sts,
+		}, nil
+	}
+
+	return nil, fmt.Errorf("baseline Deployment or StatefulSet %s/%s not found: %w", ns, svc.TargetService, err)
+}
+
+// reconcileSecret creates or updates the shared per-preview Secret holding Postgres/Redis connection credentials.
+func reconcileSecret(ctx context.Context, c client.Client, scheme *runtime.Scheme, preview *previewv1alpha1.PreviewEnvironment, secretData map[string]string) error {
 	ns := preview.Spec.BaseNamespace
 	name := preview.SecretName()
 
-	existing := &corev1.Secret{}
-	err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, existing)
-	if apierrors.IsNotFound(err) {
-		sec := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      name,
-				Namespace: ns,
-				Labels:    previewEnvLabels(preview.Name),
-			},
-			Type:       corev1.SecretTypeOpaque,
-			StringData: secretData,
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		existing := &corev1.Secret{}
+		err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, existing)
+		if apierrors.IsNotFound(err) {
+			sec := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      name,
+					Namespace: ns,
+					Labels:    previewEnvLabels(preview.Name),
+				},
+				Type:       corev1.SecretTypeOpaque,
+				StringData: secretData,
+			}
+			setOwnerRefIfSameNamespace(preview, sec, scheme)
+			return c.Create(ctx, sec)
+		} else if err != nil {
+			return err
 		}
-		return c.Create(ctx, sec)
-	} else if err != nil {
-		return err
-	}
 
-	if existing.Data == nil {
-		existing.Data = map[string][]byte{}
-	}
-	for k, v := range secretData {
-		existing.Data[k] = []byte(v)
-	}
-	return c.Update(ctx, existing)
+		existing.Labels = previewEnvLabels(preview.Name)
+		existing.Data = make(map[string][]byte, len(secretData))
+		for k, v := range secretData {
+			existing.Data[k] = []byte(v)
+		}
+		setOwnerRefIfSameNamespace(preview, existing, scheme)
+		return c.Update(ctx, existing)
+	})
 }
 
-// reconcileDeployment clones one baseline Deployment with the preview image, isolated labels, and injected env vars.
-// Returns true when at least one up-to-date preview replica is available.
-func reconcileDeployment(
+// workloadReconcileArtifacts tracks auxiliary resources created while reconciling a workload
+// so stale artifacts can be pruned on every reconcile.
+type workloadReconcileArtifacts struct {
+	Deployments     map[string]struct{}
+	StatefulSets    map[string]struct{}
+	Services        map[string]struct{}
+	ConfigMaps      map[string]struct{}
+	PVCs            map[string]struct{}
+	NetworkPolicies map[string]struct{}
+}
+
+func newWorkloadArtifacts() *workloadReconcileArtifacts {
+	return &workloadReconcileArtifacts{
+		Deployments:     map[string]struct{}{},
+		StatefulSets:    map[string]struct{}{},
+		Services:        map[string]struct{}{},
+		ConfigMaps:      map[string]struct{}{},
+		PVCs:            map[string]struct{}{},
+		NetworkPolicies: map[string]struct{}{},
+	}
+}
+
+// buildPreviewPodTemplate transforms a baseline PodTemplateSpec into an isolated preview template:
+// - copies annotations (minus exclude list) (W6)
+// - isolates labels (W5)
+// - swaps target container image + multi-container overrides (W8)
+// - applies preview image and env to init containers (W1)
+// - injects secret env vars, valueFrom/remove env overrides, and optional service URL rewrites (W7, R5)
+// - applies resource overrides (W9)
+// - applies volume overrides (emptyDir, ephemeralPVC, subPath, configMap, secret, replace) and ConfigMap overrides (W2)
+func buildPreviewPodTemplate(
 	ctx context.Context,
 	c client.Client,
+	scheme *runtime.Scheme,
 	preview *previewv1alpha1.PreviewEnvironment,
 	svc previewv1alpha1.ServiceOverride,
-	baseline *appsv1.Deployment,
-	secretEnvKeys []string,
-) (bool, error) {
+	baselineTemplate corev1.PodTemplateSpec,
+	secretEnvMap map[string]string, // envVarName -> secretKey
+	swappedSvcHosts map[string]string, // baselineSvcName -> previewSvcName (for R5 URL rewrites)
+	artifacts *workloadReconcileArtifacts,
+) (corev1.PodTemplateSpec, error) {
 	ns := preview.Spec.BaseNamespace
-	workloadName := preview.WorkloadNameFor(svc.TargetService)
-	replicas := int32(1)
-	selectorLabels := previewSelectorLabels(preview.Name, svc.TargetService)
 	managedLabels := previewManagedLabels(preview.Name, svc.TargetService)
+	podSpec := baselineTemplate.Spec.DeepCopy()
 
-	podSpec := baseline.Spec.Template.Spec.DeepCopy()
 	if len(podSpec.Containers) == 0 {
-		return false, fmt.Errorf("baseline deployment %s/%s has no containers", ns, baseline.Name)
+		return corev1.PodTemplateSpec{}, fmt.Errorf("baseline workload %s/%s has no containers", ns, svc.TargetService)
 	}
 
-	targetIdx := -1
+	// Find primary target container.
+	targetIdx := 0
 	if svc.ContainerName != "" {
+		targetIdx = -1
 		for i := range podSpec.Containers {
 			if podSpec.Containers[i].Name == svc.ContainerName {
 				targetIdx = i
@@ -95,43 +247,197 @@ func reconcileDeployment(
 			}
 		}
 		if targetIdx < 0 {
-			return false, fmt.Errorf("container %q not found in baseline deployment %s/%s", svc.ContainerName, ns, baseline.Name)
+			return corev1.PodTemplateSpec{}, fmt.Errorf("container %q not found in baseline workload %s/%s", svc.ContainerName, ns, svc.TargetService)
 		}
-	} else {
-		targetIdx = 0
 	}
 
+	baselineImage := podSpec.Containers[targetIdx].Image
 	podSpec.Containers[targetIdx].Image = svc.Image
 
-	// Inject PREVIEW_ID, secret env vars (DATABASE_URL, REDIS_URL), global overrides, and per-service overrides.
-	env := upsertEnvVar(podSpec.Containers[targetIdx].Env, corev1.EnvVar{
-		Name:  "PREVIEW_ID",
-		Value: preview.Name,
-	})
-	for _, key := range secretEnvKeys {
-		env = upsertEnvVar(env, corev1.EnvVar{
-			Name: key,
-			ValueFrom: &corev1.EnvVarSource{
-				SecretKeyRef: &corev1.SecretKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{Name: preview.SecretName()},
-					Key:                  key,
+	// Index explicit per-container overrides (W8).
+	containerOverrides := make(map[string]previewv1alpha1.ContainerOverride, len(svc.Containers))
+	for _, co := range svc.Containers {
+		containerOverrides[co.Name] = co
+	}
+
+	// Build sorted env var keys from secretEnvMap for deterministic ordering.
+	secretEnvNames := make([]string, 0, len(secretEnvMap))
+	for k := range secretEnvMap {
+		secretEnvNames = append(secretEnvNames, k)
+	}
+	sort.Strings(secretEnvNames)
+
+	applyPreviewEnvs := func(envs []corev1.EnvVar, extraOverrides []previewv1alpha1.EnvVarOverride) []corev1.EnvVar {
+		if preview.Spec.Routing != nil && preview.Spec.Routing.RewriteServiceURLs && len(swappedSvcHosts) > 0 {
+			envs = rewriteEnvServiceURLs(envs, ns, swappedSvcHosts)
+		}
+		// Prepend PREVIEW_ID at index 0 so Kubernetes $(PREVIEW_ID) expansion works in any subsequent env var.
+		envs = prependEnvVar(envs, corev1.EnvVar{
+			Name:  "PREVIEW_ID",
+			Value: preview.Name,
+		})
+		for _, envName := range secretEnvNames {
+			secretKey := secretEnvMap[envName]
+			envs = upsertEnvVar(envs, corev1.EnvVar{
+				Name: envName,
+				ValueFrom: &corev1.EnvVarSource{
+					SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: preview.SecretName()},
+						Key:                  secretKey,
+					},
 				},
-			},
-		})
+			})
+		}
+		for _, ov := range preview.Spec.EnvOverrides {
+			envs = applyEnvOverride(envs, ov)
+		}
+		for _, ov := range svc.EnvOverrides {
+			envs = applyEnvOverride(envs, ov)
+		}
+		for _, ov := range extraOverrides {
+			envs = applyEnvOverride(envs, ov)
+		}
+		return envs
 	}
-	for _, override := range preview.Spec.EnvOverrides {
-		env = upsertEnvVar(env, corev1.EnvVar{
-			Name:  override.Name,
-			Value: override.Value,
-		})
+
+	// Apply env, image, and resources to primary container and any containers listed in svc.Containers (W8, W9).
+	for i := range podSpec.Containers {
+		ctr := &podSpec.Containers[i]
+		co, hasOverride := containerOverrides[ctr.Name]
+		if hasOverride {
+			if co.Image != "" {
+				ctr.Image = co.Image
+			}
+			ctr.Env = applyPreviewEnvs(ctr.Env, co.EnvOverrides)
+			if co.Resources != nil {
+				ctr.Resources = *co.Resources.DeepCopy()
+			}
+		} else if i == targetIdx {
+			ctr.Env = applyPreviewEnvs(ctr.Env, nil)
+		}
+
+		// Apply service-level or spec-level resource overrides on primary container if not set per-container (W9).
+		if i == targetIdx && (!hasOverride || co.Resources == nil) {
+			if svc.Resources != nil {
+				ctr.Resources = *svc.Resources.DeepCopy()
+			} else if preview.Spec.Resources != nil {
+				ctr.Resources = *preview.Spec.Resources.DeepCopy()
+			}
+		}
 	}
-	for _, override := range svc.EnvOverrides {
-		env = upsertEnvVar(env, corev1.EnvVar{
-			Name:  override.Name,
-			Value: override.Value,
-		})
+
+	// Apply preview image (when matching baselineImage or explicitly overridden) and env to initContainers (W1).
+	updateInits := svc.EffectiveUpdateInitContainers()
+	for i := range podSpec.InitContainers {
+		ic := &podSpec.InitContainers[i]
+		co, hasOverride := containerOverrides[ic.Name]
+		if hasOverride {
+			if co.Image != "" {
+				ic.Image = co.Image
+			} else if updateInits && ic.Image == baselineImage {
+				ic.Image = svc.Image
+			}
+			ic.Env = applyPreviewEnvs(ic.Env, co.EnvOverrides)
+			if co.Resources != nil {
+				ic.Resources = *co.Resources.DeepCopy()
+			}
+		} else if updateInits {
+			if ic.Image == baselineImage {
+				ic.Image = svc.Image
+			}
+			ic.Env = applyPreviewEnvs(ic.Env, nil)
+		}
 	}
-	podSpec.Containers[targetIdx].Env = env
+
+	// Apply ConfigMap overrides: clone baseline ConfigMaps with modified keys and rewire references (W2).
+	cmOverrides := mergeConfigMapOverrides(preview.Spec.ConfigMapOverrides, svc.ConfigMapOverrides)
+	if len(cmOverrides) > 0 {
+		cmRenameMap := make(map[string]string, len(cmOverrides))
+		for _, ov := range cmOverrides {
+			clonedName, err := reconcileClonedConfigMap(ctx, c, scheme, preview, svc.TargetService, ov)
+			if err != nil {
+				return corev1.PodTemplateSpec{}, err
+			}
+			cmRenameMap[ov.Name] = clonedName
+			artifacts.ConfigMaps[clonedName] = struct{}{}
+		}
+		rewireConfigMapReferences(podSpec, cmRenameMap)
+	}
+
+	// Apply Volume overrides (emptyDir, ephemeralPVC, subPath, configMap, secret, replace) (W2).
+	volOverrides := mergeVolumeOverrides(preview.Spec.VolumeOverrides, svc.VolumeOverrides)
+	for _, ov := range volOverrides {
+		if err := applyVolumeOverride(ctx, c, scheme, preview, svc.TargetService, podSpec, ov, artifacts); err != nil {
+			return corev1.PodTemplateSpec{}, err
+		}
+	}
+
+	// Copy baseline pod template annotations, filtering excluded annotations (W6).
+	copiedAnnotations := filterPodAnnotations(baselineTemplate.Annotations, preview.Spec.ExcludePodAnnotations)
+
+	return corev1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{
+			Labels:      managedLabels,
+			Annotations: copiedAnnotations,
+		},
+		Spec: *podSpec,
+	}, nil
+}
+
+// reconcileWorkload clones one baseline Deployment or StatefulSet with preview overrides.
+// When desiredReplicas is 0 (idle scale-to-zero), scales the preview workload to 0 replicas.
+// Returns (ready, podFailureMessage, error).
+func reconcileWorkload(
+	ctx context.Context,
+	c client.Client,
+	scheme *runtime.Scheme,
+	preview *previewv1alpha1.PreviewEnvironment,
+	svc previewv1alpha1.ServiceOverride,
+	baseline *baselineWorkload,
+	secretEnvMap map[string]string,
+	swappedSvcHosts map[string]string,
+	desiredReplicas int32,
+	artifacts *workloadReconcileArtifacts,
+) (bool, string, error) {
+	template, err := buildPreviewPodTemplate(ctx, c, scheme, preview, svc, baseline.Template, secretEnvMap, swappedSvcHosts, artifacts)
+	if err != nil {
+		return false, "", err
+	}
+
+	var ready bool
+	if baseline.Kind == previewv1alpha1.WorkloadKindStatefulSet {
+		ready, err = reconcileStatefulSet(ctx, c, scheme, preview, svc, baseline.StatefulSet, template, desiredReplicas, artifacts)
+	} else {
+		ready, err = reconcileDeployment(ctx, c, scheme, preview, svc, template, desiredReplicas, artifacts)
+	}
+	if err != nil {
+		return false, "", err
+	}
+
+	var diagMsg string
+	if desiredReplicas > 0 && !ready {
+		diagMsg = inspectPreviewPodIssues(ctx, c, preview.Spec.BaseNamespace, preview.Name, svc.TargetService)
+	}
+	return ready, diagMsg, nil
+}
+
+func reconcileDeployment(
+	ctx context.Context,
+	c client.Client,
+	scheme *runtime.Scheme,
+	preview *previewv1alpha1.PreviewEnvironment,
+	svc previewv1alpha1.ServiceOverride,
+	template corev1.PodTemplateSpec,
+	desiredReplicas int32,
+	artifacts *workloadReconcileArtifacts,
+) (bool, error) {
+	ns := preview.Spec.BaseNamespace
+	workloadName := preview.WorkloadNameFor(svc.TargetService)
+	replicas := desiredReplicas
+	selectorLabels := previewSelectorLabels(preview.Name, svc.TargetService)
+	managedLabels := previewManagedLabels(preview.Name, svc.TargetService)
+
+	artifacts.Deployments[workloadName] = struct{}{}
 
 	desired := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
@@ -144,52 +450,179 @@ func reconcileDeployment(
 			Selector: &metav1.LabelSelector{
 				MatchLabels: selectorLabels,
 			},
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: managedLabels,
-				},
-				Spec: *podSpec,
+			Template: template,
+		},
+	}
+	setOwnerRefIfSameNamespace(preview, desired, scheme)
+
+	var ready bool
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		existing := &appsv1.Deployment{}
+		getErr := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: workloadName}, existing)
+		if apierrors.IsNotFound(getErr) {
+			ready = false
+			return c.Create(ctx, desired.DeepCopy())
+		} else if getErr != nil {
+			return getErr
+		}
+
+		existing.Labels = managedLabels
+		existing.Spec.Replicas = &replicas
+		existing.Spec.Template = template
+		setOwnerRefIfSameNamespace(preview, existing, scheme)
+		if updateErr := c.Update(ctx, existing); updateErr != nil {
+			return updateErr
+		}
+
+		if replicas == 0 {
+			ready = false
+			return nil
+		}
+		if existing.Generation > 0 && existing.Status.ObservedGeneration > 0 {
+			if existing.Status.ObservedGeneration < existing.Generation || existing.Status.UpdatedReplicas < 1 {
+				ready = false
+				return nil
+			}
+		}
+		ready = existing.Status.AvailableReplicas >= 1 || existing.Status.ReadyReplicas >= 1
+		return nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("reconcile preview deployment %s: %w", workloadName, err)
+	}
+	return ready, nil
+}
+
+func reconcileStatefulSet(
+	ctx context.Context,
+	c client.Client,
+	scheme *runtime.Scheme,
+	preview *previewv1alpha1.PreviewEnvironment,
+	svc previewv1alpha1.ServiceOverride,
+	baseline *appsv1.StatefulSet,
+	template corev1.PodTemplateSpec,
+	desiredReplicas int32,
+	artifacts *workloadReconcileArtifacts,
+) (bool, error) {
+	ns := preview.Spec.BaseNamespace
+	workloadName := preview.WorkloadNameFor(svc.TargetService)
+	replicas := desiredReplicas
+	selectorLabels := previewSelectorLabels(preview.Name, svc.TargetService)
+	managedLabels := previewManagedLabels(preview.Name, svc.TargetService)
+
+	artifacts.StatefulSets[workloadName] = struct{}{}
+
+	// Index volume names overridden into podSpec.Volumes so we don't collide with VolumeClaimTemplates.
+	replacedVols := make(map[string]struct{})
+	for _, ov := range mergeVolumeOverrides(preview.Spec.VolumeOverrides, svc.VolumeOverrides) {
+		if ov.Mode != previewv1alpha1.VolumeOverrideSubPath {
+			replacedVols[ov.Name] = struct{}{}
+		}
+	}
+
+	vcts := make([]corev1.PersistentVolumeClaim, 0, len(baseline.Spec.VolumeClaimTemplates))
+	for i := range baseline.Spec.VolumeClaimTemplates {
+		if _, replaced := replacedVols[baseline.Spec.VolumeClaimTemplates[i].Name]; replaced {
+			continue
+		}
+		var pvc corev1.PersistentVolumeClaim
+		baseline.Spec.VolumeClaimTemplates[i].DeepCopyInto(&pvc)
+		pvc.ResourceVersion = ""
+		pvc.UID = ""
+		pvc.CreationTimestamp = metav1.Time{}
+		if pvc.Labels == nil {
+			pvc.Labels = map[string]string{}
+		}
+		for k, v := range managedLabels {
+			pvc.Labels[k] = v
+		}
+		pvc.Labels["klados.io/component"] = "statefulset-pvc"
+		vcts = append(vcts, pvc)
+	}
+
+	podMgmt := baseline.Spec.PodManagementPolicy
+	if podMgmt == "" {
+		podMgmt = appsv1.ParallelPodManagement
+	}
+
+	desired := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      workloadName,
+			Namespace: ns,
+			Labels:    managedLabels,
+		},
+		Spec: appsv1.StatefulSetSpec{
+			Replicas:             &replicas,
+			ServiceName:          workloadName,
+			PodManagementPolicy:  podMgmt,
+			UpdateStrategy:       baseline.Spec.UpdateStrategy,
+			Selector:             &metav1.LabelSelector{MatchLabels: selectorLabels},
+			Template:             template,
+			VolumeClaimTemplates: vcts,
+			PersistentVolumeClaimRetentionPolicy: &appsv1.StatefulSetPersistentVolumeClaimRetentionPolicy{
+				WhenDeleted: appsv1.DeletePersistentVolumeClaimRetentionPolicyType,
+				WhenScaled:  appsv1.DeletePersistentVolumeClaimRetentionPolicyType,
 			},
 		},
 	}
+	setOwnerRefIfSameNamespace(preview, desired, scheme)
 
-	existing := &appsv1.Deployment{}
-	err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: workloadName}, existing)
-	if apierrors.IsNotFound(err) {
-		if createErr := c.Create(ctx, desired); createErr != nil {
-			return false, fmt.Errorf("create preview deployment %s: %w", workloadName, createErr)
+	var ready bool
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		existing := &appsv1.StatefulSet{}
+		getErr := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: workloadName}, existing)
+		if apierrors.IsNotFound(getErr) {
+			ready = false
+			return c.Create(ctx, desired.DeepCopy())
+		} else if getErr != nil {
+			return getErr
 		}
-		return false, nil
-	} else if err != nil {
-		return false, err
-	}
 
-	// Update mutable fields (replicas & pod template). Selector is immutable.
-	existing.Labels = managedLabels
-	existing.Spec.Replicas = &replicas
-	existing.Spec.Template = desired.Spec.Template
-	if updateErr := c.Update(ctx, existing); updateErr != nil {
-		return false, fmt.Errorf("update preview deployment %s: %w", workloadName, updateErr)
-	}
-
-	if existing.Generation > 0 && existing.Status.ObservedGeneration > 0 {
-		if existing.Status.ObservedGeneration < existing.Generation || existing.Status.UpdatedReplicas < 1 {
-			return false, nil
+		existing.Labels = managedLabels
+		existing.Spec.Replicas = &replicas
+		existing.Spec.Template = template
+		setOwnerRefIfSameNamespace(preview, existing, scheme)
+		if updateErr := c.Update(ctx, existing); updateErr != nil {
+			return updateErr
 		}
+
+		if replicas == 0 {
+			ready = false
+			return nil
+		}
+		if existing.Generation > 0 && existing.Status.ObservedGeneration > 0 {
+			if existing.Status.ObservedGeneration < existing.Generation || existing.Status.UpdatedReplicas < 1 {
+				ready = false
+				return nil
+			}
+		}
+		ready = existing.Status.ReadyReplicas >= 1 || existing.Status.AvailableReplicas >= 1
+		return nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("reconcile preview statefulset %s: %w", workloadName, err)
 	}
-	return existing.Status.AvailableReplicas >= 1 || existing.Status.ReadyReplicas >= 1, nil
+	return ready, nil
 }
 
-// reconcileService creates or updates a ClusterIP Service selecting one preview service's pods.
+// reconcileService creates or updates a ClusterIP (or headless) Service selecting one preview service's pods.
+// Preserves ClusterIP: None (headless) and PublishNotReadyAddresses for StatefulSets.
+// Skipped cleanly when baselineSvc is nil (optional Service for workers - W4).
 func reconcileService(
 	ctx context.Context,
 	c client.Client,
+	scheme *runtime.Scheme,
 	preview *previewv1alpha1.PreviewEnvironment,
 	svc previewv1alpha1.ServiceOverride,
 	baselineSvc *corev1.Service,
+	artifacts *workloadReconcileArtifacts,
 ) error {
+	if baselineSvc == nil {
+		return nil
+	}
 	ns := preview.Spec.BaseNamespace
 	svcName := preview.WorkloadNameFor(svc.TargetService)
+	artifacts.Services[svcName] = struct{}{}
 
 	ports := make([]corev1.ServicePort, len(baselineSvc.Spec.Ports))
 	for i, p := range baselineSvc.Spec.Ports {
@@ -202,41 +635,310 @@ func reconcileService(
 		}
 	}
 
-	existing := &corev1.Service{}
-	err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: svcName}, existing)
-	if apierrors.IsNotFound(err) {
-		newSvc := &corev1.Service{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      svcName,
-				Namespace: ns,
-				Labels:    previewManagedLabels(preview.Name, svc.TargetService),
-			},
-			Spec: corev1.ServiceSpec{
-				Type:     corev1.ServiceTypeClusterIP,
-				Selector: previewSelectorLabels(preview.Name, svc.TargetService),
-				Ports:    ports,
-			},
-		}
-		return c.Create(ctx, newSvc)
-	} else if err != nil {
-		return err
-	}
+	isHeadless := baselineSvc.Spec.ClusterIP == corev1.ClusterIPNone
+	publishNotReady := baselineSvc.Spec.PublishNotReadyAddresses
 
-	existing.Labels = previewManagedLabels(preview.Name, svc.TargetService)
-	existing.Spec.Selector = previewSelectorLabels(preview.Name, svc.TargetService)
-	existing.Spec.Ports = ports
-	return c.Update(ctx, existing)
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		existing := &corev1.Service{}
+		err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: svcName}, existing)
+		if apierrors.IsNotFound(err) {
+			spec := corev1.ServiceSpec{
+				Type:                     corev1.ServiceTypeClusterIP,
+				Selector:                 previewSelectorLabels(preview.Name, svc.TargetService),
+				Ports:                    ports,
+				PublishNotReadyAddresses: publishNotReady,
+			}
+			if isHeadless {
+				spec.ClusterIP = corev1.ClusterIPNone
+			}
+			newSvc := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      svcName,
+					Namespace: ns,
+					Labels:    previewManagedLabels(preview.Name, svc.TargetService),
+				},
+				Spec: spec,
+			}
+			setOwnerRefIfSameNamespace(preview, newSvc, scheme)
+			return c.Create(ctx, newSvc)
+		} else if err != nil {
+			return err
+		}
+
+		existing.Labels = previewManagedLabels(preview.Name, svc.TargetService)
+		existing.Spec.Selector = previewSelectorLabels(preview.Name, svc.TargetService)
+		existing.Spec.Ports = ports
+		existing.Spec.PublishNotReadyAddresses = publishNotReady
+		setOwnerRefIfSameNamespace(preview, existing, scheme)
+		return c.Update(ctx, existing)
+	})
 }
 
-// cleanupWorkloads deletes all preview Deployments, Services, and the shared Secret for this preview.
-func cleanupWorkloads(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment) error {
+// reconcileNetworkPolicies clones baseline NetworkPolicies matching a baseline workload's pod labels (W5):
+//  1. Policies selecting the baseline pod -> cloned with PodSelector rewritten to previewSelectorLabels
+//     so the preview pod retains baseline isolation/egress/ingress protections.
+//  2. Policies whose Ingress.From.PodSelector or Egress.To.PodSelector matches the baseline pod ->
+//     cloned as a companion allow policy allowing the preview pod as a caller/callee.
+func reconcileNetworkPolicies(
+	ctx context.Context,
+	c client.Client,
+	scheme *runtime.Scheme,
+	preview *previewv1alpha1.PreviewEnvironment,
+	svc previewv1alpha1.ServiceOverride,
+	baselinePodLabels map[string]string,
+	artifacts *workloadReconcileArtifacts,
+) error {
+	if !preview.Spec.EffectiveCloneNetworkPolicies() || len(baselinePodLabels) == 0 {
+		return nil
+	}
+	ns := preview.Spec.BaseNamespace
+
+	npList := &networkingv1.NetworkPolicyList{}
+	if err := c.List(ctx, npList, client.InNamespace(ns)); err != nil {
+		// Gracefully skip if NetworkPolicies are unavailable or forbidden in the cluster.
+		if apierrors.IsForbidden(err) || apierrors.IsNotFound(err) || runtime.IsNotRegisteredError(err) {
+			return nil
+		}
+		return fmt.Errorf("list NetworkPolicies in %s: %w", ns, err)
+	}
+
+	previewSel := metav1.LabelSelector{MatchLabels: previewSelectorLabels(preview.Name, svc.TargetService)}
+	baseSet := labels.Set(baselinePodLabels)
+
+	for i := range npList.Items {
+		np := &npList.Items[i]
+		// Never clone policies already managed by Klados.
+		if np.Labels != nil && np.Labels["app.kubernetes.io/managed-by"] == "klados" {
+			continue
+		}
+
+		// Case 1: Policy's primary PodSelector selects the baseline workload's pods.
+		if sel, err := metav1.LabelSelectorAsSelector(&np.Spec.PodSelector); err == nil && !sel.Empty() && sel.Matches(baseSet) {
+			cloneName := safeResourceName(np.Name, svc.TargetService, preview.Name)
+			desired := &networkingv1.NetworkPolicy{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      cloneName,
+					Namespace: ns,
+					Labels:    previewManagedLabels(preview.Name, svc.TargetService),
+				},
+				Spec: *np.Spec.DeepCopy(),
+			}
+			desired.Spec.PodSelector = previewSel
+			if err := upsertNetworkPolicy(ctx, c, scheme, preview, desired); err != nil {
+				return err
+			}
+			artifacts.NetworkPolicies[cloneName] = struct{}{}
+		}
+
+		// Case 2: Policy's Ingress.From or Egress.To PodSelector allows the baseline workload as a peer.
+		var matchedIngress []networkingv1.NetworkPolicyIngressRule
+		for _, ing := range np.Spec.Ingress {
+			var matchingPorts []networkingv1.NetworkPolicyPort
+			matchingPorts = append(matchingPorts, ing.Ports...)
+			for _, from := range ing.From {
+				if from.PodSelector == nil || from.NamespaceSelector != nil {
+					continue
+				}
+				if sel, err := metav1.LabelSelectorAsSelector(from.PodSelector); err == nil && !sel.Empty() && sel.Matches(baseSet) {
+					matchedIngress = append(matchedIngress, networkingv1.NetworkPolicyIngressRule{
+						Ports: matchingPorts,
+						From: []networkingv1.NetworkPolicyPeer{
+							{PodSelector: previewSel.DeepCopy()},
+						},
+					})
+					break
+				}
+			}
+		}
+
+		var matchedEgress []networkingv1.NetworkPolicyEgressRule
+		for _, eg := range np.Spec.Egress {
+			var matchingPorts []networkingv1.NetworkPolicyPort
+			matchingPorts = append(matchingPorts, eg.Ports...)
+			for _, to := range eg.To {
+				if to.PodSelector == nil || to.NamespaceSelector != nil {
+					continue
+				}
+				if sel, err := metav1.LabelSelectorAsSelector(to.PodSelector); err == nil && !sel.Empty() && sel.Matches(baseSet) {
+					matchedEgress = append(matchedEgress, networkingv1.NetworkPolicyEgressRule{
+						Ports: matchingPorts,
+						To: []networkingv1.NetworkPolicyPeer{
+							{PodSelector: previewSel.DeepCopy()},
+						},
+					})
+					break
+				}
+			}
+		}
+
+		if len(matchedIngress) > 0 || len(matchedEgress) > 0 {
+			peerCloneName := safeResourceName(np.Name, "peer", svc.TargetService, preview.Name)
+			var pTypes []networkingv1.PolicyType
+			if len(matchedIngress) > 0 {
+				pTypes = append(pTypes, networkingv1.PolicyTypeIngress)
+			}
+			if len(matchedEgress) > 0 {
+				pTypes = append(pTypes, networkingv1.PolicyTypeEgress)
+			}
+			desired := &networkingv1.NetworkPolicy{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      peerCloneName,
+					Namespace: ns,
+					Labels:    previewManagedLabels(preview.Name, svc.TargetService),
+				},
+				Spec: networkingv1.NetworkPolicySpec{
+					PodSelector: *np.Spec.PodSelector.DeepCopy(),
+					PolicyTypes: pTypes,
+					Ingress:     matchedIngress,
+					Egress:      matchedEgress,
+				},
+			}
+			if err := upsertNetworkPolicy(ctx, c, scheme, preview, desired); err != nil {
+				return err
+			}
+			artifacts.NetworkPolicies[peerCloneName] = struct{}{}
+		}
+	}
+
+	return nil
+}
+
+func upsertNetworkPolicy(ctx context.Context, c client.Client, scheme *runtime.Scheme, preview *previewv1alpha1.PreviewEnvironment, desired *networkingv1.NetworkPolicy) error {
+	setOwnerRefIfSameNamespace(preview, desired, scheme)
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		existing := &networkingv1.NetworkPolicy{}
+		err := c.Get(ctx, types.NamespacedName{Namespace: desired.Namespace, Name: desired.Name}, existing)
+		if apierrors.IsNotFound(err) {
+			return c.Create(ctx, desired.DeepCopy())
+		}
+		if err != nil {
+			return err
+		}
+		existing.Labels = desired.Labels
+		existing.Spec = desired.Spec
+		setOwnerRefIfSameNamespace(preview, existing, scheme)
+		return c.Update(ctx, existing)
+	})
+}
+
+// cleanupStaleWorkloads deletes any preview-labeled Deployments, StatefulSets, Services,
+// ConfigMaps, PVCs, and NetworkPolicies that are no longer in the desired set (L1).
+func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName string, artifacts *workloadReconcileArtifacts) error {
+	matchLabels := client.MatchingLabels(previewEnvLabels(previewName))
+
+	deploys := &appsv1.DeploymentList{}
+	if err := c.List(ctx, deploys, client.InNamespace(ns), matchLabels); err == nil {
+		for i := range deploys.Items {
+			d := &deploys.Items[i]
+			if d.Labels["klados.io/component"] == "redis" || d.Labels["klados.io/component"] == "postgres-ephemeral" {
+				continue
+			}
+			if _, keep := artifacts.Deployments[d.Name]; !keep {
+				if err := c.Delete(ctx, d); err != nil && !apierrors.IsNotFound(err) {
+					return err
+				}
+			}
+		}
+	}
+
+	stss := &appsv1.StatefulSetList{}
+	if err := c.List(ctx, stss, client.InNamespace(ns), matchLabels); err == nil {
+		for i := range stss.Items {
+			s := &stss.Items[i]
+			if _, keep := artifacts.StatefulSets[s.Name]; !keep {
+				if err := c.Delete(ctx, s); err != nil && !apierrors.IsNotFound(err) {
+					return err
+				}
+			}
+		}
+	}
+
+	svcs := &corev1.ServiceList{}
+	if err := c.List(ctx, svcs, client.InNamespace(ns), matchLabels); err == nil {
+		for i := range svcs.Items {
+			s := &svcs.Items[i]
+			if s.Labels["klados.io/component"] == "redis" || s.Labels["klados.io/component"] == "postgres-ephemeral" {
+				continue
+			}
+			if _, keep := artifacts.Services[s.Name]; !keep {
+				if err := c.Delete(ctx, s); err != nil && !apierrors.IsNotFound(err) {
+					return err
+				}
+			}
+		}
+	}
+
+	cms := &corev1.ConfigMapList{}
+	if err := c.List(ctx, cms, client.InNamespace(ns), matchLabels); err == nil {
+		for i := range cms.Items {
+			cm := &cms.Items[i]
+			if _, keep := artifacts.ConfigMaps[cm.Name]; !keep {
+				if err := c.Delete(ctx, cm); err != nil && !apierrors.IsNotFound(err) {
+					return err
+				}
+			}
+		}
+	}
+
+	pvcs := &corev1.PersistentVolumeClaimList{}
+	if err := c.List(ctx, pvcs, client.InNamespace(ns), matchLabels); err == nil {
+		for i := range pvcs.Items {
+			pvc := &pvcs.Items[i]
+			// Keep live PVCs created by active preview StatefulSet VolumeClaimTemplates.
+			if pvc.Labels["klados.io/component"] == "statefulset-pvc" {
+				if svcName := pvc.Labels["klados.io/service"]; svcName != "" {
+					if _, activeSts := artifacts.StatefulSets[svcName+"-"+previewName]; activeSts {
+						continue
+					}
+				}
+			}
+			if _, keep := artifacts.PVCs[pvc.Name]; !keep {
+				if err := c.Delete(ctx, pvc); err != nil && !apierrors.IsNotFound(err) {
+					return err
+				}
+			}
+		}
+	}
+
+	nps := &networkingv1.NetworkPolicyList{}
+	if err := c.List(ctx, nps, client.InNamespace(ns), matchLabels); err == nil {
+		for i := range nps.Items {
+			np := &nps.Items[i]
+			if np.Labels["klados.io/component"] == "redis" || np.Labels["klados.io/component"] == "postgres-ephemeral" {
+				continue
+			}
+			if _, keep := artifacts.NetworkPolicies[np.Name]; !keep {
+				if err := c.Delete(ctx, np); err != nil && !apierrors.IsNotFound(err) {
+					return err
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+// cleanupWorkloads deletes all preview Deployments, StatefulSets, Services, ConfigMaps, PVCs, NetworkPolicies, and Secrets.
+func cleanupWorkloads(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment, deleteSecret bool) error {
 	ns := preview.Spec.BaseNamespace
 	matchLabels := client.MatchingLabels(previewEnvLabels(preview.Name))
 
 	deploys := &appsv1.DeploymentList{}
 	if err := c.List(ctx, deploys, client.InNamespace(ns), matchLabels); err == nil {
 		for i := range deploys.Items {
+			if deploys.Items[i].Labels["klados.io/component"] == "redis" || deploys.Items[i].Labels["klados.io/component"] == "postgres-ephemeral" {
+				continue
+			}
 			if delErr := c.Delete(ctx, &deploys.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
+				return delErr
+			}
+		}
+	}
+
+	stss := &appsv1.StatefulSetList{}
+	if err := c.List(ctx, stss, client.InNamespace(ns), matchLabels); err == nil {
+		for i := range stss.Items {
+			if delErr := c.Delete(ctx, &stss.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
 				return delErr
 			}
 		}
@@ -245,23 +947,504 @@ func cleanupWorkloads(ctx context.Context, c client.Client, preview *previewv1al
 	svcs := &corev1.ServiceList{}
 	if err := c.List(ctx, svcs, client.InNamespace(ns), matchLabels); err == nil {
 		for i := range svcs.Items {
+			if svcs.Items[i].Labels["klados.io/component"] == "redis" || svcs.Items[i].Labels["klados.io/component"] == "postgres-ephemeral" {
+				continue
+			}
 			if delErr := c.Delete(ctx, &svcs.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
 				return delErr
 			}
 		}
 	}
 
-	// Also delete by deterministic names in case labels were modified.
+	cms := &corev1.ConfigMapList{}
+	if err := c.List(ctx, cms, client.InNamespace(ns), matchLabels); err == nil {
+		for i := range cms.Items {
+			if delErr := c.Delete(ctx, &cms.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
+				return delErr
+			}
+		}
+	}
+
+	pvcs := &corev1.PersistentVolumeClaimList{}
+	if err := c.List(ctx, pvcs, client.InNamespace(ns), matchLabels); err == nil {
+		for i := range pvcs.Items {
+			if delErr := c.Delete(ctx, &pvcs.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
+				return delErr
+			}
+		}
+	}
+
+	nps := &networkingv1.NetworkPolicyList{}
+	if err := c.List(ctx, nps, client.InNamespace(ns), matchLabels); err == nil {
+		for i := range nps.Items {
+			if nps.Items[i].Labels["klados.io/component"] == "redis" || nps.Items[i].Labels["klados.io/component"] == "postgres-ephemeral" {
+				continue
+			}
+			if delErr := c.Delete(ctx, &nps.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
+				return delErr
+			}
+		}
+	}
+
+	// Deterministic fallback deletions in case labels were altered.
 	for _, svc := range preview.EffectiveServices() {
 		workloadName := preview.WorkloadNameFor(svc.TargetService)
 		_ = c.Delete(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: workloadName}})
+		_ = c.Delete(ctx, &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: workloadName}})
 		_ = c.Delete(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: workloadName}})
 	}
 
-	if err := c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: preview.SecretName()}}); err != nil && !apierrors.IsNotFound(err) {
-		return err
+	if deleteSecret {
+		if err := c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: preview.SecretName()}}); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
 	}
 	return nil
+}
+
+// inspectPreviewPodIssues inspects pods for a preview service and returns a concise diagnostic
+// message for ImagePullBackOff, CrashLoopBackOff, CreateContainerConfigError, OOMKilled, or Unschedulable (L6).
+func inspectPreviewPodIssues(ctx context.Context, c client.Client, ns, previewName, targetService string) string {
+	pods := &corev1.PodList{}
+	if err := c.List(ctx, pods, client.InNamespace(ns), client.MatchingLabels(previewSelectorLabels(previewName, targetService))); err != nil {
+		return ""
+	}
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		for _, cond := range pod.Status.Conditions {
+			if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse && cond.Reason == corev1.PodReasonUnschedulable {
+				return fmt.Sprintf("pod %s unschedulable: %s", pod.Name, cond.Message)
+			}
+		}
+		allStatuses := append([]corev1.ContainerStatus{}, pod.Status.InitContainerStatuses...)
+		allStatuses = append(allStatuses, pod.Status.ContainerStatuses...)
+		for _, cs := range allStatuses {
+			if cs.State.Waiting != nil {
+				switch cs.State.Waiting.Reason {
+				case "ImagePullBackOff", "ErrImagePull", "CrashLoopBackOff", "CreateContainerConfigError", "CreateContainerError", "InvalidImageName":
+					return fmt.Sprintf("pod %s container %s: %s (%s)", pod.Name, cs.Name, cs.State.Waiting.Reason, cs.State.Waiting.Message)
+				}
+			}
+			if cs.LastTerminationState.Terminated != nil && cs.LastTerminationState.Terminated.Reason == "OOMKilled" {
+				return fmt.Sprintf("pod %s container %s: OOMKilled", pod.Name, cs.Name)
+			}
+		}
+	}
+	return ""
+}
+
+// --- Volume & ConfigMap override helpers (W2) ---
+
+func mergeVolumeOverrides(global, perSvc []previewv1alpha1.VolumeOverride) []previewv1alpha1.VolumeOverride {
+	if len(global) == 0 {
+		return perSvc
+	}
+	if len(perSvc) == 0 {
+		return global
+	}
+	byName := make(map[string]previewv1alpha1.VolumeOverride, len(global)+len(perSvc))
+	var order []string
+	for _, v := range global {
+		if _, seen := byName[v.Name]; !seen {
+			order = append(order, v.Name)
+		}
+		byName[v.Name] = v
+	}
+	for _, v := range perSvc {
+		if _, seen := byName[v.Name]; !seen {
+			order = append(order, v.Name)
+		}
+		byName[v.Name] = v
+	}
+	out := make([]previewv1alpha1.VolumeOverride, 0, len(order))
+	for _, n := range order {
+		out = append(out, byName[n])
+	}
+	return out
+}
+
+func mergeConfigMapOverrides(global, perSvc []previewv1alpha1.ConfigMapOverride) []previewv1alpha1.ConfigMapOverride {
+	if len(global) == 0 {
+		return perSvc
+	}
+	if len(perSvc) == 0 {
+		return global
+	}
+	byName := make(map[string]*previewv1alpha1.ConfigMapOverride, len(global)+len(perSvc))
+	var order []string
+	add := func(ov previewv1alpha1.ConfigMapOverride) {
+		if existing, ok := byName[ov.Name]; ok {
+			for k, v := range ov.Data {
+				existing.Data[k] = v
+			}
+			return
+		}
+		order = append(order, ov.Name)
+		cp := ov.DeepCopy()
+		if cp.Data == nil {
+			cp.Data = map[string]string{}
+		}
+		byName[ov.Name] = cp
+	}
+	for _, ov := range global {
+		add(ov)
+	}
+	for _, ov := range perSvc {
+		add(ov)
+	}
+	out := make([]previewv1alpha1.ConfigMapOverride, 0, len(order))
+	for _, n := range order {
+		out = append(out, *byName[n])
+	}
+	return out
+}
+
+func reconcileClonedConfigMap(
+	ctx context.Context,
+	c client.Client,
+	scheme *runtime.Scheme,
+	preview *previewv1alpha1.PreviewEnvironment,
+	targetService string,
+	ov previewv1alpha1.ConfigMapOverride,
+) (string, error) {
+	ns := preview.Spec.BaseNamespace
+	baseCM := &corev1.ConfigMap{}
+	err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: ov.Name}, baseCM)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return "", fmt.Errorf("get baseline ConfigMap %s/%s: %w", ns, ov.Name, err)
+	}
+
+	mergedData := map[string]string{}
+	var binaryData map[string][]byte
+	if err == nil {
+		for k, v := range baseCM.Data {
+			mergedData[k] = v
+		}
+		if len(baseCM.BinaryData) > 0 {
+			binaryData = make(map[string][]byte, len(baseCM.BinaryData))
+			for k, v := range baseCM.BinaryData {
+				binaryData[k] = append([]byte(nil), v...)
+			}
+		}
+	}
+	replacer := strings.NewReplacer(
+		"{{.PreviewName}}", preview.Name,
+		"{{.BaseNamespace}}", preview.Spec.BaseNamespace,
+		"{{.WorkloadName}}", preview.WorkloadNameFor(targetService),
+		"{{.TargetService}}", targetService,
+	)
+	for k, v := range ov.Data {
+		mergedData[k] = replacer.Replace(v)
+	}
+
+	clonedName := safeResourceName(ov.Name, targetService, preview.Name)
+	desired := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      clonedName,
+			Namespace: ns,
+			Labels:    previewManagedLabels(preview.Name, targetService),
+		},
+		Data:       mergedData,
+		BinaryData: binaryData,
+	}
+	setOwnerRefIfSameNamespace(preview, desired, scheme)
+
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		existing := &corev1.ConfigMap{}
+		getErr := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: clonedName}, existing)
+		if apierrors.IsNotFound(getErr) {
+			return c.Create(ctx, desired.DeepCopy())
+		}
+		if getErr != nil {
+			return getErr
+		}
+		existing.Labels = desired.Labels
+		existing.Data = desired.Data
+		existing.BinaryData = desired.BinaryData
+		setOwnerRefIfSameNamespace(preview, existing, scheme)
+		return c.Update(ctx, existing)
+	}); err != nil {
+		return "", fmt.Errorf("reconcile cloned ConfigMap %s: %w", clonedName, err)
+	}
+
+	return clonedName, nil
+}
+
+func rewireConfigMapReferences(podSpec *corev1.PodSpec, renameMap map[string]string) {
+	for i := range podSpec.Volumes {
+		vol := &podSpec.Volumes[i]
+		if vol.ConfigMap != nil {
+			if newName, ok := renameMap[vol.ConfigMap.Name]; ok {
+				vol.ConfigMap.Name = newName
+			}
+		}
+		if vol.Projected != nil {
+			for j := range vol.Projected.Sources {
+				if vol.Projected.Sources[j].ConfigMap != nil {
+					if newName, ok := renameMap[vol.Projected.Sources[j].ConfigMap.Name]; ok {
+						vol.Projected.Sources[j].ConfigMap.Name = newName
+					}
+				}
+			}
+		}
+	}
+	rewireContainers := func(containers []corev1.Container) {
+		for i := range containers {
+			c := &containers[i]
+			for j := range c.EnvFrom {
+				if c.EnvFrom[j].ConfigMapRef != nil {
+					if newName, ok := renameMap[c.EnvFrom[j].ConfigMapRef.Name]; ok {
+						c.EnvFrom[j].ConfigMapRef.Name = newName
+					}
+				}
+			}
+			for j := range c.Env {
+				if c.Env[j].ValueFrom != nil && c.Env[j].ValueFrom.ConfigMapKeyRef != nil {
+					if newName, ok := renameMap[c.Env[j].ValueFrom.ConfigMapKeyRef.Name]; ok {
+						c.Env[j].ValueFrom.ConfigMapKeyRef.Name = newName
+					}
+				}
+			}
+		}
+	}
+	rewireContainers(podSpec.Containers)
+	rewireContainers(podSpec.InitContainers)
+}
+
+func applyVolumeOverride(
+	ctx context.Context,
+	c client.Client,
+	scheme *runtime.Scheme,
+	preview *previewv1alpha1.PreviewEnvironment,
+	targetService string,
+	podSpec *corev1.PodSpec,
+	ov previewv1alpha1.VolumeOverride,
+	artifacts *workloadReconcileArtifacts,
+) error {
+	volIdx := -1
+	for i := range podSpec.Volumes {
+		if podSpec.Volumes[i].Name == ov.Name {
+			volIdx = i
+			break
+		}
+	}
+
+	switch ov.Mode {
+	case previewv1alpha1.VolumeOverrideSubPath:
+		prefix := preview.Name
+		if ov.SubPathPrefix != "" {
+			prefix = path.Join(ov.SubPathPrefix, preview.Name)
+		}
+		rewriteMounts := func(containers []corev1.Container) {
+			for i := range containers {
+				for j := range containers[i].VolumeMounts {
+					m := &containers[i].VolumeMounts[j]
+					if m.Name == ov.Name {
+						if m.SubPath == "" {
+							m.SubPath = prefix
+						} else {
+							m.SubPath = path.Join(prefix, m.SubPath)
+						}
+					}
+				}
+			}
+		}
+		rewriteMounts(podSpec.Containers)
+		rewriteMounts(podSpec.InitContainers)
+		return nil
+
+	case previewv1alpha1.VolumeOverrideEmptyDir:
+		ed := &corev1.EmptyDirVolumeSource{}
+		if ov.EmptyDir != nil {
+			ed = ov.EmptyDir.DeepCopy()
+		}
+		src := corev1.VolumeSource{EmptyDir: ed}
+		setPodVolume(podSpec, volIdx, ov.Name, src)
+		return nil
+
+	case previewv1alpha1.VolumeOverrideEphemeralPVC:
+		pvcName := safeResourceName("pvc", targetService, ov.Name, preview.Name)
+		if err := reconcileEphemeralPVC(ctx, c, scheme, preview, targetService, pvcName, ov.PVC); err != nil {
+			return err
+		}
+		artifacts.PVCs[pvcName] = struct{}{}
+		src := corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+				ClaimName: pvcName,
+			},
+		}
+		setPodVolume(podSpec, volIdx, ov.Name, src)
+		return nil
+
+	case previewv1alpha1.VolumeOverrideConfigMap:
+		if ov.ConfigMapName == "" {
+			return fmt.Errorf("volumeOverride %q with mode configMap requires configMapName", ov.Name)
+		}
+		src := corev1.VolumeSource{
+			ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: ov.ConfigMapName},
+			},
+		}
+		setPodVolume(podSpec, volIdx, ov.Name, src)
+		return nil
+
+	case previewv1alpha1.VolumeOverrideSecret:
+		if ov.SecretName == "" {
+			return fmt.Errorf("volumeOverride %q with mode secret requires secretName", ov.Name)
+		}
+		src := corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{
+				SecretName: ov.SecretName,
+			},
+		}
+		setPodVolume(podSpec, volIdx, ov.Name, src)
+		return nil
+
+	case previewv1alpha1.VolumeOverrideReplace:
+		if ov.VolumeSource == nil {
+			return fmt.Errorf("volumeOverride %q with mode replace requires volumeSource", ov.Name)
+		}
+		setPodVolume(podSpec, volIdx, ov.Name, *ov.VolumeSource.DeepCopy())
+		return nil
+
+	default:
+		return fmt.Errorf("unsupported volumeOverride mode %q for volume %q", ov.Mode, ov.Name)
+	}
+}
+
+func setPodVolume(podSpec *corev1.PodSpec, idx int, name string, src corev1.VolumeSource) {
+	if idx >= 0 {
+		podSpec.Volumes[idx].VolumeSource = src
+	} else {
+		podSpec.Volumes = append(podSpec.Volumes, corev1.Volume{
+			Name:         name,
+			VolumeSource: src,
+		})
+	}
+}
+
+func reconcileEphemeralPVC(
+	ctx context.Context,
+	c client.Client,
+	scheme *runtime.Scheme,
+	preview *previewv1alpha1.PreviewEnvironment,
+	targetService string,
+	pvcName string,
+	cfg *previewv1alpha1.PVCVolumeOverride,
+) error {
+	ns := preview.Spec.BaseNamespace
+	existing := &corev1.PersistentVolumeClaim{}
+	err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: pvcName}, existing)
+	if err == nil {
+		return nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return err
+	}
+
+	sizeStr := "1Gi"
+	accessModes := []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
+	var storageClass *string
+	if cfg != nil {
+		if cfg.Size != "" {
+			sizeStr = cfg.Size
+		}
+		if len(cfg.AccessModes) > 0 {
+			accessModes = append([]corev1.PersistentVolumeAccessMode(nil), cfg.AccessModes...)
+		}
+		storageClass = cfg.StorageClassName
+	}
+	qty, parseErr := resource.ParseQuantity(sizeStr)
+	if parseErr != nil {
+		return fmt.Errorf("invalid ephemeral PVC size %q: %w", sizeStr, parseErr)
+	}
+
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      pvcName,
+			Namespace: ns,
+			Labels:    previewManagedLabels(preview.Name, targetService),
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes:      accessModes,
+			StorageClassName: storageClass,
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceStorage: qty,
+				},
+			},
+		},
+	}
+	setOwnerRefIfSameNamespace(preview, pvc, scheme)
+	if createErr := c.Create(ctx, pvc); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
+		return fmt.Errorf("create ephemeral PVC %s: %w", pvcName, createErr)
+	}
+	return nil
+}
+
+// --- Annotation & Env helpers (W6, W7, R5) ---
+
+func filterPodAnnotations(base map[string]string, extraExcludes []string) map[string]string {
+	if len(base) == 0 {
+		return nil
+	}
+	excludes := make([]string, 0, len(defaultExcludedPodAnnotations)+len(extraExcludes))
+	excludes = append(excludes, defaultExcludedPodAnnotations...)
+	excludes = append(excludes, extraExcludes...)
+
+	out := make(map[string]string, len(base))
+	for k, v := range base {
+		if matchesExcludePattern(k, excludes) {
+			continue
+		}
+		out[k] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func matchesExcludePattern(key string, patterns []string) bool {
+	for _, p := range patterns {
+		if strings.HasSuffix(p, "*") {
+			if strings.HasPrefix(key, strings.TrimSuffix(p, "*")) {
+				return true
+			}
+		} else if key == p {
+			return true
+		}
+	}
+	return false
+}
+
+func applyEnvOverride(envs []corev1.EnvVar, ov previewv1alpha1.EnvVarOverride) []corev1.EnvVar {
+	if ov.Remove {
+		out := make([]corev1.EnvVar, 0, len(envs))
+		for _, e := range envs {
+			if e.Name != ov.Name {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
+	target := corev1.EnvVar{
+		Name:      ov.Name,
+		Value:     ov.Value,
+		ValueFrom: ov.ValueFrom.DeepCopy(),
+	}
+	return upsertEnvVar(envs, target)
+}
+
+func prependEnvVar(envs []corev1.EnvVar, target corev1.EnvVar) []corev1.EnvVar {
+	out := make([]corev1.EnvVar, 0, len(envs)+1)
+	out = append(out, target)
+	for _, e := range envs {
+		if e.Name != target.Name {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 func upsertEnvVar(envs []corev1.EnvVar, target corev1.EnvVar) []corev1.EnvVar {
@@ -272,4 +1455,53 @@ func upsertEnvVar(envs []corev1.EnvVar, target corev1.EnvVar) []corev1.EnvVar {
 		}
 	}
 	return append(envs, target)
+}
+
+// rewriteEnvServiceURLs replaces references to swapped baseline service hostnames inside plain-value
+// environment variables (e.g. http://core:8080 -> http://core-mr-42:8080, core.staging.svc -> core-mr-42.staging.svc)
+// to enable service-to-service routing without a GAMMA mesh (R5).
+func rewriteEnvServiceURLs(envs []corev1.EnvVar, ns string, swappedSvcHosts map[string]string) []corev1.EnvVar {
+	if len(envs) == 0 || len(swappedSvcHosts) == 0 {
+		return envs
+	}
+	// Sort baseline names longest-first to avoid partial prefix replacements.
+	names := make([]string, 0, len(swappedSvcHosts))
+	for k := range swappedSvcHosts {
+		names = append(names, k)
+	}
+	sort.Slice(names, func(i, j int) bool { return len(names[i]) > len(names[j]) })
+
+	type hostRule struct {
+		re          *regexp.Regexp
+		replacement string
+	}
+	rules := make([]hostRule, 0, len(names)*2)
+	for _, baseSvc := range names {
+		prevSvc := swappedSvcHosts[baseSvc]
+		quoted := regexp.QuoteMeta(baseSvc)
+		// Match FQDN/namespace-qualified service: <baseSvc>.<ns>.svc(.cluster.local)?
+		rules = append(rules, hostRule{
+			re:          regexp.MustCompile(`(^|[/:@])` + quoted + `(\.` + regexp.QuoteMeta(ns) + `\.svc(?:\.cluster\.local)?)(:|/|$|\?)`),
+			replacement: "${1}" + prevSvc + "${2}${3}",
+		})
+		// Match bare service host in URL or host:port: http(s)://<baseSvc>(:|/|$) or exact match
+		rules = append(rules, hostRule{
+			re:          regexp.MustCompile(`(://)` + quoted + `(:|/|$|\?)`),
+			replacement: "${1}" + prevSvc + "${2}",
+		})
+	}
+
+	out := make([]corev1.EnvVar, len(envs))
+	copy(out, envs)
+	for i := range out {
+		if out[i].Value == "" || out[i].ValueFrom != nil {
+			continue
+		}
+		v := out[i].Value
+		for _, r := range rules {
+			v = r.re.ReplaceAllString(v, r.replacement)
+		}
+		out[i].Value = v
+	}
+	return out
 }

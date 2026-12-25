@@ -1,0 +1,30 @@
+# Native Kubernetes ValidatingAdmissionPolicy (CEL, Kubernetes 1.30+) for PreviewEnvironments.
+# Rejects cross-namespace previews and malformed specs at API admission time—zero webhook server
+# or cert-manager required. Customize or extend expressions for your registry allowlist.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: klados-previewenvironment-guardrails
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["klados.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["previewenvironments"]
+  validations:
+    - expression: "object.spec.baseNamespace == object.metadata.namespace"
+      message: "spec.baseNamespace must match metadata.namespace (cross-namespace previews are denied by admission policy)"
+    - expression: "(has(object.spec.services) && size(object.spec.services) > 0) || (has(object.spec.targetService) && size(object.spec.targetService) > 0 && has(object.spec.image) && size(object.spec.image) > 0)"
+      message: "PreviewEnvironment must specify either spec.services or both spec.targetService and spec.image"
+    - expression: "!has(object.spec.ttl) || duration(object.spec.ttl) <= duration('168h')"
+      message: "spec.ttl cannot exceed 168h (7 days)"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: klados-previewenvironment-guardrails-binding
+spec:
+  policyName: klados-previewenvironment-guardrails
+  validationActions: ["Deny"]

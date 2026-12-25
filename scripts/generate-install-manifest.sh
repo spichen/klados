@@ -2,13 +2,13 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CRD_FILE="${ROOT_DIR}/config/crd/klados.io_previewenvironments.yaml"
+CRD_DIR="${ROOT_DIR}/config/crd"
 OUT_FILE="${1:-${ROOT_DIR}/site/install.yaml}"
 IMAGE="${KLADOS_IMAGE:-ghcr.io/spichen/klados:latest}"
 
 cat > "${OUT_FILE}" <<EOF
 # Klados Kubernetes Operator — Single-File Cluster Installer
-# Generated from config/crd/klados.io_previewenvironments.yaml
+# Generated from config/crd/*.yaml
 # Usage: kubectl apply -f https://klados.io/install.yaml
 ---
 apiVersion: v1
@@ -18,10 +18,12 @@ metadata:
   labels:
     app.kubernetes.io/name: klados
     app.kubernetes.io/part-of: klados
----
 EOF
 
-cat "${CRD_FILE}" >> "${OUT_FILE}"
+for crd in "${CRD_DIR}"/*.yaml; do
+  printf '\n---\n' >> "${OUT_FILE}"
+  cat "${crd}" >> "${OUT_FILE}"
+done
 
 cat >> "${OUT_FILE}" <<EOF
 ---
@@ -48,11 +50,14 @@ rules:
   - apiGroups: ["klados.io"]
     resources: ["previewenvironments/status", "previewenvironments/finalizers"]
     verbs: ["get", "update", "patch"]
+  - apiGroups: ["klados.io"]
+    resources: ["serviceprofiles", "kladospolicies", "kladosclusterpolicies"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
-    resources: ["deployments"]
+    resources: ["deployments", "statefulsets"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: [""]
-    resources: ["services", "secrets", "configmaps", "pods", "pods/log"]
+    resources: ["services", "secrets", "configmaps", "persistentvolumeclaims", "pods", "pods/log"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: [""]
     resources: ["events"]
@@ -60,9 +65,15 @@ rules:
   - apiGroups: ["batch"]
     resources: ["jobs"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["httproutes"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["gateways"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

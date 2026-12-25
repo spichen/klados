@@ -1,0 +1,102 @@
+{{- if .Values.proxy.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "klados.fullname" . }}-proxy
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "klados.labels" . | nindent 4 }}
+    app.kubernetes.io/component: proxy
+spec:
+  replicas: {{ .Values.proxy.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "klados.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: proxy
+  template:
+    metadata:
+      labels:
+        {{- include "klados.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: proxy
+    spec:
+      serviceAccountName: {{ include "klados.serviceAccountName" . }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: proxy
+          image: "{{ .Values.proxy.image.repository }}:{{ .Values.proxy.image.tag }}"
+          imagePullPolicy: {{ .Values.proxy.image.pullPolicy }}
+          args:
+            - --listen-addr=:8080
+            - --proxy-base-domain={{ .Values.proxy.proxyBaseDomain }}
+            - --upstream-url={{ .Values.proxy.upstreamURL }}
+            {{- if .Values.proxy.upstreamHost }}
+            - --upstream-host={{ .Values.proxy.upstreamHost }}
+            {{- end }}
+            {{- if .Values.watchNamespace }}
+            - --watch-namespace={{ .Values.watchNamespace }}
+            {{- end }}
+            - --wake-timeout={{ .Values.proxy.wakeTimeout }}
+          ports:
+            - containerPort: 8080
+              name: http
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+          resources:
+            {{- toYaml .Values.proxy.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "klados.fullname" . }}-proxy
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "klados.labels" . | nindent 4 }}
+    app.kubernetes.io/component: proxy
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "klados.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: proxy
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+{{- if .Values.proxy.gatewayRef.name }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "klados.fullname" . }}-proxy
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "klados.labels" . | nindent 4 }}
+    app.kubernetes.io/component: proxy
+spec:
+  parentRefs:
+    - name: {{ .Values.proxy.gatewayRef.name }}
+      {{- if .Values.proxy.gatewayRef.namespace }}
+      namespace: {{ .Values.proxy.gatewayRef.namespace }}
+      {{- end }}
+  hostnames:
+    - "*.{{ .Values.proxy.proxyBaseDomain }}"
+  rules:
+    - backendRefs:
+        - name: {{ include "klados.fullname" . }}-proxy
+          port: 80
+{{- end }}
+{{- end }}

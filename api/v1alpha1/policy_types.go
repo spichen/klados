@@ -1,0 +1,85 @@
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// KladosPolicySpec defines declarative governance guardrails enforced on PreviewEnvironments.
+// Multiple policies (cluster-wide + namespaced) are combined using most-restrictive semantics.
+type KladosPolicySpec struct {
+	// AllowedImageRegistries restricts all preview workload, container, and hook images to matching prefixes.
+	// +optional
+	AllowedImageRegistries []string `json:"allowedImageRegistries,omitempty"`
+
+	// AllowedServices restricts which service names (or "ns/service") may be previewed.
+	// +optional
+	AllowedServices []string `json:"allowedServices,omitempty"`
+
+	// DeniedServices blocks listed service names (or "ns/service") from being previewed.
+	// +optional
+	DeniedServices []string `json:"deniedServices,omitempty"`
+
+	// RequireServiceProfile requires every service in a PreviewEnvironment to match an existing ServiceProfile.
+	// +optional
+	RequireServiceProfile bool `json:"requireServiceProfile,omitempty"`
+
+	// AllowCrossNamespace permits spec.baseNamespace != metadata.namespace when true.
+	// +optional
+	AllowCrossNamespace *bool `json:"allowCrossNamespace,omitempty"`
+
+	// MaxPreviewsPerNamespace caps concurrent active PreviewEnvironments in a namespace (0 = unlimited).
+	// +optional
+	MaxPreviewsPerNamespace int `json:"maxPreviewsPerNamespace,omitempty"`
+
+	// MaxTTL caps the maximum allowed spec.ttl duration (e.g. "72h").
+	// +optional
+	MaxTTL string `json:"maxTtl,omitempty"`
+
+	// AllowedPostgresModes restricts which spec.postgres.mode values are allowed.
+	// +optional
+	AllowedPostgresModes []PostgresMode `json:"allowedPostgresModes,omitempty"`
+
+	// BlockCustomHooks prevents PreviewEnvironment callers from specifying custom hooks directly
+	// (only hooks declared in platform-owned ServiceProfiles are permitted).
+	// +optional
+	BlockCustomHooks bool `json:"blockCustomHooks,omitempty"`
+
+	// BlockCustomVolumeOverrides prevents PreviewEnvironment callers from specifying arbitrary volumeOverrides
+	// directly (only overrides declared in ServiceProfiles are permitted).
+	// +optional
+	BlockCustomVolumeOverrides bool `json:"blockCustomVolumeOverrides,omitempty"`
+}
+
+// KladosPolicy is a namespaced governance policy enforced on PreviewEnvironments in the same namespace.
+type KladosPolicy struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec KladosPolicySpec `json:"spec,omitempty"`
+}
+
+// KladosPolicyList contains a list of KladosPolicy.
+type KladosPolicyList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []KladosPolicy `json:"items"`
+}
+
+// KladosClusterPolicy is a cluster-wide governance policy enforced across all namespaces.
+type KladosClusterPolicy struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec KladosPolicySpec `json:"spec,omitempty"`
+}
+
+// KladosClusterPolicyList contains a list of KladosClusterPolicy.
+type KladosClusterPolicyList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []KladosClusterPolicy `json:"items"`
+}
+
+func init() {
+	SchemeBuilder.Register(&KladosPolicy{}, &KladosPolicyList{}, &KladosClusterPolicy{}, &KladosClusterPolicyList{})
+}

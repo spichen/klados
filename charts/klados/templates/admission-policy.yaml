@@ -1,0 +1,37 @@
+{{- if .Values.admissionPolicy.enabled }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "klados.fullname" . }}-guardrails
+  labels:
+    {{- include "klados.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["klados.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["previewenvironments"]
+  validations:
+    {{- if not .Values.policy.allowCrossNamespace }}
+    - expression: "object.spec.baseNamespace == object.metadata.namespace"
+      message: "spec.baseNamespace must match metadata.namespace"
+    {{- end }}
+    - expression: "(has(object.spec.services) && size(object.spec.services) > 0) || (has(object.spec.targetService) && size(object.spec.targetService) > 0 && has(object.spec.image) && size(object.spec.image) > 0)"
+      message: "PreviewEnvironment must specify either spec.services or both spec.targetService and spec.image"
+    {{- if .Values.admissionPolicy.maxTtl }}
+    - expression: "!has(object.spec.ttl) || duration(object.spec.ttl) <= duration('{{ .Values.admissionPolicy.maxTtl }}')"
+      message: "spec.ttl exceeds maximum allowed duration {{ .Values.admissionPolicy.maxTtl }}"
+    {{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "klados.fullname" . }}-guardrails-binding
+  labels:
+    {{- include "klados.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "klados.fullname" . }}-guardrails
+  validationActions: ["Deny"]
+{{- end }}

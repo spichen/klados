@@ -10,13 +10,14 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
 )
 
 // parseSwapSpec parses a --swap flag value of the form:
 //
-//	<targetService>=<image>[,route=<httpRouteRef>][,mesh[=true|false]][,container=<containerName>][,subdomain=<prefix>]
+//	<targetService>=<image>[,route=<httpRouteRef>][,mesh[=true|false]][,container=<containerName>][,subdomain=<prefix>][,kind=Deployment|StatefulSet][,svc=<serviceName>]
 func parseSwapSpec(raw string) (previewv1alpha1.ServiceOverride, error) {
 	parts := strings.Split(raw, ",")
 	if len(parts) == 0 || !strings.Contains(parts[0], "=") {
@@ -63,43 +64,176 @@ func parseSwapSpec(raw string) (previewv1alpha1.ServiceOverride, error) {
 			out.ContainerName = v
 		case "subdomain":
 			out.SubdomainPrefix = v
+		case "kind":
+			switch strings.ToLower(v) {
+			case "deployment":
+				out.WorkloadKind = previewv1alpha1.WorkloadKindDeployment
+			case "statefulset":
+				out.WorkloadKind = previewv1alpha1.WorkloadKindStatefulSet
+			default:
+				return previewv1alpha1.ServiceOverride{}, fmt.Errorf("invalid --swap kind %q (expected Deployment or StatefulSet)", v)
+			}
+		case "svc", "service":
+			out.ServiceName = v
+		case "profile":
+			out.ProfileRef = v
 		default:
-			return previewv1alpha1.ServiceOverride{}, fmt.Errorf("unknown --swap option %q (supported: route, mesh, container, subdomain)", k)
+			return previewv1alpha1.ServiceOverride{}, fmt.Errorf("unknown --swap option %q (supported: route, mesh, container, subdomain, kind, svc, profile)", k)
 		}
 	}
 	return out, nil
 }
 
+// upsertPreview creates or updates a PreviewEnvironment. If the existing object is currently
+// terminating (DeletionTimestamp set), it waits until deletion completes and then creates a fresh one (L8).
+func upsertPreview(
+	ctx context.Context,
+	c client.Client,
+	key types.NamespacedName,
+	spec previewv1alpha1.PreviewEnvironmentSpec,
+	waitTimeout time.Duration,
+	pollInterval time.Duration,
+) (*previewv1alpha1.PreviewEnvironment, error) {
+	if pollInterval <= 0 {
+		pollInterval = 2 * time.Second
+	}
+
+	existing := &previewv1alpha1.PreviewEnvironment{}
+	err := c.Get(ctx, key, existing)
+	if err == nil && !existing.DeletionTimestamp.IsZero() {
+		// Wait for the dying object to disappear before recreating (L8).
+		delCtx, cancel := context.WithTimeout(ctx, waitTimeout)
+		defer cancel()
+		ticker := time.NewTicker(pollInterval)
+		defer ticker.Stop()
+		for {
+			check := &previewv1alpha1.PreviewEnvironment{}
+			getErr := c.Get(delCtx, key, check)
+			if apierrors.IsNotFound(getErr) {
+				err = getErr
+				break
+			}
+			if getErr != nil {
+				return nil, getErr
+			}
+			select {
+			case <-delCtx.Done():
+				return nil, fmt.Errorf("timed out waiting for terminating PreviewEnvironment %s/%s to finish deleting", key.Namespace, key.Name)
+			case <-ticker.C:
+			}
+		}
+	}
+
+	if apierrors.IsNotFound(err) {
+		cr := &previewv1alpha1.PreviewEnvironment{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      key.Name,
+				Namespace: key.Namespace,
+			},
+			Spec: spec,
+		}
+		if createErr := c.Create(ctx, cr); createErr != nil {
+			return nil, fmt.Errorf("create PreviewEnvironment: %w", createErr)
+		}
+		return cr, nil
+	} else if err != nil {
+		return nil, err
+	}
+
+	existing.Spec = spec
+	if updateErr := c.Update(ctx, existing); updateErr != nil {
+		return nil, fmt.Errorf("update PreviewEnvironment: %w", updateErr)
+	}
+	return existing, nil
+}
+
+// waitForReady polls until the controller has observed expectedGen (L2) and reached Ready or Failed.
+func waitForReady(
+	ctx context.Context,
+	c client.Client,
+	key types.NamespacedName,
+	expectedGen int64,
+	timeout time.Duration,
+	pollInterval time.Duration,
+) (*previewv1alpha1.PreviewEnvironment, error) {
+	if pollInterval <= 0 {
+		pollInterval = 2 * time.Second
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	var latest *previewv1alpha1.PreviewEnvironment
+	for {
+		cur := &previewv1alpha1.PreviewEnvironment{}
+		if getErr := c.Get(waitCtx, key, cur); getErr != nil {
+			return latest, getErr
+		}
+		latest = cur
+
+		// Only evaluate Ready/Failed once status reflects the current spec generation (L2).
+		observedCurrent := expectedGen == 0 || cur.Status.ObservedGeneration >= expectedGen
+		if observedCurrent {
+			if cur.Status.Phase == previewv1alpha1.PhaseReady {
+				return cur, nil
+			}
+			if cur.Status.Phase == previewv1alpha1.PhaseFailed {
+				return cur, fmt.Errorf("PreviewEnvironment %s/%s entered Failed phase", key.Namespace, key.Name)
+			}
+		}
+
+		select {
+		case <-waitCtx.Done():
+			return latest, fmt.Errorf("timed out waiting for PreviewEnvironment %s/%s to become Ready (last phase: %s, observedGeneration: %d, expectedGeneration: %d)",
+				key.Namespace, key.Name, latest.Status.Phase, latest.Status.ObservedGeneration, expectedGen)
+		case <-ticker.C:
+		}
+	}
+}
+
 func newUpCmd(gf *globalFlags) *cobra.Command {
 	var (
-		baseNamespace string
-		targetService string
-		image         string
-		containerName string
-		swaps         []string
-		routingMode   string
-		headerName    string
-		headerValue   string
-		baseDomain    string
-		httpRouteRef  string
-		pgCluster      string
-		pgMode         string
-		pgSnapshot     string
-		pgAutoSnapshot bool
-		pgTemplateDB   string
-		pgEnvVar       string
-		noPG           bool
-		redisMode      string
-		redisImage     string
-		redisService   string
-		redisPort      int32
-		redisMaxDB     int32
-		redisEnvVar    string
-		noRedis        bool
-		ttl           string
-		envOverrides  []string
-		wait          bool
-		timeout       time.Duration
+		baseNamespace      string
+		targetService      string
+		image              string
+		containerName      string
+		swaps              []string
+		routingMode        string
+		headerName         string
+		headerValue        string
+		useBaggage         bool
+		baggageKey         string
+		randomHeader       bool
+		baseDomain         string
+		proxyBaseDomain    string
+		httpRouteRef       string
+		unifiedSubdomain   bool
+		subdomainPrefix    string
+		rewriteServiceURLs bool
+		pgCluster          string
+		pgMode             string
+		pgCopyMode         string
+		pgImage            string
+		pgSnapshot         string
+		pgAutoSnapshot     bool
+		pgTemplateDB       string
+		pgEnvVar           string
+		noPG               bool
+		redisMode          string
+		redisImage         string
+		redisService       string
+		redisPort          int32
+		redisMaxDB         int32
+		redisEnvVar        string
+		redisExtraEnvs     []string
+		noRedis            bool
+		ttl                string
+		idleSleepAfter     string
+		envOverrides       []string
+		unsetEnvs          []string
+		wait               bool
+		timeout            time.Duration
 	)
 
 	cmd := &cobra.Command{
@@ -141,11 +275,20 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 					Value: parts[1],
 				})
 			}
+			for _, key := range unsetEnvs {
+				if key != "" {
+					overrides = append(overrides, previewv1alpha1.EnvVarOverride{
+						Name:   key,
+						Remove: true,
+					})
+				}
+			}
 
 			spec := previewv1alpha1.PreviewEnvironmentSpec{
-				BaseNamespace: baseNamespace,
-				TTL:           ttl,
-				EnvOverrides:  overrides,
+				BaseNamespace:  baseNamespace,
+				TTL:            ttl,
+				IdleSleepAfter: idleSleepAfter,
+				EnvOverrides:   overrides,
 			}
 			if len(services) > 0 {
 				spec.Services = services
@@ -155,21 +298,34 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 				spec.ContainerName = containerName
 			}
 
-			if httpRouteRef != "" || baseDomain != "" || headerName != "" || headerValue != "" || len(services) > 0 {
-				spec.Routing = &previewv1alpha1.RoutingSpec{
-					Mode:         previewv1alpha1.RoutingMode(routingMode),
-					HeaderName:   headerName,
-					HeaderValue:  headerValue,
-					BaseDomain:   baseDomain,
-					HTTPRouteRef: httpRouteRef,
+			if httpRouteRef != "" || baseDomain != "" || proxyBaseDomain != "" || headerName != "" || headerValue != "" || useBaggage || randomHeader || rewriteServiceURLs || unifiedSubdomain || len(services) > 0 {
+				rs := &previewv1alpha1.RoutingSpec{
+					Mode:               previewv1alpha1.RoutingMode(routingMode),
+					HeaderName:         headerName,
+					HeaderValue:        headerValue,
+					UseBaggage:         useBaggage,
+					BaggageKey:         baggageKey,
+					RandomHeaderValue:  randomHeader,
+					BaseDomain:         baseDomain,
+					ProxyBaseDomain:    proxyBaseDomain,
+					HTTPRouteRef:       httpRouteRef,
+					SubdomainPrefix:    subdomainPrefix,
+					RewriteServiceURLs: rewriteServiceURLs,
 				}
+				if cmd.Flags().Changed("unified-subdomain") {
+					u := unifiedSubdomain
+					rs.UnifiedSubdomain = &u
+				}
+				spec.Routing = rs
 			}
 
-			if !noPG && pgCluster != "" {
+			if !noPG && (pgCluster != "" || previewv1alpha1.PostgresMode(pgMode) == previewv1alpha1.PostgresModeEphemeralSchema) {
 				enabled := true
 				spec.Postgres = &previewv1alpha1.PostgresSpec{
 					Enabled:            &enabled,
 					Mode:               previewv1alpha1.PostgresMode(pgMode),
+					CopyMode:           previewv1alpha1.PostgresCopyMode(pgCopyMode),
+					Image:              pgImage,
 					ClusterRef:         pgCluster,
 					SourceSnapshotRef:  pgSnapshot,
 					AutoLatestSnapshot: pgAutoSnapshot,
@@ -184,13 +340,14 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 			if !noRedis && (previewv1alpha1.RedisMode(redisMode) == previewv1alpha1.RedisModeEphemeral || redisService != "") {
 				enabled := true
 				spec.Redis = &previewv1alpha1.RedisSpec{
-					Enabled:    &enabled,
-					Mode:       previewv1alpha1.RedisMode(redisMode),
-					Image:      redisImage,
-					ServiceRef: redisService,
-					Port:       redisPort,
-					MaxDbIndex: redisMaxDB,
-					EnvVarName: redisEnvVar,
+					Enabled:     &enabled,
+					Mode:        previewv1alpha1.RedisMode(redisMode),
+					Image:       redisImage,
+					ServiceRef:  redisService,
+					Port:        redisPort,
+					MaxDbIndex:  redisMaxDB,
+					EnvVarName:  redisEnvVar,
+					EnvVarNames: redisExtraEnvs,
 				}
 			} else if noRedis {
 				disabled := false
@@ -199,54 +356,19 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 
 			ctx := cmd.Context()
 			key := types.NamespacedName{Namespace: gf.namespace, Name: name}
-			existing := &previewv1alpha1.PreviewEnvironment{}
-			err = c.Get(ctx, key, existing)
-			if apierrors.IsNotFound(err) {
-				cr := &previewv1alpha1.PreviewEnvironment{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      name,
-						Namespace: gf.namespace,
-					},
-					Spec: spec,
-				}
-				if createErr := c.Create(ctx, cr); createErr != nil {
-					return fmt.Errorf("create PreviewEnvironment: %w", createErr)
-				}
-				existing = cr
-			} else if err != nil {
+			existing, err := upsertPreview(ctx, c, key, spec, timeout, 2*time.Second)
+			if err != nil {
 				return err
-			} else {
-				existing.Spec = spec
-				if updateErr := c.Update(ctx, existing); updateErr != nil {
-					return fmt.Errorf("update PreviewEnvironment: %w", updateErr)
-				}
 			}
 
 			if wait {
-				waitCtx, cancel := context.WithTimeout(ctx, timeout)
-				defer cancel()
-				ticker := time.NewTicker(2 * time.Second)
-				defer ticker.Stop()
-
-				for {
-					latest := &previewv1alpha1.PreviewEnvironment{}
-					if getErr := c.Get(waitCtx, key, latest); getErr != nil {
-						return getErr
-					}
+				latest, waitErr := waitForReady(ctx, c, key, existing.Generation, timeout, 2*time.Second)
+				if latest != nil {
 					existing = latest
-					if latest.Status.Phase == previewv1alpha1.PhaseReady {
-						break
-					}
-					if latest.Status.Phase == previewv1alpha1.PhaseFailed {
-						_ = printSummary(cmd.OutOrStdout(), summarizePreview(latest), gf.asJSON)
-						return fmt.Errorf("PreviewEnvironment %s/%s entered Failed phase", gf.namespace, name)
-					}
-					select {
-					case <-waitCtx.Done():
-						_ = printSummary(cmd.OutOrStdout(), summarizePreview(existing), gf.asJSON)
-						return fmt.Errorf("timed out waiting for PreviewEnvironment %s/%s to become Ready (last phase: %s)", gf.namespace, name, existing.Status.Phase)
-					case <-ticker.C:
-					}
+				}
+				if waitErr != nil {
+					_ = printSummary(cmd.OutOrStdout(), summarizePreview(existing), gf.asJSON)
+					return waitErr
 				}
 			}
 
@@ -255,32 +377,44 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&baseNamespace, "base-namespace", "", "Namespace of baseline staging workloads (defaults to --namespace)")
-	cmd.Flags().StringVarP(&targetService, "service", "s", "", "Target baseline Deployment/Service name (single-service shorthand)")
+	cmd.Flags().StringVarP(&targetService, "service", "s", "", "Target baseline Deployment/StatefulSet name (single-service shorthand)")
 	cmd.Flags().StringVarP(&image, "image", "i", "", "Container image tag or digest (single-service shorthand)")
 	cmd.Flags().StringVar(&containerName, "container", "", "Optional container name in multi-container pods")
-	cmd.Flags().StringArrayVar(&swaps, "swap", nil, "Swap a service: <service>=<image>[,route=<httpRoute>][,mesh[=true|false]][,container=<name>][,subdomain=<prefix>] (repeatable)")
-	cmd.Flags().StringVar(&routingMode, "routing-mode", "both", "Routing mode: header, subdomain, or both")
+	cmd.Flags().StringArrayVar(&swaps, "swap", nil, "Swap a service: <service>=<image>[,route=<httpRoute>][,mesh[=true|false]][,container=<name>][,subdomain=<prefix>][,kind=StatefulSet][,svc=<serviceName>] (repeatable)")
+	cmd.Flags().StringVar(&routingMode, "routing-mode", "both", "Routing mode: header, subdomain, both, or proxy")
 	cmd.Flags().StringVar(&headerName, "header-name", "x-preview-id", "Routing HTTP header name")
 	cmd.Flags().StringVar(&headerValue, "header-value", "", "Routing HTTP header value (defaults to preview name)")
+	cmd.Flags().BoolVar(&useBaggage, "baggage", false, "Use W3C baggage header routing (baggage: klados-preview=<token>) for OTel/Cilium GAMMA multi-hop propagation")
+	cmd.Flags().StringVar(&baggageKey, "baggage-key", "klados-preview", "W3C baggage key when --baggage is enabled")
+	cmd.Flags().BoolVar(&randomHeader, "random-header", false, "Generate a random unguessable routing header token")
 	cmd.Flags().StringVar(&baseDomain, "base-domain", "", "Base domain for subdomain routing (e.g. staging.example.com)")
-	cmd.Flags().StringVar(&httpRouteRef, "http-route", "", "Existing Gateway API HTTPRoute name to patch (single-service shorthand)")
+	cmd.Flags().StringVar(&proxyBaseDomain, "proxy-domain", "", "Wildcard domain served by klados-proxy in proxy routing mode (e.g. preview.staging.example.com)")
+	cmd.Flags().BoolVar(&unifiedSubdomain, "unified-subdomain", false, "Route all swapped services under one preview hostname preserving baseline paths")
+	cmd.Flags().StringVar(&subdomainPrefix, "subdomain-prefix", "", "Hostname prefix for unified/proxy subdomain routing (defaults to preview name)")
+	cmd.Flags().BoolVar(&rewriteServiceURLs, "rewrite-service-urls", false, "Rewrite plain env vars referencing swapped baseline services to preview Services")
+	cmd.Flags().StringVar(&httpRouteRef, "http-route", "", "Existing Gateway API HTTPRoute name to clone rules from (single-service shorthand)")
 	cmd.Flags().StringVar(&pgCluster, "pg-cluster", "", "CloudNativePG Cluster name for Postgres branching")
-	cmd.Flags().StringVar(&pgMode, "pg-mode", "pg18-reflink", "Postgres mode: pg18-reflink, snapshot-clone, or shared")
+	cmd.Flags().StringVar(&pgMode, "pg-mode", "pg18-reflink", "Postgres mode: pg18-reflink, snapshot-clone, ephemeral-schema, or shared")
+	cmd.Flags().StringVar(&pgCopyMode, "pg-copy-mode", "", "Copy mode for ephemeral-schema Postgres: empty, schema, or data")
+	cmd.Flags().StringVar(&pgImage, "pg-image", "", "Container image for ephemeral-schema Postgres pod (default: postgres:18-alpine)")
 	cmd.Flags().StringVar(&pgSnapshot, "pg-snapshot", "", "Optional pre-existing VolumeSnapshot name for snapshot-clone mode")
 	cmd.Flags().BoolVar(&pgAutoSnapshot, "pg-auto-snapshot", false, "Auto-select latest ready CNPG VolumeSnapshot in snapshot-clone mode")
-	cmd.Flags().StringVar(&pgTemplateDB, "pg-template-db", "staging", "Template database name for pg18-reflink mode")
+	cmd.Flags().StringVar(&pgTemplateDB, "pg-template-db", "staging", "Template database name for pg18-reflink / ephemeral-schema mode")
 	cmd.Flags().StringVar(&pgEnvVar, "pg-env", "DATABASE_URL", "Env var name for Postgres connection URL")
 	cmd.Flags().BoolVar(&noPG, "no-pg", false, "Disable Postgres provisioning")
-	cmd.Flags().StringVar(&redisMode, "redis-mode", "", "Redis mode: ephemeral (dedicated pod) or logical-db (shared Redis lease)")
+	cmd.Flags().StringVar(&redisMode, "redis-mode", "", "Redis mode: ephemeral (dedicated pod, recommended) or logical-db (shared Redis lease)")
 	cmd.Flags().StringVar(&redisImage, "redis-image", "", "Container image for ephemeral Redis pods (default: redis:7-alpine)")
 	cmd.Flags().StringVar(&redisService, "redis-service", "", "Standalone Redis Service name (logical-db mode)")
 	cmd.Flags().Int32Var(&redisPort, "redis-port", 6379, "Redis service port")
 	cmd.Flags().Int32Var(&redisMaxDB, "redis-max-db", 63, "Highest Redis logical DB index to lease")
-	cmd.Flags().StringVar(&redisEnvVar, "redis-env", "REDIS_URL", "Env var name for Redis connection URL")
+	cmd.Flags().StringVar(&redisEnvVar, "redis-env", "REDIS_URL", "Primary env var name for Redis connection URL")
+	cmd.Flags().StringArrayVar(&redisExtraEnvs, "redis-env-extra", nil, "Additional env var names to receive the Redis URL (repeatable)")
 	cmd.Flags().BoolVar(&noRedis, "no-redis", false, "Disable Redis allocation")
 	cmd.Flags().StringVar(&ttl, "ttl", "24h", "TTL duration before automatic cleanup (e.g. 2h, 24h)")
+	cmd.Flags().StringVar(&idleSleepAfter, "idle-sleep-after", "", "Idle duration before scaling preview workloads to 0 replicas (e.g. 30m)")
 	cmd.Flags().StringArrayVar(&envOverrides, "env", nil, "Additional environment variable override (KEY=VALUE, repeatable)")
-	cmd.Flags().BoolVar(&wait, "wait", false, "Wait until PreviewEnvironment reaches Ready phase")
+	cmd.Flags().StringArrayVar(&unsetEnvs, "unset-env", nil, "Remove an environment variable from preview pods (repeatable)")
+	cmd.Flags().BoolVar(&wait, "wait", false, "Wait until PreviewEnvironment reaches Ready phase for the new generation")
 	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Minute, "Maximum duration to wait when --wait is set")
 
 	return cmd
