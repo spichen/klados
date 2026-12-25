@@ -1,0 +1,106 @@
+name: Ephemeral Preview Environment
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+env:
+  PREVIEW_NAMESPACE: staging
+  TARGET_SERVICE: api-service
+  HTTP_ROUTE: api-service-route
+  BASE_DOMAIN: staging.example.com
+  PG_CLUSTER: staging-pg
+  REDIS_SERVICE: staging-redis
+
+jobs:
+  deploy-preview:
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and push preview image
+        run: |
+          IMAGE="ghcr.io/${{ github.repository }}:pr-${{ github.event.pull_request.number }}"
+          echo "IMAGE=${IMAGE}" >> "$GITHUB_ENV"
+          docker build -t "${IMAGE}" .
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "${IMAGE}"
+
+      - name: Configure kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.PREVIEW_KUBECONFIG }}" | base64 -d > ~/.kube/config
+
+      - name: Install previewctl
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+      - run: go build -o /usr/local/bin/previewctl ./cmd/previewctl
+
+      - name: Deploy PreviewEnvironment and wait until Ready
+        id: preview
+        run: |
+          OUTPUT=$(previewctl up "pr-${{ github.event.pull_request.number }}" \
+            --namespace "${PREVIEW_NAMESPACE}" \
+            --service "${TARGET_SERVICE}" \
+            --image "${IMAGE}" \
+            --http-route "${HTTP_ROUTE}" \
+            --base-domain "${BASE_DOMAIN}" \
+            --pg-cluster "${PG_CLUSTER}" \
+            --pg-mode pg18-reflink \
+            --redis-service "${REDIS_SERVICE}" \
+            --ttl 24h \
+            --wait \
+            --json)
+          echo "${OUTPUT}"
+          echo "url=$(echo "${OUTPUT}" | jq -r '.previewUrl')" >> "$GITHUB_OUTPUT"
+          echo "header=$(echo "${OUTPUT}" | jq -r '.routingHeader')" >> "$GITHUB_OUTPUT"
+          echo "curl=$(echo "${OUTPUT}" | jq -r '.curlExample')" >> "$GITHUB_OUTPUT"
+          echo "pg=$(echo "${OUTPUT}" | jq -r '.postgresDatabase')" >> "$GITHUB_OUTPUT"
+          echo "redis=$(echo "${OUTPUT}" | jq -r '.redisDbIndex')" >> "$GITHUB_OUTPUT"
+
+      - name: Comment Preview Info on PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const body = [
+              `### Preview Environment Ready (\`pr-${context.issue.number}\`)`,
+              `- **URL:** ${{ steps.preview.outputs.url }}`,
+              `- **Routing Header:** \`${{ steps.preview.outputs.header }}\``,
+              `- **Postgres DB:** \`${{ steps.preview.outputs.pg }}\``,
+              `- **Redis DB Index:** \`${{ steps.preview.outputs.redis }}\``,
+              ``,
+              '```bash',
+              `${{ steps.preview.outputs.curl }}`,
+              '```'
+            ].join('\n');
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });
+
+  teardown-preview:
+    if: github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+      - run: go build -o /usr/local/bin/previewctl ./cmd/previewctl
+      - name: Configure kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.PREVIEW_KUBECONFIG }}" | base64 -d > ~/.kube/config
+      - name: Tear down PreviewEnvironment
+        run: |
+          previewctl down "pr-${{ github.event.pull_request.number }}" \
+            --namespace "${PREVIEW_NAMESPACE}" \
+            --wait

@@ -1,0 +1,25 @@
+apiVersion: preview.dev/v1alpha1
+kind: PreviewEnvironment
+metadata:
+  name: mr-42
+  namespace: staging
+spec:
+  baseNamespace: staging
+  services:
+    - targetService: api-service
+      image: registry.gitlab.com/org/monorepo/api-service:mr-42-a1b2c3d
+      httpRouteRef: api-service-route
+    - targetService: web-app
+      image: registry.gitlab.com/org/monorepo/web-app:mr-42-a1b2c3d
+      httpRouteRef: web-app-route
+  routing:
+    mode: both
+    baseDomain: staging.example.com
+  postgres:
+    mode: pg18-reflink
+    clusterRef: staging-pg
+    envVarName: DATABASE_URL
+  redis:
+    serviceRef: staging-redis
+    envVarName: REDIS_URL
+  ttl: 24h

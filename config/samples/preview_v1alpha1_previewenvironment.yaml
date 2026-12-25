@@ -1,0 +1,21 @@
+apiVersion: preview.dev/v1alpha1
+kind: PreviewEnvironment
+metadata:
+  name: pr-42
+  namespace: staging
+spec:
+  baseNamespace: staging
+  targetService: api-service
+  image: ghcr.io/org/api-service:pr-42
+  routing:
+    mode: both
+    baseDomain: staging.example.com
+    httpRouteRef: api-service-route
+  postgres:
+    mode: pg18-reflink
+    clusterRef: staging-pg
+    envVarName: DATABASE_URL
+  redis:
+    serviceRef: staging-redis
+    envVarName: REDIS_URL
+  ttl: 24h

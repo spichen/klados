@@ -1,0 +1,119 @@
+# GitLab CI template for Nx monorepos deploying ephemeral PreviewEnvironments
+# managed via GitLab Environments.
+#
+# Include this in your monorepo's .gitlab-ci.yml and override the variables below
+# to match your staging cluster, Helm-deployed services, and registry.
+#
+# Required CI/CD variables:
+#   PREVIEW_KUBECONFIG  - Base64-encoded kubeconfig with the least-privilege `preview-op-agent` Role
+#   BASE_DOMAIN         - Staging wildcard base domain (e.g. staging.example.com)
+#   PG_CLUSTER          - CloudNativePG Cluster name in PREVIEW_NAMESPACE (optional)
+#   REDIS_SERVICE       - Standalone Redis Service name in PREVIEW_NAMESPACE (optional)
+
+stages:
+  - build
+  - preview
+
+variables:
+  PREVIEW_NAME: "mr-${CI_MERGE_REQUEST_IID}"
+  PREVIEW_NAMESPACE: "staging"
+  BASE_DOMAIN: "staging.example.com"
+  PG_CLUSTER: "staging-pg"
+  REDIS_SERVICE: "staging-redis"
+  PREVIEW_TTL: "24h"
+  ROUTE_SUFFIX: "-route" # e.g. app "api-service" -> HTTPRoute "api-service-route"
+
+build_affected_apps:
+  stage: build
+  image: docker:27
+  services:
+    - docker:27-dind
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  before_script:
+    - apk add --no-cache git nodejs npm
+    - echo "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
+  script:
+    - git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=50
+    - |
+      AFFECTED=$(npx --yes nx show projects --affected --type=app --base="origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}" | tr '\n' ' ' | xargs)
+      echo "Affected Nx apps: ${AFFECTED:-<none>}"
+      echo "AFFECTED_APPS=${AFFECTED}" > affected.env
+      if [ -z "$AFFECTED" ]; then
+        echo "No deployable apps affected in this MR; skipping image builds."
+        exit 0
+      fi
+      for app in $AFFECTED; do
+        IMG="${CI_REGISTRY_IMAGE}/${app}:${PREVIEW_NAME}-${CI_COMMIT_SHORT_SHA}"
+        echo "==> Building ${app} -> ${IMG}"
+        docker build -f "apps/${app}/Dockerfile" -t "${IMG}" .
+        docker push "${IMG}"
+      done
+  artifacts:
+    reports:
+      dotenv: affected.env
+
+deploy_preview:
+  stage: preview
+  needs:
+    - job: build_affected_apps
+      artifacts: true
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  environment:
+    name: preview/mr-$CI_MERGE_REQUEST_IID
+    url: $PREVIEW_URL
+    on_stop: stop_preview
+    auto_stop_in: 24 hours
+  before_script:
+    - mkdir -p ~/.kube
+    - echo "$PREVIEW_KUBECONFIG" | base64 -d > ~/.kube/config
+    - chmod 600 ~/.kube/config
+  script:
+    - |
+      if [ -z "${AFFECTED_APPS:-}" ]; then
+        echo "No affected apps to deploy for ${PREVIEW_NAME}."
+        echo "PREVIEW_URL=https://${BASE_DOMAIN}" > deploy.env
+        exit 0
+      fi
+
+      SWAP_ARGS=""
+      for app in $AFFECTED_APPS; do
+        IMG="${CI_REGISTRY_IMAGE}/${app}:${PREVIEW_NAME}-${CI_COMMIT_SHORT_SHA}"
+        SWAP_ARGS="${SWAP_ARGS} --swap ${app}=${IMG},route=${app}${ROUTE_SUFFIX}"
+      done
+
+      # shellcheck disable=SC2086
+      OUT=$(previewctl up "${PREVIEW_NAME}" \
+        --namespace "${PREVIEW_NAMESPACE}" \
+        ${SWAP_ARGS} \
+        --base-domain "${BASE_DOMAIN}" \
+        --pg-cluster "${PG_CLUSTER}" \
+        --pg-mode pg18-reflink \
+        --redis-service "${REDIS_SERVICE}" \
+        --ttl "${PREVIEW_TTL}" \
+        --wait \
+        --json)
+
+      echo "${OUT}"
+      echo "PREVIEW_URL=$(echo "${OUT}" | jq -r '.previewUrl')" > deploy.env
+  artifacts:
+    reports:
+      dotenv: deploy.env
+
+stop_preview:
+  stage: preview
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: manual
+  variables:
+    GIT_STRATEGY: none
+  environment:
+    name: preview/mr-$CI_MERGE_REQUEST_IID
+    action: stop
+  before_script:
+    - mkdir -p ~/.kube
+    - echo "$PREVIEW_KUBECONFIG" | base64 -d > ~/.kube/config
+    - chmod 600 ~/.kube/config
+  script:
+    - previewctl down "${PREVIEW_NAME}" --namespace "${PREVIEW_NAMESPACE}" --wait
