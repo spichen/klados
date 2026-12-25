@@ -1,26 +1,36 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect width="64" height="64" rx="16" fill="#FAF7F2"/>
-  <rect x="2" y="2" width="60" height="60" rx="14" stroke="#151922" stroke-width="2.5"/>
-  <!-- Left branched fronds (klados) -->
-  <path d="M18 26 C11 23 8 18 7 15 M11 21 L12 15 M15 24 L14 18" stroke="#EE4F3E" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M16 33 C9 33 6 31 4 29 M10 32 L8 27" stroke="#EE4F3E" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M18 40 C12 42 9 45 8 48 M13 42 L11 47" stroke="#EE4F3E" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- Right branched fronds (klados) -->
-  <path d="M46 26 C53 23 56 18 57 15 M53 21 L52 15 M49 24 L50 18" stroke="#EE4F3E" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M48 33 C55 33 58 31 60 29 M54 32 L56 27" stroke="#EE4F3E" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M46 40 C52 42 55 45 56 48 M51 42 L53 47" stroke="#EE4F3E" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- Axolotl Head -->
-  <ellipse cx="32" cy="34" rx="16" ry="13.5" fill="#FFFDF9" stroke="#151922" stroke-width="2.8"/>
-  <!-- Subtle sprout highlight on forehead -->
-  <circle cx="32" cy="24.5" r="2.2" fill="#0E9F6E"/>
-  <!-- Eyes -->
-  <circle cx="25.5" cy="33" r="2.6" fill="#151922"/>
-  <circle cx="38.5" cy="33" r="2.6" fill="#151922"/>
-  <circle cx="26.3" cy="32.1" r="0.9" fill="#FFFFFF"/>
-  <circle cx="39.3" cy="32.1" r="0.9" fill="#FFFFFF"/>
-  <!-- Blush -->
-  <ellipse cx="21.5" cy="37" rx="2.4" ry="1.4" fill="#FFBFB6"/>
-  <ellipse cx="42.5" cy="37" rx="2.4" ry="1.4" fill="#FFBFB6"/>
-  <!-- Smile -->
-  <path d="M27.5 38.8 Q32 42.5 36.5 38.8" stroke="#151922" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+  <defs>
+    <linearGradient id="klados-bg" x1="4" y1="2" x2="60" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1F283A"/>
+      <stop offset="100%" stop-color="#10151F"/>
+    </linearGradient>
+    <linearGradient id="klados-jade" x1="19" y1="36" x2="43" y2="18" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0D9468"/>
+      <stop offset="100%" stop-color="#2DD4A0"/>
+    </linearGradient>
+    <linearGradient id="klados-coral" x1="30" y1="35" x2="46" y2="49" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF6F5E"/>
+      <stop offset="100%" stop-color="#EE4F3E"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Deep ink squircle container -->
+  <rect width="64" height="64" rx="16" fill="url(#klados-bg)"/>
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="15.25" stroke="#FAF7F2" stroke-opacity="0.12" stroke-width="1.5"/>
+
+  <!-- Upper curved jade preview branch sprouting cleanly from behind the trunk -->
+  <path d="M19 36 C19 26.2, 26.8 21.4, 38.8 19.8" stroke="url(#klados-jade)" stroke-width="7.2" stroke-linecap="round"/>
+
+  <!-- Lower coral leg forming the crisp K silhouette with intentional breathing room -->
+  <path d="M31.6 35.8 L45.2 47.6" stroke="url(#klados-coral)" stroke-width="7.4" stroke-linecap="round"/>
+
+  <!-- Unbroken baseline vertical trunk (warm alabaster paper) -->
+  <rect x="15.2" y="13" width="7.6" height="38" rx="3.8" fill="#FAF7F2"/>
+
+  <!-- Isometric 3-tone jade preview pod cube -->
+  <g transform="translate(43.5 19.2)">
+    <polygon points="0,-8.8 7.7,-4.4 0,0 -7.7,-4.4" fill="#8BF3CF"/>
+    <polygon points="-7.7,-4.4 0,0 0,8.8 -7.7,4.4" fill="#2DD4A0"/>
+    <polygon points="0,0 7.7,-4.4 7.7,4.4 0,8.8" fill="#0D9468"/>
+  </g>
 </svg>
