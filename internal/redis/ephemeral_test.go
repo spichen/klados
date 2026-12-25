@@ -183,3 +183,38 @@ func TestEphemeralProvisioner_DefaultsToNoEvictionPolicy(t *testing.T) {
 		t.Fatalf("CRITICAL (D7): expected default --maxmemory-policy noeviction for BullMQ/queue safety, got args: %v", deploy.Spec.Template.Spec.Containers[0].Args)
 	}
 }
+
+func TestEphemeralProvisioner_RefusesToOverwriteOrDeleteNonOwnedResources(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	_ = appsv1.AddToScheme(scheme)
+	_ = networkingv1.AddToScheme(scheme)
+	_ = previewv1alpha1.AddToScheme(scheme)
+
+	existing := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "redis-prev-collide",
+			Namespace: "staging",
+			Labels:    map[string]string{"app": "unrelated-redis"},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing).Build()
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "collide", Namespace: "staging"},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			Redis:         &previewv1alpha1.RedisSpec{Mode: previewv1alpha1.RedisModeEphemeral},
+		},
+	}
+
+	prov := &EphemeralProvisioner{Scheme: scheme}
+	if _, err := prov.Provision(context.Background(), c, preview); err == nil {
+		t.Fatalf("expected ownership collision error when non-Klados redis Deployment exists")
+	}
+	if err := prov.Teardown(context.Background(), c, preview); err != nil {
+		t.Fatalf("Teardown: %v", err)
+	}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "staging", Name: "redis-prev-collide"}, &appsv1.Deployment{}); err != nil {
+		t.Fatalf("expected non-Klados Deployment to survive Teardown: %v", err)
+	}
+}

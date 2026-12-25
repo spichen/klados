@@ -97,12 +97,43 @@ func (p *EphemeralProvisioner) setOwnerRef(preview *previewv1alpha1.PreviewEnvir
 	_ = controllerutil.SetControllerReference(preview, obj, p.Scheme)
 }
 
+func assertOwnedByPreview(kind string, obj metav1.Object, previewName string) error {
+	if obj == nil {
+		return nil
+	}
+	l := obj.GetLabels()
+	if l == nil || l["app.kubernetes.io/managed-by"] != "klados" || l["klados.io/environment"] != previewName {
+		return fmt.Errorf("refusing to modify existing %s %s/%s not owned by preview %q (name collision)",
+			kind, obj.GetNamespace(), obj.GetName(), previewName)
+	}
+	return nil
+}
+
+func deleteIfOwned(ctx context.Context, c client.Client, obj client.Object, kind, previewName string) error {
+	if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if err := assertOwnedByPreview(kind, obj, previewName); err != nil {
+		return nil
+	}
+	if err := c.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	return nil
+}
+
 func (p *EphemeralProvisioner) ensureAuthSecret(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment) (string, error) {
 	ns := preview.Spec.BaseNamespace
 	secName := EphemeralAuthSecretName(preview.Name)
 	existing := &corev1.Secret{}
 	err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: secName}, existing)
 	if err == nil {
+		if ownerErr := assertOwnedByPreview("Secret", existing, preview.Name); ownerErr != nil {
+			return "", ownerErr
+		}
 		if pass := string(existing.Data["password"]); pass != "" {
 			return pass, nil
 		}
@@ -277,6 +308,9 @@ func (p *EphemeralProvisioner) Provision(ctx context.Context, c client.Client, p
 		} else if getErr != nil {
 			return getErr
 		}
+		if ownerErr := assertOwnedByPreview("Deployment", existingDeploy, preview.Name); ownerErr != nil {
+			return ownerErr
+		}
 		existingDeploy.Labels = managedLabels
 		existingDeploy.Spec.Replicas = &replicas
 		existingDeploy.Spec.Template = desiredDeploy.Spec.Template
@@ -324,6 +358,9 @@ func (p *EphemeralProvisioner) Provision(ctx context.Context, c client.Client, p
 			return c.Create(ctx, desiredSvc.DeepCopy())
 		} else if getErr != nil {
 			return getErr
+		}
+		if ownerErr := assertOwnedByPreview("Service", existingSvc, preview.Name); ownerErr != nil {
+			return ownerErr
 		}
 		existingSvc.Labels = managedLabels
 		existingSvc.Spec.Selector = selectorLabels
@@ -404,6 +441,9 @@ func (p *EphemeralProvisioner) reconcileNetworkPolicy(
 		if getErr != nil {
 			return getErr
 		}
+		if ownerErr := assertOwnedByPreview("NetworkPolicy", existing, preview.Name); ownerErr != nil {
+			return ownerErr
+		}
 		existing.Labels = managedLabels
 		existing.Spec = desired.Spec
 		p.setOwnerRef(preview, existing)
@@ -424,16 +464,16 @@ func (p *EphemeralProvisioner) Teardown(ctx context.Context, c client.Client, pr
 	ns := preview.Spec.BaseNamespace
 	name := EphemeralName(preview.Name)
 
-	if err := c.Delete(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}); err != nil && !apierrors.IsNotFound(err) {
+	if err := deleteIfOwned(ctx, c, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}, "Deployment", preview.Name); err != nil {
 		return fmt.Errorf("delete ephemeral redis deployment %s: %w", name, err)
 	}
-	if err := c.Delete(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}); err != nil && !apierrors.IsNotFound(err) {
+	if err := deleteIfOwned(ctx, c, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}, "Service", preview.Name); err != nil {
 		return fmt.Errorf("delete ephemeral redis service %s: %w", name, err)
 	}
-	if err := c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: EphemeralAuthSecretName(preview.Name)}}); err != nil && !apierrors.IsNotFound(err) {
+	if err := deleteIfOwned(ctx, c, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: EphemeralAuthSecretName(preview.Name)}}, "Secret", preview.Name); err != nil {
 		return fmt.Errorf("delete ephemeral redis auth secret: %w", err)
 	}
-	if err := c.Delete(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsForbidden(err) && !runtime.IsNotRegisteredError(err) {
+	if err := deleteIfOwned(ctx, c, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}, "NetworkPolicy", preview.Name); err != nil && !apierrors.IsForbidden(err) && !runtime.IsNotRegisteredError(err) {
 		return fmt.Errorf("delete ephemeral redis networkpolicy %s: %w", name, err)
 	}
 	return nil

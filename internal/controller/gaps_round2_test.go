@@ -625,3 +625,165 @@ func TestGap_S1_S6_S7_R8_SecurityAndExtraHTTPRoutes(t *testing.T) {
 	// Keep networkingv1 import referenced cleanly.
 	_ = networkingv1.PolicyTypeIngress
 }
+
+// TestArch_TemplateHashIgnoresAPIServerDefaultsAndPostTeardownKeepsPVCs verifies:
+//  1. K8s API-server PodSpec defaulting (e.g. defaultMode: 420) does not trap previews in Provisioning.
+//  2. On delete, ephemeralPVCs remain intact while postTeardown hooks run (with KLADOS_PVC_* injected),
+//     and are deleted immediately after postTeardown completes.
+func TestArch_TemplateHashIgnoresAPIServerDefaultsAndPostTeardownKeepsPVCs(t *testing.T) {
+	ctx := context.Background()
+	scheme := buildTestScheme(t)
+	replicas := int32(1)
+
+	baseDeploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "staging"},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "api"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "api"}},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{Name: "api", Image: "ghcr.io/myorg/api:staging"}},
+					Volumes: []corev1.Volume{
+						{Name: "cfg", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "base-cfg"}}}},
+						{Name: "workspace", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "base-pvc"}}},
+					},
+				},
+			},
+		},
+	}
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-hash", Namespace: "staging", Generation: 1},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			TargetService: "api",
+			Image:         "ghcr.io/myorg/api:v1",
+			VolumeOverrides: []previewv1alpha1.VolumeOverride{
+				{Name: "cfg", Mode: previewv1alpha1.VolumeOverrideConfigMap, ConfigMapName: "override-cfg"},
+				{Name: "workspace", Mode: previewv1alpha1.VolumeOverrideEphemeralPVC, PVC: &previewv1alpha1.PVCVolumeOverride{Size: "1Gi"}},
+			},
+			Hooks: &previewv1alpha1.HooksSpec{
+				PostTeardown: []previewv1alpha1.HookJobSpec{{Name: "detach-pvc", Image: "ghcr.io/myorg/cli:1"}},
+			},
+		},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&previewv1alpha1.PreviewEnvironment{}, &appsv1.Deployment{}, &batchv1.Job{}).
+		WithObjects(baseDeploy, preview).
+		Build()
+	r := &PreviewEnvironmentReconciler{Client: c, Scheme: scheme}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "staging", Name: "pr-hash"}}
+
+	_, _ = r.Reconcile(ctx, req) // finalizer
+	_, _ = r.Reconcile(ctx, req) // create deployment + PVC
+
+	// Simulate Kubernetes API server injecting defaults onto the stored Deployment PodSpec!
+	dep := &appsv1.Deployment{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "api-pr-hash"}, dep); err != nil {
+		t.Fatalf("get preview deployment: %v", err)
+	}
+	if dep.Annotations[AnnotationTemplateHash] == "" {
+		t.Fatalf("expected %s annotation stamped on preview Deployment", AnnotationTemplateHash)
+	}
+	mode420 := int32(420)
+	dep.Spec.Template.Spec.Volumes[0].ConfigMap.DefaultMode = &mode420
+	dep.Spec.Template.Spec.Containers[0].TerminationMessagePath = "/dev/termination-log"
+	dep.Generation = 1
+	_ = c.Update(ctx, dep)
+	dep.Status = appsv1.DeploymentStatus{
+		ObservedGeneration: 1,
+		Replicas:           1,
+		UpdatedReplicas:    1,
+		ReadyReplicas:      1,
+		AvailableReplicas:  1,
+	}
+	_ = c.Status().Update(ctx, dep)
+
+	// Reconcile must reach Ready (not loop in Provisioning due to K8s PodSpec defaulting!).
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("reconcile ready: %v", err)
+	}
+	got := &previewv1alpha1.PreviewEnvironment{}
+	_ = c.Get(ctx, req.NamespacedName, got)
+	if got.Status.Phase != previewv1alpha1.PhaseReady {
+		t.Fatalf("expected Ready despite K8s PodSpec defaults (template-hash), got %s", got.Status.Phase)
+	}
+
+	// Delete preview -> PVC MUST still exist while postTeardown runs, and postTeardown must receive KLADOS_PVC_WORKSPACE!
+	_ = c.Delete(ctx, got)
+	res, err := r.Reconcile(ctx, req)
+	if err != nil || res.RequeueAfter == 0 {
+		t.Fatalf("expected requeue waiting for postTeardown hook, res=%+v err=%v", res, err)
+	}
+	pvcName := safeResourceName("pvc", "api", "workspace", "pr-hash")
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: pvcName}, &corev1.PersistentVolumeClaim{}); err != nil {
+		t.Fatalf("expected ephemeralPVC to remain alive while postTeardown hook runs: %v", err)
+	}
+	postJob := &batchv1.Job{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-hook-post-pr-hash-detach-pvc"}, postJob); err != nil {
+		t.Fatalf("get postTeardown job: %v", err)
+	}
+	foundPVCEnv := false
+	for _, e := range postJob.Spec.Template.Spec.Containers[0].Env {
+		if e.Name == "KLADOS_PVC_WORKSPACE" && e.Value == pvcName {
+			foundPVCEnv = true
+		}
+	}
+	if !foundPVCEnv {
+		t.Fatalf("expected KLADOS_PVC_WORKSPACE=%s on postTeardown job, got %+v", pvcName, postJob.Spec.Template.Spec.Containers[0].Env)
+	}
+
+	// Mark postTeardown succeeded -> PVC is now deleted and finalizer removed!
+	postJob.Status.Succeeded = 1
+	_ = c.Status().Update(ctx, postJob)
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("reconcile delete complete: %v", err)
+	}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: pvcName}, &corev1.PersistentVolumeClaim{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected ephemeralPVC deleted after postTeardown completed, err=%v", err)
+	}
+}
+
+// TestArch_LockedServiceProfileRejectsCallerDisablingPostgresOrRedis verifies locked ServiceProfile DB/Redis isolation cannot be bypassed.
+func TestArch_LockedServiceProfileRejectsCallerDisablingPostgresOrRedis(t *testing.T) {
+	ctx := context.Background()
+	scheme := buildTestScheme(t)
+	enabled := true
+	disabled := false
+
+	profile := &previewv1alpha1.ServiceProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: "core", Namespace: "staging"},
+		Spec: previewv1alpha1.ServiceProfileSpec{
+			Workloads: []previewv1alpha1.ServiceProfileWorkload{{TargetService: "core"}},
+			Postgres:  &previewv1alpha1.PostgresSpec{Enabled: &enabled, Mode: previewv1alpha1.PostgresModeEphemeralSchema, CopyMode: previewv1alpha1.PostgresCopyModeEmpty},
+			Redis:     &previewv1alpha1.RedisSpec{Enabled: &enabled, Mode: previewv1alpha1.RedisModeEphemeral},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(profile).Build()
+
+	pDisablePG := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "p1", Namespace: "staging"},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			Services:      []previewv1alpha1.ServiceOverride{{ProfileRef: "core", Image: "ghcr.io/myorg/core:1"}},
+			Postgres:      &previewv1alpha1.PostgresSpec{Enabled: &disabled},
+		},
+	}
+	if _, reason, err := resolvePreviewWithProfiles(ctx, c, pDisablePG); err == nil || reason != "ProfileOverrideLocked" {
+		t.Fatalf("expected ProfileOverrideLocked when caller disables locked profile Postgres, got reason=%q err=%v", reason, err)
+	}
+
+	pDisableRedis := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "p2", Namespace: "staging"},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			Services:      []previewv1alpha1.ServiceOverride{{ProfileRef: "core", Image: "ghcr.io/myorg/core:1"}},
+			Redis:         &previewv1alpha1.RedisSpec{Enabled: &disabled},
+		},
+	}
+	if _, reason, err := resolvePreviewWithProfiles(ctx, c, pDisableRedis); err == nil || reason != "ProfileOverrideLocked" {
+		t.Fatalf("expected ProfileOverrideLocked when caller disables locked profile Redis, got reason=%q err=%v", reason, err)
+	}
+}

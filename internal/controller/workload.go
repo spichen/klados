@@ -4,9 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"path"
-	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -30,7 +30,17 @@ import (
 const (
 	AnnotationCloneable     = "klados.io/cloneable"
 	AnnotationUnsafeToClone = "klados.io/unsafe-to-clone"
+	AnnotationTemplateHash  = "klados.io/template-hash"
 )
+
+// computeTemplateHash hashes Klados's pre-defaulted PodTemplateSpec deterministically so
+// reconcileDeployment/reconcileStatefulSet can detect real spec changes without being fooled
+// by Kubernetes API-server defaulting (e.g. defaultMode: 420, ImagePullPolicy, TerminationMessagePath).
+func computeTemplateHash(template corev1.PodTemplateSpec) string {
+	b, _ := json.Marshal(template)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:16])
+}
 
 var defaultExcludedPodAnnotations = []string{
 	"kubectl.kubernetes.io/restartedAt",
@@ -466,12 +476,14 @@ func reconcileDeployment(
 	managedLabels := previewManagedLabels(preview.Name, svc.TargetService)
 
 	artifacts.Deployments[workloadName] = struct{}{}
+	tplHash := computeTemplateHash(template)
 
 	desired := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      workloadName,
-			Namespace: ns,
-			Labels:    managedLabels,
+			Name:        workloadName,
+			Namespace:   ns,
+			Labels:      managedLabels,
+			Annotations: map[string]string{AnnotationTemplateHash: tplHash},
 		},
 		Spec: appsv1.DeploymentSpec{
 			Replicas: &replicas,
@@ -497,9 +509,29 @@ func reconcileDeployment(
 			return ownerErr
 		}
 
-		templateChanged := !reflect.DeepEqual(existing.Spec.Template, template)
+		prevHash := ""
+		if existing.Annotations != nil {
+			prevHash = existing.Annotations[AnnotationTemplateHash]
+		}
+		templateChanged := prevHash != tplHash
 		replicasChanged := existing.Spec.Replicas == nil || *existing.Spec.Replicas != replicas
+
+		// Skip API-server update when template hash and replica count are unchanged (prevents
+		// false-positive rollout loops from K8s PodSpec defaulting and reduces API churn).
+		if !templateChanged && !replicasChanged {
+			if replicas == 0 {
+				ready = false
+				return nil
+			}
+			ready = isDeploymentRolloutComplete(existing, replicas)
+			return nil
+		}
+
 		existing.Labels = managedLabels
+		if existing.Annotations == nil {
+			existing.Annotations = map[string]string{}
+		}
+		existing.Annotations[AnnotationTemplateHash] = tplHash
 		existing.Spec.Replicas = &replicas
 		existing.Spec.Template = template
 		setOwnerRefIfSameNamespace(preview, existing, scheme)
@@ -507,12 +539,8 @@ func reconcileDeployment(
 			return updateErr
 		}
 
-		// If the pod template or replica count just changed, the new rollout hasn't happened yet (L10).
-		if replicas == 0 || templateChanged || replicasChanged {
-			ready = false
-			return nil
-		}
-		ready = isDeploymentRolloutComplete(existing, replicas)
+		// Template or replica count just changed -> wait for the new rollout to complete (L10).
+		ready = false
 		return nil
 	})
 	if err != nil {
@@ -573,11 +601,13 @@ func reconcileStatefulSet(
 		podMgmt = appsv1.ParallelPodManagement
 	}
 
+	tplHash := computeTemplateHash(template)
 	desired := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      workloadName,
-			Namespace: ns,
-			Labels:    managedLabels,
+			Name:        workloadName,
+			Namespace:   ns,
+			Labels:      managedLabels,
+			Annotations: map[string]string{AnnotationTemplateHash: tplHash},
 		},
 		Spec: appsv1.StatefulSetSpec{
 			Replicas:             &replicas,
@@ -609,9 +639,27 @@ func reconcileStatefulSet(
 			return ownerErr
 		}
 
-		templateChanged := !reflect.DeepEqual(existing.Spec.Template, template)
+		prevHash := ""
+		if existing.Annotations != nil {
+			prevHash = existing.Annotations[AnnotationTemplateHash]
+		}
+		templateChanged := prevHash != tplHash
 		replicasChanged := existing.Spec.Replicas == nil || *existing.Spec.Replicas != replicas
+
+		if !templateChanged && !replicasChanged {
+			if replicas == 0 {
+				ready = false
+				return nil
+			}
+			ready = isStatefulSetRolloutComplete(existing, replicas)
+			return nil
+		}
+
 		existing.Labels = managedLabels
+		if existing.Annotations == nil {
+			existing.Annotations = map[string]string{}
+		}
+		existing.Annotations[AnnotationTemplateHash] = tplHash
 		existing.Spec.Replicas = &replicas
 		existing.Spec.Template = template
 		setOwnerRefIfSameNamespace(preview, existing, scheme)
@@ -619,11 +667,7 @@ func reconcileStatefulSet(
 			return updateErr
 		}
 
-		if replicas == 0 || templateChanged || replicasChanged {
-			ready = false
-			return nil
-		}
-		ready = isStatefulSetRolloutComplete(existing, replicas)
+		ready = false
 		return nil
 	})
 	if err != nil {
@@ -951,8 +995,10 @@ func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName
 	return nil
 }
 
-// cleanupWorkloads deletes all preview Deployments, StatefulSets, Services, ConfigMaps, PVCs, NetworkPolicies, and Secrets.
-func cleanupWorkloads(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment, deleteSecret bool) error {
+// cleanupWorkloads deletes preview Deployments, StatefulSets, Services, ConfigMaps, and NetworkPolicies.
+// When deletePersistent is true (after postTeardown hooks complete), it also deletes preview PVCs and
+// the shared preview Secret so postTeardown hooks can still read hook outputs and detach/unregister PVCs.
+func cleanupWorkloads(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment, deletePersistent bool) error {
 	ns := preview.Spec.BaseNamespace
 	matchLabels := client.MatchingLabels(previewEnvLabels(preview.Name))
 
@@ -998,11 +1044,13 @@ func cleanupWorkloads(ctx context.Context, c client.Client, preview *previewv1al
 		}
 	}
 
-	pvcs := &corev1.PersistentVolumeClaimList{}
-	if err := c.List(ctx, pvcs, client.InNamespace(ns), matchLabels); err == nil {
-		for i := range pvcs.Items {
-			if delErr := c.Delete(ctx, &pvcs.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
-				return delErr
+	if deletePersistent {
+		pvcs := &corev1.PersistentVolumeClaimList{}
+		if err := c.List(ctx, pvcs, client.InNamespace(ns), matchLabels); err == nil {
+			for i := range pvcs.Items {
+				if delErr := c.Delete(ctx, &pvcs.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
+					return delErr
+				}
 			}
 		}
 	}
@@ -1019,7 +1067,7 @@ func cleanupWorkloads(ctx context.Context, c client.Client, preview *previewv1al
 		}
 	}
 
-	if deleteSecret {
+	if deletePersistent {
 		existingSec := &corev1.Secret{}
 		if getErr := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: preview.SecretName()}, existingSec); getErr == nil {
 			if assertOwnedByPreview("Secret", existingSec, preview.Name) == nil {
@@ -1404,6 +1452,24 @@ func setPodVolume(podSpec *corev1.PodSpec, idx int, name string, src corev1.Volu
 	}
 }
 
+// collectPreviewPVCEnvVars computes the deterministic KLADOS_PVC_<VOL>=<pvcName> env vars
+// for all ephemeralPVC volumeOverrides without creating or modifying cluster resources.
+func collectPreviewPVCEnvVars(preview *previewv1alpha1.PreviewEnvironment, services []previewv1alpha1.ServiceOverride) map[string]string {
+	pvcEnvs := map[string]string{}
+	san := regexp.MustCompile(`[^A-Z0-9]+`)
+	for _, svc := range services {
+		for _, ov := range mergeVolumeOverrides(preview.Spec.VolumeOverrides, svc.VolumeOverrides) {
+			if ov.Mode != previewv1alpha1.VolumeOverrideEphemeralPVC {
+				continue
+			}
+			pvcName := safeResourceName("pvc", svc.TargetService, ov.Name, preview.Name)
+			key := "KLADOS_PVC_" + strings.Trim(san.ReplaceAllString(strings.ToUpper(ov.Name), "_"), "_")
+			pvcEnvs[key] = pvcName
+		}
+	}
+	return pvcEnvs
+}
+
 // preCreatePreviewPVCs provisions ephemeralPVC volumes for all services BEFORE preProvision
 // hooks run, returning env vars (KLADOS_PVC_<VOL>=<pvcName>) so setup hooks can register
 // the preview volumes with external systems such as Agent Substrate (X4).
@@ -1414,8 +1480,6 @@ func preCreatePreviewPVCs(
 	preview *previewv1alpha1.PreviewEnvironment,
 	services []previewv1alpha1.ServiceOverride,
 ) (map[string]string, error) {
-	pvcEnvs := map[string]string{}
-	san := regexp.MustCompile(`[^A-Z0-9]+`)
 	for _, svc := range services {
 		for _, ov := range mergeVolumeOverrides(preview.Spec.VolumeOverrides, svc.VolumeOverrides) {
 			if ov.Mode != previewv1alpha1.VolumeOverrideEphemeralPVC {
@@ -1425,11 +1489,9 @@ func preCreatePreviewPVCs(
 			if err := reconcileEphemeralPVC(ctx, c, scheme, preview, svc.TargetService, pvcName, ov.PVC); err != nil {
 				return nil, err
 			}
-			key := "KLADOS_PVC_" + strings.Trim(san.ReplaceAllString(strings.ToUpper(ov.Name), "_"), "_")
-			pvcEnvs[key] = pvcName
 		}
 	}
-	return pvcEnvs, nil
+	return collectPreviewPVCEnvVars(preview, services), nil
 }
 
 func reconcileEphemeralPVC(

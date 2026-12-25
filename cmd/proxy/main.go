@@ -14,6 +14,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
@@ -50,7 +51,36 @@ func main() {
 	utilruntime.Must(previewv1alpha1.AddToScheme(scheme))
 
 	cfg := ctrl.GetConfigOrDie()
-	k8sClient, err := client.New(cfg, client.Options{Scheme: scheme})
+
+	// Use an informer-backed watch cache so PreviewEnvironment lookups run in memory at 0 API-server QPS.
+	cacheOpts := cache.Options{Scheme: scheme}
+	if watchNamespace != "" {
+		cacheOpts.DefaultNamespaces = map[string]cache.Config{
+			watchNamespace: {},
+		}
+	}
+	k8sCache, err := cache.New(cfg, cacheOpts)
+	if err != nil {
+		log.Fatalf("create kubernetes watch cache: %v", err)
+	}
+	cacheCtx, cancelCache := context.WithCancel(context.Background())
+	defer cancelCache()
+	go func() {
+		if startErr := k8sCache.Start(cacheCtx); startErr != nil {
+			log.Fatalf("watch cache exited: %v", startErr)
+		}
+	}()
+	syncCtx, cancelSync := context.WithTimeout(cacheCtx, 30*time.Second)
+	if !k8sCache.WaitForCacheSync(syncCtx) {
+		cancelSync()
+		log.Fatalf("timed out waiting for PreviewEnvironment watch cache sync")
+	}
+	cancelSync()
+
+	k8sClient, err := client.New(cfg, client.Options{
+		Scheme: scheme,
+		Cache:  &client.CacheOptions{Reader: k8sCache},
+	})
 	if err != nil {
 		log.Fatalf("create kubernetes client: %v", err)
 	}

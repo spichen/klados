@@ -634,29 +634,32 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 	resolved, _, _ := resolvePreviewWithProfiles(ctx, r.Client, preview)
 	effectivePreview := preview.DeepCopy()
 	var effectiveHooks *previewv1alpha1.HooksSpec
+	effectiveServices := preview.EffectiveServices()
 	if resolved != nil {
 		effectivePreview.Spec.Postgres = resolved.Postgres
 		effectivePreview.Spec.Redis = resolved.Redis
 		effectiveHooks = resolved.Hooks
+		effectiveServices = resolved.Services
 	} else {
 		effectiveHooks = preview.Spec.Hooks
 	}
 
-	// 1. Remove preview HTTPRoutes & any legacy injected baseline rules.
+	// 1. Remove preview HTTPRoutes.
 	if err := cleanupRouting(ctx, r.Client, preview); err != nil {
 		return ctrl.Result{}, fmt.Errorf("cleanup routing: %w", err)
 	}
 
-	// 2. Delete preview workloads, Services, ConfigMaps, PVCs, NetworkPolicies (keep Secret until postTeardown hooks finish).
+	// 2. Delete preview workloads, Services, ConfigMaps, NetworkPolicies (keep PVCs & Secret until postTeardown hooks finish).
 	if err := cleanupWorkloads(ctx, r.Client, preview, false); err != nil {
 		return ctrl.Result{}, fmt.Errorf("cleanup workloads: %w", err)
 	}
 
-	// 3. Run postTeardown hooks (X1, X3) while preview Secret (with dynamic preProvision outputs) / DB / Redis still exist.
+	// 3. Run postTeardown hooks (X1, X3, X4) while preview PVCs, Secret (with dynamic preProvision outputs), DB, and Redis still exist.
 	if effectiveHooks != nil && len(effectiveHooks.PostTeardown) > 0 {
+		teardownPVCEnvs := collectPreviewPVCEnvVars(preview, effectiveServices)
 		hooksDone, _, newlyCompleted, hookMsg, hookErr := reconcileHooks(
 			ctx, r.Client, r.Scheme, r.PodDefaults, preview, "post",
-			effectiveHooks.PostTeardown, true, preview.Status.CompletedHooks, nil,
+			effectiveHooks.PostTeardown, true, preview.Status.CompletedHooks, teardownPVCEnvs,
 		)
 		if len(newlyCompleted) > 0 {
 			preview.Status.CompletedHooks = mergeUniqueStrings(preview.Status.CompletedHooks, newlyCompleted)
@@ -672,10 +675,10 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		}
 	}
 
-	// 4. Delete hook Jobs, hook output Secret, and shared preview Secret.
+	// 4. Delete hook Jobs, hook output Secret, preview PVCs, and shared preview Secret.
 	_ = cleanupHookJobs(ctx, r.Client, preview)
 	if err := cleanupWorkloads(ctx, r.Client, preview, true); err != nil {
-		return ctrl.Result{}, fmt.Errorf("cleanup preview secret: %w", err)
+		return ctrl.Result{}, fmt.Errorf("cleanup preview secret and pvcs: %w", err)
 	}
 
 	// 5. Clean up Postgres (both current spec DBs and any previously recorded Status.PostgresDatabases not in spec - L7).

@@ -130,11 +130,17 @@ func resolvePreviewWithProfiles(
 
 		// Merge profile Postgres databases (auto-scoping to the expanded workloads if DB.Services is empty).
 		if profile.Spec.Postgres != nil && profile.Spec.Postgres.IsEnabled() {
+			if locked && preview.Spec.Postgres != nil && preview.Spec.Postgres.Enabled != nil && !*preview.Spec.Postgres.Enabled {
+				return nil, "ProfileOverrideLocked", fmt.Errorf("ServiceProfile %s/%s locks Postgres isolation; caller cannot set spec.postgres.enabled=false", ns, profile.Name)
+			}
 			resolved.Postgres = mergePostgresSpecs(resolved.Postgres, profile.Spec.Postgres, expandedTargetNames)
 		}
 
 		// Merge profile Redis settings (e.g. extra envVarNames like TENANT_PURGE_REDIS_URL).
 		if profile.Spec.Redis != nil {
+			if locked && profile.Spec.Redis.IsEnabled() && preview.Spec.Redis != nil && preview.Spec.Redis.Enabled != nil && !*preview.Spec.Redis.Enabled {
+				return nil, "ProfileOverrideLocked", fmt.Errorf("ServiceProfile %s/%s locks Redis isolation; caller cannot set spec.redis.enabled=false", ns, profile.Name)
+			}
 			resolved.Redis = mergeRedisSpecs(resolved.Redis, profile.Spec.Redis)
 		}
 

@@ -29,15 +29,6 @@ if [ "$COPY_METHOD" != "clone" ]; then
   echo "WARNING: file_copy_method is '${COPY_METHOD}' (not 'clone'); CREATE DATABASE will perform a full file copy instead of CoW reflink." >&2
 fi
 
-TPL_EXISTS=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tA -v template_db="$KLADOS_TEMPLATE_DB" <<'EOSQL'
-SELECT 1 FROM pg_database WHERE datname = :'template_db';
-EOSQL
-)
-if [ "$TPL_EXISTS" != "1" ]; then
-  echo "ERROR: template database '${KLADOS_TEMPLATE_DB}' does not exist on cluster '${KLADOS_CLUSTER_REF}'." >&2
-  exit 1
-fi
-
 psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 \
   -v role_name="$KLADOS_ROLE_NAME" \
   -v role_pass="$PREVIEW_ROLE_PASSWORD" <<'EOSQL'
@@ -60,6 +51,15 @@ EOSQL
 )
 
 if [ "$EXISTS" != "1" ]; then
+  TPL_EXISTS=$(psql -h "$PGHOST" -U "$PGUSER" -d postgres -tA -v template_db="$KLADOS_TEMPLATE_DB" <<'EOSQL'
+SELECT 1 FROM pg_database WHERE datname = :'template_db';
+EOSQL
+  )
+  if [ "$TPL_EXISTS" != "1" ]; then
+    echo "ERROR: template database '${KLADOS_TEMPLATE_DB}' does not exist on cluster '${KLADOS_CLUSTER_REF}'." >&2
+    exit 1
+  fi
+
   if [ "${KLADOS_TERMINATE_CONNECTIONS:-false}" = "true" ]; then
     psql -h "$PGHOST" -U "$PGUSER" -d postgres -v ON_ERROR_STOP=1 -v template_db="$KLADOS_TEMPLATE_DB" <<'EOSQL'
 SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'template_db' AND pid <> pg_backend_pid();
@@ -314,6 +314,26 @@ func (p *ReflinkProvisioner) ProvisionDatabase(
 	rolePass, err := ensureRoleSecret(ctx, c, preview, ns, rSecName, roleName, opts)
 	if err != nil {
 		return Result{}, err
+	}
+
+	// If this database was already provisioned and recorded Ready in Status.PostgresDatabases,
+	// do not re-create the SQL Job after Kubernetes ttlSecondsAfterFinished deletes it.
+	if isDatabaseAlreadyReady(preview, previewv1alpha1.PostgresModeReflink, db.ClusterRef, dbName) {
+		connURL, envs := buildConnectionEnvVars(db, roleName, rolePass, host, 5432, dbName)
+		return Result{
+			Ready:         true,
+			LogicalName:   db.Name,
+			Mode:          previewv1alpha1.PostgresModeReflink,
+			ClusterRef:    db.ClusterRef,
+			DatabaseName:  dbName,
+			RoleName:      roleName,
+			CopyMethod:    copyMethod,
+			ConnectionURL: connURL,
+			EnvVarName:    effectiveDBEnvVarName(db),
+			EnvVars:       envs,
+			Services:      append([]string(nil), db.Services...),
+			Message:       fmt.Sprintf("Postgres database %s ready (%s)", dbName, copyMethod),
+		}, nil
 	}
 
 	jobName := createJobName(preview.Name, db.Name, multiDB)

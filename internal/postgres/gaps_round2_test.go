@@ -94,8 +94,12 @@ func TestGap_P15_P16_S8_EphemeralAtomicInitMigrationTablesAndInjectionGuard(t *t
 	_ = appsv1.AddToScheme(scheme)
 	_ = batchv1.AddToScheme(scheme)
 	pgDep := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: "pg-ephem-pr-mig", Namespace: "staging"},
-		Status:     appsv1.DeploymentStatus{AvailableReplicas: 1},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "pg-ephem-pr-mig",
+			Namespace: "staging",
+			Labels:    ephemeralPGManagedLabels("pr-mig"),
+		},
+		Status: appsv1.DeploymentStatus{AvailableReplicas: 1},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&appsv1.Deployment{}, &batchv1.Job{}).WithObjects(pgDep).Build()
 
@@ -134,5 +138,126 @@ func TestGap_P15_P16_S8_EphemeralAtomicInitMigrationTablesAndInjectionGuard(t *t
 	previewEvil.Spec.Postgres.MigrationTables = []string{"public.mig; rm -rf /"}
 	if _, err := ProvisionAll(context.Background(), c, previewEvil, Options{}); err == nil {
 		t.Fatalf("CRITICAL (S8): expected invalid migrationTables entry to be rejected")
+	}
+}
+
+func TestArch_ReflinkExistsBeforeTemplateAndSkipsTTLDeletedJob(t *testing.T) {
+	// Verify EXISTS check runs BEFORE TPL_EXISTS so template refreshes cannot break existing preview DBs.
+	existsIdx := strings.Index(reflinkCreateScript, `EXISTS=$(psql`)
+	tplIdx := strings.Index(reflinkCreateScript, `TPL_EXISTS=$(psql`)
+	if existsIdx < 0 || tplIdx < 0 || existsIdx > tplIdx {
+		t.Fatalf("expected EXISTS check before TPL_EXISTS in reflinkCreateScript (exists=%d tpl=%d)", existsIdx, tplIdx)
+	}
+
+	// Verify once Status.PostgresDatabases records Ready: true, deleting the finished create Job
+	// (simulating K8s ttlSecondsAfterFinished) does NOT recreate the Job or flap Ready -> Provisioning.
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	_ = batchv1.AddToScheme(scheme)
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-ttl", Namespace: "staging"},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			Postgres: &previewv1alpha1.PostgresSpec{
+				Mode:       previewv1alpha1.PostgresModeReflink,
+				ClusterRef: "main-pg",
+			},
+		},
+		Status: previewv1alpha1.PreviewEnvironmentStatus{
+			PostgresDatabases: []previewv1alpha1.PostgresDatabaseStatus{
+				{
+					Mode:       previewv1alpha1.PostgresModeReflink,
+					ClusterRef: "main-pg",
+					Database:   "prev_pr_ttl",
+					Ready:      true,
+				},
+			},
+		},
+	}
+
+	res, err := ProvisionAll(context.Background(), c, preview, Options{})
+	if err != nil || len(res) != 1 || !res[0].Ready {
+		t.Fatalf("expected Ready=true without re-running TTL-deleted Job, got res=%+v err=%v", res, err)
+	}
+	jobs := &batchv1.JobList{}
+	_ = c.List(context.Background(), jobs)
+	if len(jobs.Items) != 0 {
+		t.Fatalf("expected NO create Job recreated after TTL expiry, got %d job(s)", len(jobs.Items))
+	}
+}
+
+func TestArch_EphemeralMultiDBNamingConsistencyAndRestartRecovery(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	_ = appsv1.AddToScheme(scheme)
+	_ = batchv1.AddToScheme(scheme)
+
+	pgDep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "pg-ephem-pr-multi",
+			Namespace: "staging",
+			Labels:    ephemeralPGManagedLabels("pr-multi"),
+		},
+		Status: appsv1.DeploymentStatus{AvailableReplicas: 1},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&appsv1.Deployment{}, &batchv1.Job{}).WithObjects(pgDep).Build()
+
+	dbs := []previewv1alpha1.PostgresDatabaseSpec{
+		{Name: "core", CopyMode: previewv1alpha1.PostgresCopyModeEmpty},
+		{Name: "insights", CopyMode: previewv1alpha1.PostgresCopyModeEmpty},
+	}
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-multi", Namespace: "staging"},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			Postgres: &previewv1alpha1.PostgresSpec{
+				Mode:      previewv1alpha1.PostgresModeEphemeralSchema,
+				Databases: dbs,
+			},
+		},
+		Status: previewv1alpha1.PreviewEnvironmentStatus{
+			PostgresDatabases: []previewv1alpha1.PostgresDatabaseStatus{
+				{Name: "core", Mode: previewv1alpha1.PostgresModeEphemeralSchema, Database: "core", Ready: true},
+				{Name: "insights", Mode: previewv1alpha1.PostgresModeEphemeralSchema, Database: "insights", Ready: true},
+			},
+		},
+	}
+
+	// TeardownStaleDatabases must recognize "core" and "insights" as desired (NOT stale!).
+	done, err := TeardownStaleDatabases(context.Background(), c, preview, preview.Status.PostgresDatabases, preview.Spec.Postgres.EffectiveDatabases())
+	if err != nil || !done {
+		t.Fatalf("TeardownStaleDatabases: done=%v err=%v", done, err)
+	}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "staging", Name: "pg-ephem-pr-multi"}, &appsv1.Deployment{}); err != nil {
+		t.Fatalf("ephemeral Postgres Deployment was wrongly torn down as stale: %v", err)
+	}
+
+	// With no pod restarts, TTL-deleted init Jobs must NOT be recreated.
+	res, err := ProvisionAll(context.Background(), c, preview, Options{})
+	if err != nil || len(res) != 2 || !res[0].Ready || !res[1].Ready {
+		t.Fatalf("expected both ephemeral DBs Ready without recreating TTL-deleted Jobs, got %+v err=%v", res, err)
+	}
+	jobs := &batchv1.JobList{}
+	_ = c.List(context.Background(), jobs)
+	if len(jobs.Items) != 0 {
+		t.Fatalf("expected 0 init jobs recreated when pod healthy, got %d", len(jobs.Items))
+	}
+
+	// Simulate ephemeral Postgres pod restart (emptyDir wiped) -> init Jobs MUST re-run!
+	_ = c.Create(context.Background(), &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "pg-ephem-pr-multi-pod",
+			Namespace: "staging",
+			Labels:    ephemeralPGSelectorLabels("pr-multi"),
+		},
+		Status: corev1.PodStatus{
+			ContainerStatuses: []corev1.ContainerStatus{{Name: "postgres", RestartCount: 1}},
+		},
+	})
+	res2, err := ProvisionAll(context.Background(), c, preview, Options{})
+	if err != nil || res2[0].Ready {
+		t.Fatalf("expected init Job recreated after ephemeral Postgres pod restart, got %+v err=%v", res2, err)
 	}
 }

@@ -279,6 +279,9 @@ func (p *EphemeralSchemaProvisioner) ensureEphemeralServer(
 		if getErr != nil {
 			return getErr
 		}
+		if ownerErr := assertOwnedByPreview("Deployment", existing, preview.Name); ownerErr != nil {
+			return ownerErr
+		}
 		existing.Labels = managedLabels
 		existing.Spec.Replicas = &replicas
 		existing.Spec.Template = desiredDeploy.Spec.Template
@@ -316,6 +319,9 @@ func (p *EphemeralSchemaProvisioner) ensureEphemeralServer(
 		}
 		if getErr != nil {
 			return getErr
+		}
+		if ownerErr := assertOwnedByPreview("Service", existingSvc, preview.Name); ownerErr != nil {
+			return ownerErr
 		}
 		existingSvc.Labels = managedLabels
 		existingSvc.Spec.Selector = selectorLabels
@@ -358,6 +364,9 @@ func (p *EphemeralSchemaProvisioner) ensureEphemeralServer(
 		if getErr != nil {
 			return getErr
 		}
+		if ownerErr := assertOwnedByPreview("NetworkPolicy", existingNP, preview.Name); ownerErr != nil {
+			return ownerErr
+		}
 		existingNP.Labels = managedLabels
 		existingNP.Spec = np.Spec
 		setOwnerRefIfSameNamespace(preview, existingNP, opts.Scheme)
@@ -379,10 +388,7 @@ func (p *EphemeralSchemaProvisioner) ProvisionDatabase(
 	opts Options,
 ) (Result, error) {
 	ns := preview.Spec.BaseNamespace
-	dbName := effectiveDBTemplate(db)
-	if multiDB && db.Name != "" && db.TemplateDatabase == "" {
-		dbName = db.Name
-	}
+	dbName := ExpectedDatabaseName(preview.Name, db, multiDB)
 	if err := ValidatePGIdentifier(dbName); err != nil {
 		return Result{}, fmt.Errorf("invalid database name: %w", err)
 	}
@@ -419,6 +425,28 @@ func (p *EphemeralSchemaProvisioner) ProvisionDatabase(
 			EnvVarName:   effectiveDBEnvVarName(db),
 			Services:     append([]string(nil), db.Services...),
 			Message:      fmt.Sprintf("Waiting for ephemeral Postgres Deployment %s to become ready", ephemeralPGName(preview.Name)),
+		}, nil
+	}
+
+	// If this DB was already initialized and recorded Ready in Status.PostgresDatabases, and the
+	// ephemeral Postgres pod has not restarted (emptyDir intact), avoid re-creating the init Job
+	// after Kubernetes ttlSecondsAfterFinished garbage-collects it.
+	if isDatabaseAlreadyReady(preview, previewv1alpha1.PostgresModeEphemeralSchema, db.ClusterRef, dbName) &&
+		!ephemeralServerRestarted(ctx, c, ns, preview.Name) {
+		connURL, envs := buildConnectionEnvVars(db, "klados", adminPass, targetHost, 5432, dbName)
+		return Result{
+			Ready:         true,
+			LogicalName:   db.Name,
+			Mode:          previewv1alpha1.PostgresModeEphemeralSchema,
+			ClusterRef:    db.ClusterRef,
+			DatabaseName:  dbName,
+			RoleName:      "klados",
+			CopyMethod:    copyLabel,
+			ConnectionURL: connURL,
+			EnvVarName:    effectiveDBEnvVarName(db),
+			EnvVars:       envs,
+			Services:      append([]string(nil), db.Services...),
+			Message:       fmt.Sprintf("Ephemeral Postgres database %s ready (%s)", dbName, copyMode),
 		}, nil
 	}
 
@@ -527,6 +555,37 @@ func (p *EphemeralSchemaProvisioner) deleteInitJobOnly(
 	_ = c.Delete(ctx, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: preview.Spec.BaseNamespace, Name: ephemeralPGInitJobName(preview.Name, dbKey, multiDB)}}, &client.DeleteOptions{PropagationPolicy: &bg})
 }
 
+func ephemeralServerRestarted(ctx context.Context, c client.Client, ns, previewName string) bool {
+	pods := &corev1.PodList{}
+	if err := c.List(ctx, pods, client.InNamespace(ns), client.MatchingLabels(ephemeralPGSelectorLabels(previewName))); err != nil {
+		return false
+	}
+	for i := range pods.Items {
+		for _, cs := range pods.Items[i].Status.ContainerStatuses {
+			if cs.RestartCount > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func deleteIfOwned(ctx context.Context, c client.Client, obj client.Object, kind, previewName string) error {
+	if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if err := assertOwnedByPreview(kind, obj, previewName); err != nil {
+		return nil // Never delete a colliding non-preview resource on teardown (W10).
+	}
+	if err := c.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	return nil
+}
+
 func (p *EphemeralSchemaProvisioner) TeardownDatabase(
 	ctx context.Context,
 	c client.Client,
@@ -539,16 +598,16 @@ func (p *EphemeralSchemaProvisioner) TeardownDatabase(
 	bg := metav1.DeletePropagationBackground
 
 	_ = c.Delete(ctx, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: ephemeralPGInitJobName(preview.Name, db.Name, multiDB)}}, &client.DeleteOptions{PropagationPolicy: &bg})
-	if err := c.Delete(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}); err != nil && !apierrors.IsNotFound(err) {
+	if err := deleteIfOwned(ctx, c, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}, "Deployment", preview.Name); err != nil {
 		return false, err
 	}
-	if err := c.Delete(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}); err != nil && !apierrors.IsNotFound(err) {
+	if err := deleteIfOwned(ctx, c, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}, "Service", preview.Name); err != nil {
 		return false, err
 	}
-	if err := c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: ephemeralPGAuthSecretName(preview.Name)}}); err != nil && !apierrors.IsNotFound(err) {
+	if err := deleteIfOwned(ctx, c, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: ephemeralPGAuthSecretName(preview.Name)}}, "Secret", preview.Name); err != nil {
 		return false, err
 	}
-	if err := c.Delete(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsForbidden(err) && !runtime.IsNotRegisteredError(err) {
+	if err := deleteIfOwned(ctx, c, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}, "NetworkPolicy", preview.Name); err != nil && !apierrors.IsForbidden(err) && !runtime.IsNotRegisteredError(err) {
 		return false, err
 	}
 	return true, nil

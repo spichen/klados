@@ -175,6 +175,58 @@ func inferStatusMode(st previewv1alpha1.PostgresDatabaseStatus) previewv1alpha1.
 	}
 }
 
+// ExpectedDatabaseName computes the exact target PostgreSQL database name for a database spec
+// across all provisioners and TeardownStaleDatabases so creation and stale cleanup never drift.
+func ExpectedDatabaseName(previewName string, db previewv1alpha1.PostgresDatabaseSpec, multiDB bool) string {
+	mode := db.Mode
+	if mode == "" {
+		mode = previewv1alpha1.PostgresModeReflink
+	}
+	switch mode {
+	case previewv1alpha1.PostgresModeReflink:
+		return SanitizeMultiDBName(previewName, db.Name, multiDB)
+	case previewv1alpha1.PostgresModeEphemeralSchema:
+		if multiDB && db.Name != "" && db.TemplateDatabase == "" {
+			return db.Name
+		}
+		return effectiveDBTemplate(db)
+	default:
+		return effectiveDBTemplate(db)
+	}
+}
+
+// isDatabaseAlreadyReady returns true if preview.Status.PostgresDatabases already records
+// (mode, clusterRef, dbName) as Ready, preventing Job recreation after K8s ttlSecondsAfterFinished
+// garbage-collects finished create/init Jobs.
+func isDatabaseAlreadyReady(
+	preview *previewv1alpha1.PreviewEnvironment,
+	mode previewv1alpha1.PostgresMode,
+	clusterRef, dbName string,
+) bool {
+	if preview == nil {
+		return false
+	}
+	for _, st := range preview.Status.PostgresDatabases {
+		if st.Ready && inferStatusMode(st) == mode && st.ClusterRef == clusterRef && st.Database == dbName {
+			return true
+		}
+	}
+	return false
+}
+
+// assertOwnedByPreview refuses to update or delete an existing resource not labeled as owned by previewName (W10).
+func assertOwnedByPreview(kind string, obj metav1.Object, previewName string) error {
+	if obj == nil {
+		return nil
+	}
+	l := obj.GetLabels()
+	if l == nil || l["app.kubernetes.io/managed-by"] != "klados" || l["klados.io/environment"] != previewName {
+		return fmt.Errorf("refusing to modify existing %s %s/%s not owned by preview %q (name collision)",
+			kind, obj.GetNamespace(), obj.GetName(), previewName)
+	}
+	return nil
+}
+
 // TeardownStaleDatabases cleans up any previously provisioned Postgres databases from prevStatuses
 // that are no longer in desiredDBs or have changed mode/cluster/database name (L7).
 // Returns true once all stale databases have finished tearing down.
@@ -205,13 +257,7 @@ func TeardownStaleDatabases(
 		if mode == previewv1alpha1.PostgresModeEphemeralSchema {
 			hasDesiredEphemeral = true
 		}
-		var dbName string
-		switch mode {
-		case previewv1alpha1.PostgresModeReflink:
-			dbName = SanitizeMultiDBName(preview.Name, db.Name, desiredMulti)
-		default:
-			dbName = effectiveDBTemplate(db)
-		}
+		dbName := ExpectedDatabaseName(preview.Name, db, desiredMulti)
 		desiredSet[dbKey{mode: mode, clusterRef: db.ClusterRef, database: dbName}] = struct{}{}
 	}
 
