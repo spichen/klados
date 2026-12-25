@@ -73,6 +73,12 @@
         </div>
 
         <div class="sidebar-group">
+          <div class="sidebar-title">Runtimes &amp; CRDs</div>
+          <a class="sidebar-link" href="runtimes.html">Overview</a>
+          <a class="sidebar-link" href="agent-substrate.html">Agent Substrate</a>
+        </div>
+
+        <div class="sidebar-group">
           <div class="sidebar-title">Reference</div>
           <a class="sidebar-link" href="reference.html">CRDs &amp; CLI reference</a>
         </div>
@@ -148,7 +154,7 @@
         </p>
         <ul>
           <li><strong><code>empty</code>:</strong> Creates empty databases so your services' init-container migrations build the schema from scratch.</li>
-          <li><strong><code>schema</code> (default when <code>clusterRef</code> is set):</strong> Atomically initializes a staging database (<code>&lt;db&gt;__init</code>), runs <code>pg_dump --schema-only --no-owner --no-privileges</code> against the baseline cluster using <code>&lt;cluster&gt;-app</code> read credentials, automatically copies rows from detected migration history tables (<code>_prisma_migrations</code>, <code>drizzle.__drizzle_migrations</code>, <code>knex_migrations</code>, <code>typeorm_migrations</code>, <code>schema_migrations</code>, <code>flyway_schema_history</code>, <code>alembic_version</code>, <code>goose_db_version</code>, plus custom <code>migrationTables</code>), and renames <code>&lt;db&gt;__init</code> only after all steps succeed.</li>
+          <li><strong><code>schema</code> (default when <code>clusterRef</code> is set):</strong> Atomically initializes a staging database (<code>&lt;db&gt;__init</code>), runs <code>pg_dump --schema-only --no-owner --no-privileges</code> against the baseline cluster using <code>&lt;cluster&gt;-app</code> read credentials, automatically copies rows from detected migration history tables (<code>pgmigrations</code>, <code>_prisma_migrations</code>, <code>drizzle.__drizzle_migrations</code>, <code>knex_migrations</code>, <code>typeorm_migrations</code>, <code>schema_migrations</code>, <code>flyway_schema_history</code>, <code>alembic_version</code>, <code>goose_db_version</code>, plus custom <code>migrationTables</code>), and renames <code>&lt;db&gt;__init</code> only after all steps succeed.</li>
           <li><strong><code>data</code>:</strong> Copies table data as well, optionally restricted to specific tables with <code>seedTables</code> (for example, <code>["tenants", "plans"]</code>).</li>
         </ul>
 

@@ -12,7 +12,7 @@ spec:
   baseNamespace: app
   services:
     - targetService: core                                    # Auto-resolves ServiceProfile/core if present
-      image: registry.example.com/org/core:pr-42-a1b2c3d
+      image: registry.example.com/org/core:pr-42-a1b2c3d     # Optional: omit to inherit baseline image
     - targetService: telemetry-collector
       workloadKind: StatefulSet                              # Auto-detected if omitted
       image: registry.example.com/org/collector:pr-42-a1b2c3d
@@ -50,7 +50,7 @@ spec:
   ttl: 24h                                                   # Measured from last update, renewal, or proxy activity
 ```
 
-Single-service shorthand (`spec.targetService`, `spec.image`, and `spec.routing.httpRouteRef`) remains backward-compatible when `spec.services` is omitted.
+Single-service shorthand (`spec.targetService`, optional `spec.image`, and `spec.routing.httpRouteRef`) remains backward-compatible when `spec.services` is omitted. Omitting `image` (or passing `--swap <service>` without `=<image>`) clones the workload using its baseline container image.
 
 ---
 

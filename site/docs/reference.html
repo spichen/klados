@@ -73,6 +73,12 @@
         </div>
 
         <div class="sidebar-group">
+          <div class="sidebar-title">Runtimes &amp; CRDs</div>
+          <a class="sidebar-link" href="runtimes.html">Overview</a>
+          <a class="sidebar-link" href="agent-substrate.html">Agent Substrate</a>
+        </div>
+
+        <div class="sidebar-group">
           <div class="sidebar-title">Reference</div>
           <a class="sidebar-link active" href="reference.html">CRDs &amp; CLI reference</a>
         </div>
@@ -114,7 +120,7 @@
               <tr>
                 <td><code>spec.services[]</code></td>
                 <td><code>[]ServiceOverride</code></td>
-                <td>List of <code>Deployment</code>, <code>StatefulSet</code>, or <code>ServiceProfile</code> targets: <code>targetService</code>, <code>profileRef</code>, <code>workloadKind</code>, <code>serviceName</code>, <code>image</code>, <code>containers</code>, <code>updateInitContainers</code>, <code>httpRouteRef</code>, <code>meshRouting</code>, <code>envOverrides</code>, <code>volumeOverrides</code>, <code>configMapOverrides</code>, and <code>resources</code>.</td>
+                <td>List of <code>Deployment</code>, <code>StatefulSet</code>, or <code>ServiceProfile</code> targets: <code>targetService</code>, <code>profileRef</code>, <code>workloadKind</code>, <code>serviceName</code>, optional <code>image</code> (inherits baseline image when omitted), <code>containers</code>, <code>updateInitContainers</code>, <code>httpRouteRef</code>, <code>meshRouting</code>, <code>envOverrides</code>, <code>volumeOverrides</code>, <code>configMapOverrides</code>, and <code>resources</code>.</td>
               </tr>
               <tr>
                 <td><code>spec.routing</code></td>
@@ -349,9 +355,9 @@ klados down pr-42 -n app --wait</pre>
       </section>
 
       <nav class="doc-pager" aria-label="Pagination">
-        <a class="doc-pager-link" href="monorepo-nx.html">
+        <a class="doc-pager-link" href="agent-substrate.html">
           <span class="doc-pager-label">← Previous</span>
-          <span class="doc-pager-title">Nx</span>
+          <span class="doc-pager-title">Agent Substrate</span>
         </a>
       </nav>
     </main>

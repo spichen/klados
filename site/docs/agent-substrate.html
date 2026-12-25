@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agent Substrate — Klados Documentation</title>
+  <meta name="description" content="Route and isolate in-cluster Agent Substrate Actors and ActorTemplates per preview environment with Klados without cloning the Substrate control plane." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <img class="brand-mark-svg" src="../favicon.svg" width="36" height="36" alt="" aria-hidden="true" />
+        <span>klados</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../index.html" class="nav-keep">Home</a>
+        <a href="index.html" class="active nav-keep">Documentation</a>
+        <a href="ci.html">CI/CD</a>
+        <a href="../index.html#playground" class="btn btn-primary btn-sm">Live simulator</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container docs-layout docs-layout-wide">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <button id="docs-sidebar-toggle" class="docs-sidebar-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar-nav">
+        <span>Documentation menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+
+      <div id="docs-sidebar-nav" class="docs-sidebar-nav">
+        <div class="docs-search-wrap">
+          <input id="docs-search" class="docs-search" type="search" placeholder="Search all docs..." aria-label="Search all documentation" autocomplete="off" />
+          <span class="docs-search-kbd" aria-hidden="true">/</span>
+          <div id="docs-search-results" class="docs-search-results" role="region" aria-label="Search results"></div>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Getting started</div>
+          <a class="sidebar-link" href="index.html">Overview &amp; installation</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Core concepts</div>
+          <a class="sidebar-link" href="architecture.html">Architecture &amp; routing</a>
+          <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Stateful services</div>
+          <a class="sidebar-link" href="stateful-services.html">Overview</a>
+          <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
+          <a class="sidebar-link" href="redis.html">Redis</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">CI/CD integration</div>
+          <a class="sidebar-link" href="ci.html">CI overview &amp; RBAC</a>
+          <a class="sidebar-link" href="ci-github.html">GitHub Actions</a>
+          <a class="sidebar-link" href="ci-gitlab.html">GitLab CI</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Monorepo</div>
+          <a class="sidebar-link" href="monorepo.html">Overview</a>
+          <a class="sidebar-link" href="monorepo-nx.html">Nx</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Runtimes &amp; CRDs</div>
+          <a class="sidebar-link" href="runtimes.html">Overview</a>
+          <a class="sidebar-link active" href="agent-substrate.html">Agent Substrate</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Reference</div>
+          <a class="sidebar-link" href="reference.html">CRDs &amp; CLI reference</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+        <a href="index.html">Docs</a>
+        <span aria-hidden="true">/</span>
+        <a href="runtimes.html">Runtimes &amp; CRDs</a>
+        <span aria-hidden="true">/</span>
+        <span>Agent Substrate</span>
+      </nav>
+
+      <h1>Agent Substrate integration</h1>
+      <p class="docs-lead">
+        Route and isolate an in-cluster <strong>Agent Substrate</strong> deployed in its own namespace without cloning the Substrate control plane—including pull requests that only modify an <code>Actor</code> or <code>ActorTemplate</code>.
+      </p>
+
+      <!-- Do you need to clone Substrate? -->
+      <section id="no-full-clone" class="docs-section">
+        <h2>Do you need to clone Agent Substrate?</h2>
+        <p>
+          <strong>No.</strong> Keep the shared Agent Substrate control plane running in its dedicated namespace (for example, <code>agent-substrate</code>) and isolate only <strong>per-preview <code>ActorTemplate</code> and <code>Actor</code> resources</strong> scoped with <code>PREVIEW_ID</code>.
+        </p>
+        <p>
+          Even when a PR modifies an <code>Actor</code> container image or <code>ActorTemplate</code> manifest, cloning the Substrate operator itself is unnecessary and risks dual-reconciliation fights over CRDs, webhook conflicts, and cross-namespace RBAC complexity.
+        </p>
+      </section>
+
+      <!-- 3-leg routing model -->
+      <section id="routing-model" class="docs-section">
+        <h2>Three-leg routing model</h2>
+        <p>
+          Spawned Actor pods and sandboxes execute <strong>out-of-band</strong> (outside the user's inbound HTTP request), so they do not automatically carry <code>baggage</code> or <code>x-preview-id</code> headers. Klados handles each traffic leg cleanly:
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Traffic leg</th>
+                <th>Mechanism</th>
+                <th>Why</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>1. Client → Preview app</strong><br />(North-south)</td>
+                <td><code>routing.mode: proxy</code> + <code>routing.useBaggage: true</code></td>
+                <td><code>klados-proxy</code> serves <code>https://&lt;preview&gt;.&lt;proxyBaseDomain&gt;</code>, injects <code>baggage: klados-preview=&lt;token&gt;</code>, and preserves baseline Gateway JWT/WAF rules.</td>
+              </tr>
+              <tr>
+                <td><strong>2. Preview app → Shared Substrate</strong><br />(Outbound)</td>
+                <td>Preview-scoped names via <code>configMapOverrides</code> &amp; <code>{{.HookOutput.*}}</code></td>
+                <td>The preview app explicitly targets <code>&lt;template&gt;-&lt;preview&gt;</code> and <code>&lt;actor&gt;-&lt;preview&gt;</code> on the shared Substrate control plane—no Gateway or GAMMA route needed into the substrate namespace.</td>
+              </tr>
+              <tr>
+                <td><strong>3. Spawned Actor pods → Preview app</strong><br />(In-cluster callbacks)</td>
+                <td>Direct ClusterIP FQDN:<br /><code>http://&lt;workload&gt;.&lt;baseNs&gt;.svc.cluster.local:&lt;port&gt;</code></td>
+                <td>Works for HTTP, WebSockets, gRPC, and raw TCP without requiring header propagation inside agent sandboxes. Enable <code>routing.rewriteServiceUrls: true</code> if setup files also reference other swapped services.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Actor / ActorTemplate-only PRs -->
+      <section id="actor-only-prs" class="docs-section">
+        <h2>Handling <code>Actor</code> / <code>ActorTemplate</code>-only PRs</h2>
+        <p>
+          When a pull request changes only an <code>Actor</code> image or <code>ActorTemplate</code> spec (with no changes to the calling service, such as <code>core-api</code>), baseline <code>core-api</code> is shared by all traffic and still points at the baseline <code>ActorTemplate</code>.
+        </p>
+        <div class="callout">
+          <strong>Zero app-code changes with baseline-image inheritance:</strong> Pass <code>--swap core</code> (omitting <code>=&lt;image&gt;</code>) or omit <code>image</code> in <code>spec.services[]</code>. Klados clones <code>core-api</code> using its <strong>current baseline container image</strong>, runs <code>preProvision</code> hooks to create <code>&lt;template&gt;-pr-42</code> and <code>&lt;actor&gt;-pr-42</code>, and injects their names into the cloned <code>core-api-pr-42</code> pod—leaving baseline traffic untouched without CI looking up the deployed tag.
+        </div>
+      </section>
+
+      <!-- Configuration -->
+      <section id="configuration" class="docs-section">
+        <h2>Complete configuration</h2>
+
+        <h3>1. Hook RBAC in the Agent Substrate namespace</h3>
+        <p>
+          Create a dedicated <code>ServiceAccount</code> in <code>baseNamespace</code> (<code>staging</code>) with least-privilege RBAC on <code>actors</code> and <code>actortemplates</code> in <code>agent-substrate</code>:
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>substrate-hook-rbac.yaml</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: klados-substrate-hook
+  namespace: staging
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: klados-substrate-preview-actors
+  namespace: agent-substrate
+rules:
+  - apiGroups: ["substrate.example.io"] # replace with your Substrate API group
+    resources: ["actors", "actortemplates"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: klados-substrate-preview-actors
+  namespace: agent-substrate
+subjects:
+  - kind: ServiceAccount
+    name: klados-substrate-hook
+    namespace: staging
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: klados-substrate-preview-actors</pre>
+        </div>
+
+        <h3>2. Platform-owned <code>ServiceProfile</code></h3>
+        <p>
+          Lock volume isolation, sweeper flags, templated <code>substrate-setup</code> config, and <code>preProvision</code> / <code>postTeardown</code> hooks once in <code>staging</code>:
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>serviceprofile-core.yaml</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: klados.io/v1alpha1
+kind: ServiceProfile
+metadata:
+  name: core
+  namespace: staging
+spec:
+  lockOverrides: true
+  allowedImageRegistries:
+    - registry.example.com/org/
+  workloads:
+    - targetService: core-api
+      httpRouteRef: staging-route
+      meshRouting: true
+      envOverrides:
+        - name: SUBSTRATE_NAMESPACE
+          value: "preview-$(PREVIEW_ID)"
+        - name: DISABLE_GLOBAL_SWEEP
+          value: "true"
+      volumeOverrides:
+        - name: agentic-session
+          mode: ephemeralPVC
+      configMapOverrides:
+        - name: substrate-setup
+          data:
+            setup.yaml: |
+              actor_template: {{.HookOutput.ACTOR_TEMPLATE_NAME}}
+              actor_name: {{.HookOutput.ACTOR_NAME}}
+              core_url: http://{{.WorkloadName}}.{{.BaseNamespace}}.svc.cluster.local:8080
+  hooks:
+    preProvision:
+      - name: actor-up
+        image: registry.example.com/org/substrate-cli:1
+        serviceAccountName: klados-substrate-hook
+        env:
+          - name: TARGET_SUBSTRATE_NAMESPACE
+            value: agent-substrate
+        # Hook receives PREVIEW_ID, BASE_NAMESPACE, and KLADOS_PVC_AGENTIC_SESSION
+        # (profile hooks ignore caller --env overrides for security; derive the PR Actor tag
+        # deterministically from PREVIEW_ID, e.g. registry.example.com/org/agent-actor:${PREVIEW_ID}).
+        # Creates &lt;template&gt;-${PREVIEW_ID} &amp; &lt;actor&gt;-${PREVIEW_ID} with callback FQDN:
+        #   http://core-api-${PREVIEW_ID}.${BASE_NAMESPACE}.svc.cluster.local:8080
+        # and writes outputs to $KLADOS_OUTPUT_FILE:
+        #   ACTOR_TEMPLATE_NAME=agent-template-${PREVIEW_ID}
+        #   ACTOR_NAME=agent-actor-${PREVIEW_ID}
+    postTeardown:
+      - name: actor-down
+        image: registry.example.com/org/substrate-cli:1
+        serviceAccountName: klados-substrate-hook
+        env:
+          - name: TARGET_SUBSTRATE_NAMESPACE
+            value: agent-substrate</pre>
+        </div>
+
+        <h3>3. Deploy from CI</h3>
+        <div class="terminal" data-term-tabs>
+          <div class="terminal-bar">
+            <div class="terminal-left">
+              <div class="terminal-dots"><span></span><span></span><span></span></div>
+              <div class="term-tabs" role="tablist" aria-label="Agent Substrate preview deployment">
+                <button type="button" class="term-tab active" data-term="actor-only" role="tab">Actor / Template-only PR</button>
+                <button type="button" class="term-tab" data-term="combined" role="tab">Core + Actor PR</button>
+              </div>
+            </div>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+
+          <div class="term-panel active" data-term-panel="actor-only">
+<pre># CI pushes registry.example.com/org/agent-actor:pr-${PR_NUMBER}, then clones
+# core-api using its baseline image and runs the profile's actor-up hook
+klados up "pr-${PR_NUMBER}" -n staging \
+  --swap core \
+  --routing-mode proxy \
+  --proxy-domain preview.staging.example.com \
+  --baggage \
+  --wait --json</pre>
+          </div>
+
+          <div class="term-panel" data-term-panel="combined">
+<pre># Swaps core-api with the PR image AND runs the profile's actor-up hook
+klados up "pr-${PR_NUMBER}" -n staging \
+  --swap "core=registry.example.com/org/core:pr-${PR_NUMBER}" \
+  --routing-mode proxy \
+  --proxy-domain preview.staging.example.com \
+  --baggage \
+  --wait --json</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- Operational gotchas -->
+      <section id="gotchas" class="docs-section">
+        <h2>Operational gotchas</h2>
+        <ul>
+          <li><strong>Always use FQDNs across namespaces:</strong> Actor pods live in <code>agent-substrate</code> while <code>core-api-&lt;preview&gt;</code> lives in <code>staging</code>—always inject <code>&lt;workload&gt;.&lt;baseNamespace&gt;.svc.cluster.local</code>.</li>
+          <li><strong>Substrate namespace <code>NetworkPolicy</code>:</strong> Klados clones <code>NetworkPolicy</code> resources inside <code>baseNamespace</code> automatically, but never modifies policies in <code>agent-substrate</code>. Allow egress from Actor pods to <code>baseNamespace</code> (or pods labeled <code>app.kubernetes.io/managed-by: klados</code>).</li>
+          <li><strong><code>idleSleepAfter</code> vs. direct callbacks:</strong> Only north-south requests through <code>klados-proxy</code> wake a sleeping preview. Direct ClusterIP callbacks from long-running Actor pods bypass the proxy and fail if <code>core-api-&lt;preview&gt;</code> scaled to <code>0</code>—set <code>idleSleepAfter</code> above max agent duration or omit it.</li>
+          <li><strong>Disable global sweepers:</strong> Lock <code>envOverrides</code> (such as <code>DISABLE_GLOBAL_SWEEP=true</code>) in the <code>ServiceProfile</code> so cloned preview pods never reconcile or delete baseline actors or sessions.</li>
+        </ul>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a class="doc-pager-link" href="runtimes.html">
+          <span class="doc-pager-label">← Previous</span>
+          <span class="doc-pager-title">Runtimes &amp; CRDs</span>
+        </a>
+        <a class="doc-pager-link doc-pager-next" href="reference.html">
+          <span class="doc-pager-label">Next →</span>
+          <span class="doc-pager-title">CRDs &amp; CLI reference</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="docs-toc-title">On this page</div>
+      <a class="docs-toc-link active" href="#no-full-clone">Shared Substrate</a>
+      <a class="docs-toc-link" href="#routing-model">Three-leg routing</a>
+      <a class="docs-toc-link" href="#actor-only-prs">Actor-only PRs</a>
+      <a class="docs-toc-link" href="#configuration">Complete config</a>
+      <a class="docs-toc-link" href="#gotchas">Operational gotchas</a>
+    </aside>
+  </div>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong>Klados</strong>: Ephemeral preview environment operator for Kubernetes</span>
+      <a href="../index.html">← Back to landing page</a>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

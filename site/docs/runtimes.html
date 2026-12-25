@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Runtimes &amp; CRDs — Klados Documentation</title>
+  <meta name="description" content="Integrate in-cluster CRD-driven runtimes and control planes (such as Agent Substrate) with Klados preview environments without cloning the control plane." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <img class="brand-mark-svg" src="../favicon.svg" width="36" height="36" alt="" aria-hidden="true" />
+        <span>klados</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../index.html" class="nav-keep">Home</a>
+        <a href="index.html" class="active nav-keep">Documentation</a>
+        <a href="ci.html">CI/CD</a>
+        <a href="../index.html#playground" class="btn btn-primary btn-sm">Live simulator</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container docs-layout docs-layout-wide">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <button id="docs-sidebar-toggle" class="docs-sidebar-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar-nav">
+        <span>Documentation menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+
+      <div id="docs-sidebar-nav" class="docs-sidebar-nav">
+        <div class="docs-search-wrap">
+          <input id="docs-search" class="docs-search" type="search" placeholder="Search all docs..." aria-label="Search all documentation" autocomplete="off" />
+          <span class="docs-search-kbd" aria-hidden="true">/</span>
+          <div id="docs-search-results" class="docs-search-results" role="region" aria-label="Search results"></div>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Getting started</div>
+          <a class="sidebar-link" href="index.html">Overview &amp; installation</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Core concepts</div>
+          <a class="sidebar-link" href="architecture.html">Architecture &amp; routing</a>
+          <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Stateful services</div>
+          <a class="sidebar-link" href="stateful-services.html">Overview</a>
+          <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
+          <a class="sidebar-link" href="redis.html">Redis</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">CI/CD integration</div>
+          <a class="sidebar-link" href="ci.html">CI overview &amp; RBAC</a>
+          <a class="sidebar-link" href="ci-github.html">GitHub Actions</a>
+          <a class="sidebar-link" href="ci-gitlab.html">GitLab CI</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Monorepo</div>
+          <a class="sidebar-link" href="monorepo.html">Overview</a>
+          <a class="sidebar-link" href="monorepo-nx.html">Nx</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Runtimes &amp; CRDs</div>
+          <a class="sidebar-link active" href="runtimes.html">Overview</a>
+          <a class="sidebar-link" href="agent-substrate.html">Agent Substrate</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Reference</div>
+          <a class="sidebar-link" href="reference.html">CRDs &amp; CLI reference</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+        <a href="index.html">Docs</a>
+        <span aria-hidden="true">/</span>
+        <span>Runtimes &amp; CRDs</span>
+      </nav>
+
+      <h1>Custom runtimes &amp; CRDs</h1>
+      <p class="docs-lead">
+        Klados natively clones <code>Deployment</code> and <code>StatefulSet</code> workloads. For in-cluster CRD-driven control planes—such as agent runtimes, actor frameworks, workflow engines, or custom operators—keep the control plane shared and isolate per-preview custom resources safely.
+      </p>
+
+      <div class="doc-cards">
+        <a class="doc-card" href="agent-substrate.html">
+          <span class="doc-card-kicker">Runtime guide</span>
+          <span class="doc-card-title">Agent Substrate →</span>
+          <span class="doc-card-desc">Shared in-cluster Substrate control plane, per-preview <code>Actor</code> / <code>ActorTemplate</code> hooks, baseline-image caller cloning, and cross-namespace FQDN callbacks.</span>
+        </a>
+        <a class="doc-card" href="reference.html#serviceprofile">
+          <span class="doc-card-kicker">Blueprint CRD</span>
+          <span class="doc-card-title">ServiceProfile reference →</span>
+          <span class="doc-card-desc">Lock lifecycle hooks, <code>configMapOverrides</code>, <code>volumeOverrides</code>, and mandatory environment variables once per service.</span>
+        </a>
+      </div>
+
+      <!-- Rule 1: Shared control plane -->
+      <section id="shared-control-plane" class="docs-section">
+        <h2>Keep the control plane shared</h2>
+        <p>
+          Avoid cloning a cluster-wide or dedicated-namespace operator for every pull request:
+        </p>
+        <ul>
+          <li><strong>No split-brain reconciliation:</strong> Running multiple copies of a controller over the same CRDs causes reconciliation fights, leader-election conflicts, and webhook collisions.</li>
+          <li><strong>Clean tenant isolation:</strong> Klados blocks cross-namespace workload cloning by default (<code>--allow-cross-namespace=false</code>).</li>
+          <li><strong>Fast, lightweight previews:</strong> Leave the runtime control plane running in its own namespace and provision only preview-scoped CRDs (for example, <code>&lt;template&gt;-pr-42</code> and <code>&lt;actor&gt;-pr-42</code>) that point back to the preview's services.</li>
+        </ul>
+      </section>
+
+      <!-- Four primitives -->
+      <section id="primitives" class="docs-section">
+        <h2>Four primitives for CRD-driven runtimes</h2>
+        <ol class="step-list">
+          <li><strong><code>ServiceProfile</code> lifecycle hooks (<code>preProvision</code> &amp; <code>postTeardown</code>):</strong> Run a short-lived Job with a profile-owned <code>serviceAccountName</code> granted RBAC on the runtime's CRDs. Emit dynamic resource names, endpoints, or tokens to <code>$KLADOS_OUTPUT_FILE</code> (zero RBAC needed) or <code>$KLADOS_OUTPUT_SECRET</code>; Klados persists them in <code>prev-&lt;preview&gt;-secrets</code> and cleans up on teardown.</li>
+          <li><strong>Templated <code>configMapOverrides</code> &amp; <code>rewriteServiceUrls</code>:</strong> Clone and render mounted setup files (such as <code>setup.yaml</code>) with <code>{{.PreviewName}}</code>, <code>{{.WorkloadName}}</code>, <code>{{.BaseNamespace}}</code>, and <code>{{.HookOutput.&lt;KEY&gt;}}</code>, and optionally rewrite all swapped service hostnames automatically.</li>
+          <li><strong>Direct preview <code>Service</code> FQDN callbacks:</strong> Spawned sandboxes and async workers run outside any user HTTP request, so they don't carry <code>baggage</code> or <code>x-preview-id</code> headers. Route their callbacks directly to <code>http://&lt;workload&gt;.&lt;baseNamespace&gt;.svc.cluster.local:&lt;port&gt;</code>.</li>
+          <li><strong>Baseline-image caller cloning:</strong> When a PR only changes custom resources (such as an <code>ActorTemplate</code>) without modifying the calling app, omit <code>image</code> on <code>spec.services[]</code> (or run <code>--swap core</code> without <code>=&lt;image&gt;</code>). Klados clones the caller with its current baseline container image and injects the preview config—no baseline tag lookup needed in CI.</li>
+        </ol>
+      </section>
+
+      <!-- Cross-namespace checklist -->
+      <section id="cross-namespace" class="docs-section">
+        <h2>Cross-namespace checklist</h2>
+        <div class="callout callout-amber">
+          <strong>Runtime in a separate namespace?</strong> Check these three settings so preview traffic flows cleanly across namespace boundaries:
+        </div>
+        <ul>
+          <li><strong>Use FQDNs:</strong> Short service names only resolve inside <code>baseNamespace</code>. Configure callbacks with <code>&lt;workload&gt;.&lt;baseNamespace&gt;.svc.cluster.local</code>.</li>
+          <li><strong>Allow egress in the runtime namespace's <code>NetworkPolicy</code>:</strong> Klados automatically clones <code>NetworkPolicy</code> resources inside <code>baseNamespace</code>, but never modifies policies in foreign namespaces. Ensure the runtime namespace allows egress to <code>baseNamespace</code> (or pods labeled <code>app.kubernetes.io/managed-by: klados</code>).</li>
+          <li><strong>Tune <code>idleSleepAfter</code> for async callbacks:</strong> Only north-south requests through <code>klados-proxy</code> wake a sleeping preview. Direct ClusterIP callbacks from long-running jobs bypass the proxy and fail if the preview scaled to <code>0</code>—increase <code>idleSleepAfter</code> above max job runtime or omit it.</li>
+        </ul>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a class="doc-pager-link" href="monorepo-nx.html">
+          <span class="doc-pager-label">← Previous</span>
+          <span class="doc-pager-title">Nx</span>
+        </a>
+        <a class="doc-pager-link doc-pager-next" href="agent-substrate.html">
+          <span class="doc-pager-label">Next →</span>
+          <span class="doc-pager-title">Agent Substrate</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="docs-toc-title">On this page</div>
+      <a class="docs-toc-link active" href="#shared-control-plane">Shared control plane</a>
+      <a class="docs-toc-link" href="#primitives">Four primitives</a>
+      <a class="docs-toc-link" href="#cross-namespace">Cross-namespace checklist</a>
+    </aside>
+  </div>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong>Klados</strong>: Ephemeral preview environment operator for Kubernetes</span>
+      <a href="../index.html">← Back to landing page</a>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

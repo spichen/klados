@@ -70,6 +70,8 @@ In-repo Markdown guides:
 - [PostgreSQL Isolation](docs/postgres.md)
 - [Redis Isolation](docs/redis.md)
 - [Zero-Code Service Integration](docs/zero-code-integration.md)
+- [Runtimes & CRDs Overview](docs/runtimes.md)
+- [Agent Substrate Integration](docs/agent-substrate.md)
 - [GitHub Actions CI Integration](docs/ci-github.md)
 - [GitLab CI Integration](docs/ci-gitlab.md)
 - [Monorepo & Nx Integration](docs/monorepo.md)
