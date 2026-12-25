@@ -83,6 +83,9 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "failed to start envtest (set KUBEBUILDER_ASSETS or install via setup-envtest): %v\n", err)
 		os.Exit(1)
 	}
+	// Avoid client-go's low default QPS=5/Burst=10 rate limiter throttling rapid envtest reconciles.
+	testCfg.QPS = 100
+	testCfg.Burst = 200
 
 	k8sClient, err = client.New(testCfg, client.Options{Scheme: testScheme})
 	if err != nil {

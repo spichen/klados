@@ -195,7 +195,7 @@ func TestIntegration_NxMonorepoManifestsAndServiceProfileExpansion(t *testing.T)
 	// Teardown via CLI -> succeed postTeardown hook Job -> verify complete cleanup!
 	downDone := make(chan error, 1)
 	go func() {
-		_, _, downErr := runCLI(t, "--kubeconfig", kc, "--namespace", ns, "down", "nx-pr-42", "--wait", "--timeout", "20s")
+		_, _, downErr := runCLI(t, "--kubeconfig", kc, "--namespace", ns, "down", "nx-pr-42", "--wait", "--timeout", "30s")
 		downDone <- downErr
 	}()
 	eventually(t, 15*time.Second, func() error {
