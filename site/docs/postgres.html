@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PostgreSQL — Klados Documentation</title>
+  <meta name="description" content="Isolate PostgreSQL per preview environment with ephemeral-schema, sub-second pg18-reflink copy-on-write branching, CloudNativePG snapshot-clone, and multi-database support." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <img class="brand-mark-svg" src="../favicon.svg" width="36" height="36" alt="" aria-hidden="true" />
+        <span>klados</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../index.html" class="nav-keep">Home</a>
+        <a href="index.html" class="active nav-keep">Documentation</a>
+        <a href="ci.html">CI/CD</a>
+        <a href="../index.html#playground" class="btn btn-primary btn-sm">Live simulator</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container docs-layout docs-layout-wide">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <button id="docs-sidebar-toggle" class="docs-sidebar-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar-nav">
+        <span>Documentation menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+
+      <div id="docs-sidebar-nav" class="docs-sidebar-nav">
+        <div class="docs-search-wrap">
+          <input id="docs-search" class="docs-search" type="search" placeholder="Search all docs..." aria-label="Search all documentation" autocomplete="off" />
+          <span class="docs-search-kbd" aria-hidden="true">/</span>
+          <div id="docs-search-results" class="docs-search-results" role="region" aria-label="Search results"></div>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Getting started</div>
+          <a class="sidebar-link" href="index.html">Overview &amp; installation</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Core concepts</div>
+          <a class="sidebar-link" href="architecture.html">Architecture &amp; routing</a>
+          <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Stateful services</div>
+          <a class="sidebar-link" href="stateful-services.html">Overview</a>
+          <a class="sidebar-link active" href="postgres.html">PostgreSQL</a>
+          <a class="sidebar-link" href="redis.html">Redis</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">CI/CD integration</div>
+          <a class="sidebar-link" href="ci.html">CI overview &amp; RBAC</a>
+          <a class="sidebar-link" href="ci-github.html">GitHub Actions</a>
+          <a class="sidebar-link" href="ci-gitlab.html">GitLab CI</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Reference</div>
+          <a class="sidebar-link" href="reference.html">CRDs &amp; CLI reference</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+        <a href="index.html">Docs</a>
+        <span aria-hidden="true">/</span>
+        <a href="stateful-services.html">Stateful services</a>
+        <span aria-hidden="true">/</span>
+        <span>PostgreSQL</span>
+      </nav>
+
+      <h1>PostgreSQL</h1>
+      <p class="docs-lead">
+        Provision isolated PostgreSQL branches per preview environment—from lightweight ephemeral pods for any PostgreSQL cluster to sub-second PostgreSQL 18 copy-on-write clones and CloudNativePG volume snapshot instances.
+      </p>
+
+      <!-- Mode comparison -->
+      <section id="modes" class="docs-section">
+        <h2>Choosing a PostgreSQL mode</h2>
+        <p>Configure PostgreSQL isolation in <code>spec.postgres</code> (or via <code>--pg-mode</code> in the CLI):</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Mode</th>
+                <th>Provision time</th>
+                <th>Prerequisites</th>
+                <th>Best for</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>ephemeral-schema</code></td>
+                <td>~3–10s</td>
+                <td>Any PostgreSQL (CloudNativePG, RDS, Barman)</td>
+                <td>Clusters without PG 18 CoW or CSI snapshots; schema-only or seeded previews</td>
+              </tr>
+              <tr>
+                <td><code>pg18-reflink</code></td>
+                <td>&lt; 1s</td>
+                <td>PostgreSQL 18+ on XFS/Btrfs/ZFS with <code>file_copy_method: "clone"</code></td>
+                <td>High-frequency PR and AI-agent loops needing full baseline data</td>
+              </tr>
+              <tr>
+                <td><code>snapshot-clone</code></td>
+                <td>15–30s</td>
+                <td>CloudNativePG + CSI <code>VolumeSnapshot</code> support</td>
+                <td>Full PostgreSQL instance isolation, PG &lt; 18, or custom extensions</td>
+              </tr>
+              <tr>
+                <td><code>shared</code></td>
+                <td>Instant</td>
+                <td>None</td>
+                <td>Read-only previews that share the baseline database directly</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ephemeral-schema -->
+      <section id="ephemeral-schema" class="docs-section">
+        <h2><code>ephemeral-schema</code> mode</h2>
+        <p>
+          Use <code>ephemeral-schema</code> when your baseline database uses Barman object-store backups (without CSI snapshots), runs on a managed service like RDS, or doesn't use PostgreSQL 18 <code>file_copy_method=clone</code>. It leaves the baseline PostgreSQL cluster completely untouched.
+        </p>
+        <p>
+          Klados creates one lightweight, password-protected, <code>NetworkPolicy</code>-isolated ephemeral PostgreSQL pod per preview (<code>pg-ephem-&lt;name&gt;</code>) and initializes every database in <code>spec.postgres.databases</code> according to <code>copyMode</code>:
+        </p>
+        <ul>
+          <li><strong><code>empty</code>:</strong> Creates empty databases so your services' init-container migrations build the schema from scratch.</li>
+          <li><strong><code>schema</code> (default when <code>clusterRef</code> is set):</strong> Atomically initializes a staging database (<code>&lt;db&gt;__init</code>), runs <code>pg_dump --schema-only --no-owner --no-privileges</code> against the baseline cluster using <code>&lt;cluster&gt;-app</code> read credentials, automatically copies rows from detected migration history tables (<code>_prisma_migrations</code>, <code>drizzle.__drizzle_migrations</code>, <code>knex_migrations</code>, <code>typeorm_migrations</code>, <code>schema_migrations</code>, <code>flyway_schema_history</code>, <code>alembic_version</code>, <code>goose_db_version</code>, plus custom <code>migrationTables</code>), and renames <code>&lt;db&gt;__init</code> only after all steps succeed.</li>
+          <li><strong><code>data</code>:</strong> Copies table data as well, optionally restricted to specific tables with <code>seedTables</code> (for example, <code>["tenants", "plans"]</code>).</li>
+        </ul>
+
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>Multi-database ephemeral-schema configuration</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>spec:
+  postgres:
+    mode: ephemeral-schema
+    copyMode: schema
+    databases:
+      - name: core
+        clusterRef: main-pg
+        templateDatabase: core
+        migrationTables: ["public.custom_migrations"]
+        services: ["api-service"]
+      - name: insights
+        templateDatabase: insights
+        copyMode: empty
+        services: ["insights"]</pre>
+        </div>
+      </section>
+
+      <!-- pg18-reflink -->
+      <section id="pg18-reflink" class="docs-section">
+        <h2><code>pg18-reflink</code> mode (sub-second copy-on-write)</h2>
+        <p>
+          Requires PostgreSQL 18 or later on a copy-on-write filesystem (XFS with <code>reflink=1</code>, Btrfs, or OpenEBS ZFS) with <code>file_copy_method: "clone"</code> enabled on the baseline CloudNativePG <code>Cluster</code>:
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>CloudNativePG Cluster configuration</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: main-pg
+  namespace: app
+spec:
+  instances: 2
+  imageName: ghcr.io/cloudnative-pg/postgresql:18
+  postgresql:
+    parameters:
+      file_copy_method: "clone"</pre>
+        </div>
+
+        <p>
+          On provisioning, Klados runs a short-lived Job that creates a dedicated least-privilege PostgreSQL role (<code>NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT</code>), clones the database with <code>STRATEGY = FILE_COPY</code>, and reassigns ownership of all non-system schemas, tables, sequences, views, functions, and custom types to that preview role so migrations (<code>ALTER TABLE</code>, <code>DROP TABLE</code>) succeed without exposing superuser credentials. On teardown, Klados drops the database (<code>WITH (FORCE)</code>) and drops the role.
+        </p>
+
+        <div class="callout">
+          <strong>Lock-free template database:</strong> Keep a quiet <code>app_template</code> database and set <code>spec.postgres.templateDatabase: app_template</code>. Because <code>CREATE DATABASE ... WITH TEMPLATE</code> requires zero active connections on the template database, a dedicated template avoids lock contention with live baseline traffic. Refresh it periodically or from your <code>main</code> CD pipeline with a <code>CronJob</code>:
+        </div>
+
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>CronJob to refresh a lock-free app_template database</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: refresh-app-template
+  namespace: app
+spec:
+  schedule: "0 */4 * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: refresh
+              image: postgres:18-alpine
+              env:
+                - name: PGHOST
+                  value: main-pg-rw.app.svc
+                - name: PGUSER
+                  valueFrom: { secretKeyRef: { name: main-pg-superuser, key: username } }
+                - name: PGPASSWORD
+                  valueFrom: { secretKeyRef: { name: main-pg-superuser, key: password } }
+              command:
+                - /bin/sh
+                - -eu
+                - -c
+                - |
+                  psql -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS app_template_next WITH (FORCE);'
+                  psql -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE app_template_next;'
+                  pg_dump -d app --no-owner --no-privileges -f /tmp/app.sql
+                  psql -d app_template_next -v ON_ERROR_STOP=1 -f /tmp/app.sql
+                  psql -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS app_template WITH (FORCE);'
+                  psql -d postgres -v ON_ERROR_STOP=1 -c 'ALTER DATABASE app_template_next RENAME TO app_template;'</pre>
+        </div>
+      </section>
+
+      <!-- snapshot-clone -->
+      <section id="snapshot-clone" class="docs-section">
+        <h2><code>snapshot-clone</code> mode (full instance isolation)</h2>
+        <p>
+          Bootstraps a dedicated single-instance ephemeral CloudNativePG <code>Cluster</code> (<code>pg-prev-&lt;name&gt;</code>) from a CSI <code>VolumeSnapshot</code> (AWS EBS, GCP PD, Azure Disk, Longhorn, Ceph/Rook, or OpenEBS ZFS). Klados preserves <code>storage.size</code>, <code>storageClass</code>, <code>walStorage</code>, <code>imageName</code>, extensions, and <code>postgresql</code> parameters, strips baseline backup schedules, and injects <code>&lt;cluster&gt;-app</code> credentials rather than superuser credentials.
+        </p>
+        <p>
+          Set <code>autoLatestSnapshot: true</code> alongside a CloudNativePG <code>ScheduledBackup</code> (<code>method: volumeSnapshot</code>) to automatically select the newest <code>readyToUse: true</code> snapshot labeled <code>cnpg.io/cluster: &lt;clusterRef&gt;</code> and start recovery in 15–30 seconds—without waiting for a live snapshot and without deleting the shared snapshot on teardown.
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>Pre-warmed snapshot-clone configuration</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>spec:
+  postgres:
+    mode: snapshot-clone
+    clusterRef: main-pg
+    autoLatestSnapshot: true
+    envVarName: DATABASE_URL</pre>
+        </div>
+        <p>
+          You can also pin a specific snapshot with <code>sourceSnapshotRef</code>, or omit both fields so Klados takes and cleans up an ephemeral live snapshot (<code>snap-prev-&lt;name&gt;</code>).
+        </p>
+      </section>
+
+      <!-- Multi-DB & split env -->
+      <section id="multi-db" class="docs-section">
+        <h2>Multi-database, multi-cluster &amp; split env vars</h2>
+        <p>
+          Use <code>spec.postgres.databases</code> to branch multiple logical databases—even across separate CloudNativePG clusters—and map each database to specific services with custom URL names or split connection variables (<code>hostEnv</code>, <code>portEnv</code>, <code>userEnv</code>, <code>passwordEnv</code>, <code>databaseEnv</code>):
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>Multi-cluster PostgreSQL with split environment variables</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>spec:
+  postgres:
+    mode: pg18-reflink
+    databases:
+      - name: core
+        clusterRef: main-pg
+        templateDatabase: core_template
+        services: ["api-service"]
+        envVarName: DATABASE_URL
+        splitEnv:
+          hostEnv: DB_HOST
+          portEnv: DB_PORT
+          userEnv: DB_USER
+          passwordEnv: DB_PASSWORD
+          databaseEnv: DB_NAME
+      - name: analytics
+        clusterRef: analytics-pg
+        templateDatabase: analytics_template
+        services: ["insights"]</pre>
+        </div>
+
+        <h3><code>shared</code> mode</h3>
+        <p>
+          Set <code>mode: shared</code> to connect preview pods directly to the baseline database without branching—useful for read-only previews.
+        </p>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a class="doc-pager-link" href="stateful-services.html">
+          <span class="doc-pager-label">← Previous</span>
+          <span class="doc-pager-title">Stateful services overview</span>
+        </a>
+        <a class="doc-pager-link doc-pager-next" href="redis.html">
+          <span class="doc-pager-label">Next →</span>
+          <span class="doc-pager-title">Redis</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="docs-toc-title">On this page</div>
+      <a class="docs-toc-link active" href="#modes">Choosing a mode</a>
+      <a class="docs-toc-link" href="#ephemeral-schema">ephemeral-schema</a>
+      <a class="docs-toc-link" href="#pg18-reflink">pg18-reflink</a>
+      <a class="docs-toc-link" href="#snapshot-clone">snapshot-clone</a>
+      <a class="docs-toc-link" href="#multi-db">Multi-DB &amp; split env</a>
+    </aside>
+  </div>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong>Klados</strong>: Ephemeral preview environment operator for Kubernetes</span>
+      <a href="../index.html">← Back to landing page</a>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

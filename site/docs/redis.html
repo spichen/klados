@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Redis — Klados Documentation</title>
+  <meta name="description" content="Isolate Redis caches, BullMQ queues, Redis Streams, and Pub/Sub per preview environment with ephemeral Redis pods or logical-db leases." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <img class="brand-mark-svg" src="../favicon.svg" width="36" height="36" alt="" aria-hidden="true" />
+        <span>klados</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../index.html" class="nav-keep">Home</a>
+        <a href="index.html" class="active nav-keep">Documentation</a>
+        <a href="ci.html">CI/CD</a>
+        <a href="../index.html#playground" class="btn btn-primary btn-sm">Live simulator</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container docs-layout docs-layout-wide">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <button id="docs-sidebar-toggle" class="docs-sidebar-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar-nav">
+        <span>Documentation menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+
+      <div id="docs-sidebar-nav" class="docs-sidebar-nav">
+        <div class="docs-search-wrap">
+          <input id="docs-search" class="docs-search" type="search" placeholder="Search all docs..." aria-label="Search all documentation" autocomplete="off" />
+          <span class="docs-search-kbd" aria-hidden="true">/</span>
+          <div id="docs-search-results" class="docs-search-results" role="region" aria-label="Search results"></div>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Getting started</div>
+          <a class="sidebar-link" href="index.html">Overview &amp; installation</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Core concepts</div>
+          <a class="sidebar-link" href="architecture.html">Architecture &amp; routing</a>
+          <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Stateful services</div>
+          <a class="sidebar-link" href="stateful-services.html">Overview</a>
+          <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
+          <a class="sidebar-link active" href="redis.html">Redis</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">CI/CD integration</div>
+          <a class="sidebar-link" href="ci.html">CI overview &amp; RBAC</a>
+          <a class="sidebar-link" href="ci-github.html">GitHub Actions</a>
+          <a class="sidebar-link" href="ci-gitlab.html">GitLab CI</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Reference</div>
+          <a class="sidebar-link" href="reference.html">CRDs &amp; CLI reference</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+        <a href="index.html">Docs</a>
+        <span aria-hidden="true">/</span>
+        <a href="stateful-services.html">Stateful services</a>
+        <span aria-hidden="true">/</span>
+        <span>Redis</span>
+      </nav>
+
+      <h1>Redis</h1>
+      <p class="docs-lead">
+        Give every preview environment an isolated Redis sandbox for caching, BullMQ background jobs, Redis Streams, and Pub/Sub—with zero cross-preview key or channel leakage.
+      </p>
+
+      <!-- Mode comparison -->
+      <section id="modes" class="docs-section">
+        <h2>Choosing a Redis mode</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Mode</th>
+                <th>Isolation level</th>
+                <th>BullMQ / Streams / Pub/Sub</th>
+                <th>Overhead</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>ephemeral</code> <span class="pill pill-amber">Default</span></td>
+                <td>Dedicated pod, random password, <code>NetworkPolicy</code></td>
+                <td><span class="pill pill-green">Full</span></td>
+                <td>~32 MiB RAM request, starts in &lt; 1s</td>
+              </tr>
+              <tr>
+                <td><code>logical-db</code></td>
+                <td>Exclusive numbered DB (<code>1..maxDbIndex</code>) on shared standalone Redis</td>
+                <td><span class="pill pill-purple">Pub/Sub is server-global</span></td>
+                <td>Zero extra pods</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ephemeral mode -->
+      <section id="ephemeral" class="docs-section">
+        <h2><code>ephemeral</code> mode (default &amp; recommended)</h2>
+        <p>
+          Because Redis Pub/Sub is server-global across logical database indexes (<code>SELECT N</code>), <code>ephemeral</code> is the default and recommended mode whenever your services use BullMQ, Redis Streams, or Pub/Sub.
+        </p>
+
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>Ephemeral Redis configuration</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>spec:
+  redis:
+    mode: ephemeral
+    image: redis:7-alpine        # optional
+    port: 6379                   # optional
+    envVarName: REDIS_URL        # primary environment variable
+    envVarNames:                 # optional additional environment variables
+      - BULLMQ_REDIS_URL
+      - JOBS_REDIS_URL
+    auth: true                   # default true: random per-preview --requirepass
+    networkPolicy: true          # default true: restrict ingress to this preview's pods
+    maxMemory: "192mb"           # optional
+    maxMemoryPolicy: noeviction  # default noeviction (safe for queues; set allkeys-lru for pure caches)</pre>
+        </div>
+
+        <p>In <code>ephemeral</code> mode, Klados automatically:</p>
+        <ul>
+          <li>Reconciles a lightweight single-replica <code>Deployment</code> with persistence turned off, a <code>ClusterIP</code> <code>Service</code> (<code>redis-prev-&lt;name&gt;</code>, 256 MiB default memory limit), a per-preview password <code>Secret</code> (<code>redis-prev-&lt;name&gt;-auth</code>), and an isolating <code>NetworkPolicy</code>.</li>
+          <li>Injects <code>redis://:&lt;password&gt;@redis-prev-&lt;name&gt;:6379/0</code> into all configured Redis environment variables across preview workloads and init containers.</li>
+          <li>Deletes all ephemeral Redis resources on teardown—avoiding Pub/Sub leakage, the numbered-database limit, and <code>FLUSHDB</code> calls.</li>
+        </ul>
+      </section>
+
+      <!-- logical-db mode -->
+      <section id="logical-db" class="docs-section">
+        <h2><code>logical-db</code> mode (shared standalone Redis)</h2>
+        <p>
+          Allocates an exclusive logical database index (<code>1</code> through <code>maxDbIndex</code>, reserving <code>0</code> for baseline) on a shared standalone Redis instance using optimistic locking on <code>ConfigMap/klados-redis-leases</code>.
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>Authenticated TLS shared Redis (logical-db)</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>spec:
+  redis:
+    mode: logical-db
+    serviceRef: staging-redis
+    port: 6379
+    maxDbIndex: 63
+    tls: true                    # injects rediss:// URL
+    authSecretRef:
+      name: staging-redis-auth
+      passwordKey: password
+      # usernameKey: username    # optional for Redis ACL users
+    envVarName: REDIS_URL</pre>
+        </div>
+        <p>
+          On teardown, Klados connects over TCP or TLS RESP, runs <code>AUTH</code> (when configured), <code>SELECT &lt;idx&gt;</code>, and <code>FLUSHDB</code>, and releases the lease. If the shared Redis instance remains unreachable past the teardown timeout (default <code>2m</code>), Klados emits a <code>RedisFlushSkipped</code> warning event recording the unflushed index and releases the lease so deletion completes cleanly.
+        </p>
+      </section>
+
+      <!-- Limitations -->
+      <section id="limitations" class="docs-section">
+        <h2>Redis Cluster note</h2>
+        <div class="callout callout-cyan">
+          <strong>Redis Cluster topology:</strong> Redis Cluster doesn't support numbered logical databases (<code>SELECT N</code>), so <code>logical-db</code> can't be used with Redis Cluster. If your baseline runs Redis Cluster, keep <code>mode: ephemeral</code> (the default) for an isolated standalone Redis instance per preview; cluster-specific commands and hash-slot behavior aren't exercised in previews.
+        </div>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a class="doc-pager-link" href="postgres.html">
+          <span class="doc-pager-label">← Previous</span>
+          <span class="doc-pager-title">PostgreSQL</span>
+        </a>
+        <a class="doc-pager-link doc-pager-next" href="ci.html">
+          <span class="doc-pager-label">Next →</span>
+          <span class="doc-pager-title">CI overview &amp; RBAC</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="docs-toc-title">On this page</div>
+      <a class="docs-toc-link active" href="#modes">Choosing a mode</a>
+      <a class="docs-toc-link" href="#ephemeral">ephemeral mode</a>
+      <a class="docs-toc-link" href="#logical-db">logical-db mode</a>
+      <a class="docs-toc-link" href="#limitations">Redis Cluster note</a>
+    </aside>
+  </div>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong>Klados</strong>: Ephemeral preview environment operator for Kubernetes</span>
+      <a href="../index.html">← Back to landing page</a>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

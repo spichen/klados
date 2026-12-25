@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Stateful Services — Klados Documentation</title>
+  <meta name="description" content="Isolate databases, caches, queues, and other stateful services per preview environment in Kubernetes with Klados." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <img class="brand-mark-svg" src="../favicon.svg" width="36" height="36" alt="" aria-hidden="true" />
+        <span>klados</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../index.html" class="nav-keep">Home</a>
+        <a href="index.html" class="active nav-keep">Documentation</a>
+        <a href="ci.html">CI/CD</a>
+        <a href="../index.html#playground" class="btn btn-primary btn-sm">Live simulator</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container docs-layout docs-layout-wide">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <button id="docs-sidebar-toggle" class="docs-sidebar-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar-nav">
+        <span>Documentation menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+
+      <div id="docs-sidebar-nav" class="docs-sidebar-nav">
+        <div class="docs-search-wrap">
+          <input id="docs-search" class="docs-search" type="search" placeholder="Search all docs..." aria-label="Search all documentation" autocomplete="off" />
+          <span class="docs-search-kbd" aria-hidden="true">/</span>
+          <div id="docs-search-results" class="docs-search-results" role="region" aria-label="Search results"></div>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Getting started</div>
+          <a class="sidebar-link" href="index.html">Overview &amp; installation</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Core concepts</div>
+          <a class="sidebar-link" href="architecture.html">Architecture &amp; routing</a>
+          <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Stateful services</div>
+          <a class="sidebar-link active" href="stateful-services.html">Overview</a>
+          <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
+          <a class="sidebar-link" href="redis.html">Redis</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">CI/CD integration</div>
+          <a class="sidebar-link" href="ci.html">CI overview &amp; RBAC</a>
+          <a class="sidebar-link" href="ci-github.html">GitHub Actions</a>
+          <a class="sidebar-link" href="ci-gitlab.html">GitLab CI</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Reference</div>
+          <a class="sidebar-link" href="reference.html">CRDs &amp; CLI reference</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+        <a href="index.html">Docs</a>
+        <span aria-hidden="true">/</span>
+        <span>Stateful services</span>
+      </nav>
+
+      <h1>Stateful services</h1>
+      <p class="docs-lead">
+        Klados provisions isolated stateful dependencies for each <code>PreviewEnvironment</code> so every swapped service in a pull request shares its own data, cache, and queue sandbox—without touching baseline state.
+      </p>
+
+      <!-- Supported stateful services -->
+      <section id="supported" class="docs-section">
+        <h2>Native integrations</h2>
+        <div class="doc-cards">
+          <a class="doc-card" href="postgres.html">
+            <span class="doc-card-kicker">Database</span>
+            <span class="doc-card-title">PostgreSQL →</span>
+            <span class="doc-card-desc"><code>ephemeral-schema</code> (any Postgres/RDS), sub-second <code>pg18-reflink</code> CoW branching, <code>snapshot-clone</code> with CloudNativePG, and multi-DB support.</span>
+          </a>
+          <a class="doc-card" href="redis.html">
+            <span class="doc-card-kicker">Cache &amp; queues</span>
+            <span class="doc-card-title">Redis →</span>
+            <span class="doc-card-desc">Password-protected, <code>NetworkPolicy</code>-isolated <code>ephemeral</code> Redis pods (BullMQ, Streams, Pub/Sub) and shared <code>logical-db</code> leases.</span>
+          </a>
+        </div>
+      </section>
+
+      <!-- How state isolation works -->
+      <section id="how-it-works" class="docs-section">
+        <h2>How Klados wires stateful services</h2>
+        <ul>
+          <li><strong>Shared within one preview, isolated from everything else:</strong> If PR #42 swaps <code>api</code>, <code>billing</code>, and <code>worker</code>, all three connect to PR #42's PostgreSQL branch and Redis instance—never to baseline or to PR #43.</li>
+          <li><strong>Injected via environment variables:</strong> Klados injects connection URLs and split credentials into both application containers and init containers so schema migrations run automatically against preview state. See <a href="architecture.html#db-redis-why">why stateful services use env injection instead of GAMMA mesh routing</a>.</li>
+          <li><strong>Cleaned up automatically:</strong> When a preview is deleted or its TTL expires, Klados drops cloned databases and roles, flushes leased Redis indexes, and deletes ephemeral pods, PVCs, and Secrets via finalizers.</li>
+        </ul>
+      </section>
+
+      <!-- Custom & upcoming stateful services -->
+      <section id="extensibility" class="docs-section">
+        <h2>Isolating other stateful dependencies today</h2>
+        <p>
+          Need to isolate an additional stateful dependency (such as S3/MinIO buckets, Kafka topics, Vault namespaces, OpenSearch indexes, or another database engine) before a native Klados integration lands?
+          Combine locked <code>ServiceProfile</code> rules with Klados's built-in resource primitives:
+        </p>
+        <ul>
+          <li><strong><code>volumeOverrides</code> (<code>ephemeralPVC</code> / <code>emptyDir</code> / <code>subPath</code>):</strong> Give each preview its own isolated volume without modifying the baseline PVC.</li>
+          <li><strong><code>hooks.preProvision</code> &amp; <code>hooks.postTeardown</code>:</strong> Run a short-lived Job to provision an isolated bucket, tenant, topic, or schema, emit dynamic <code>KEY=VALUE</code> connection details to <code>$KLADOS_OUTPUT_FILE</code> (automatically injected into preview pods and init containers), and clean up the external resource on teardown.</li>
+          <li><strong><code>configMapOverrides</code>:</strong> Template preview-specific connection endpoints with <code>{{.PreviewName}}</code>, <code>{{.WorkloadName}}</code>, and <code>{{.HookOutput.&lt;KEY&gt;}}</code>.</li>
+        </ul>
+        <p>
+          See the <a href="reference.html#serviceprofile"><code>ServiceProfile</code> reference</a> for a full example of stateful hooks and volume overrides.
+        </p>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a class="doc-pager-link" href="zero-code.html">
+          <span class="doc-pager-label">← Previous</span>
+          <span class="doc-pager-title">Zero-code integration</span>
+        </a>
+        <a class="doc-pager-link doc-pager-next" href="postgres.html">
+          <span class="doc-pager-label">Next →</span>
+          <span class="doc-pager-title">PostgreSQL</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="docs-toc-title">On this page</div>
+      <a class="docs-toc-link active" href="#supported">Native integrations</a>
+      <a class="docs-toc-link" href="#how-it-works">How wiring works</a>
+      <a class="docs-toc-link" href="#extensibility">Other stateful services</a>
+    </aside>
+  </div>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong>Klados</strong>: Ephemeral preview environment operator for Kubernetes</span>
+      <a href="../index.html">← Back to landing page</a>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

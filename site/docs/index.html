@@ -49,8 +49,14 @@
         <div class="sidebar-group">
           <div class="sidebar-title">Core concepts</div>
           <a class="sidebar-link" href="architecture.html">Architecture &amp; routing</a>
-          <a class="sidebar-link" href="state-isolation.html">PostgreSQL &amp; Redis</a>
           <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Stateful services</div>
+          <a class="sidebar-link" href="stateful-services.html">Overview</a>
+          <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
+          <a class="sidebar-link" href="redis.html">Redis</a>
         </div>
 
         <div class="sidebar-group">
@@ -201,10 +207,10 @@ klados down pr-42 -n staging --wait</pre>
             <span class="doc-card-title">Architecture &amp; routing</span>
             <span class="doc-card-desc">Learn how <code>klados-proxy</code>, <code>ServiceProfile</code>, <code>KladosPolicy</code>, and GAMMA mesh routing work.</span>
           </a>
-          <a class="doc-card" href="state-isolation.html">
-            <span class="doc-card-kicker">State isolation</span>
-            <span class="doc-card-title">PostgreSQL &amp; Redis</span>
-            <span class="doc-card-desc">Compare <code>ephemeral-schema</code>, <code>pg18-reflink</code>, <code>snapshot-clone</code>, and ephemeral Redis pods.</span>
+          <a class="doc-card" href="stateful-services.html">
+            <span class="doc-card-kicker">Stateful services</span>
+            <span class="doc-card-title">PostgreSQL, Redis &amp; more</span>
+            <span class="doc-card-desc">Isolate databases, caches, and queues per preview with <code>ephemeral-schema</code>, <code>pg18-reflink</code>, <code>snapshot-clone</code>, and ephemeral Redis.</span>
           </a>
           <a class="doc-card" href="ci.html">
             <span class="doc-card-kicker">Automation</span>

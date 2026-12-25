@@ -67,7 +67,8 @@ Full multi-page docs and live simulator are available at **[klados.io/docs/](htt
 In-repo Markdown guides:
 
 - [Architecture, `klados-proxy`, `ServiceProfile` & GAMMA Mesh](docs/architecture.md)
-- [PostgreSQL Branching & Redis Isolation](docs/postgres-and-redis.md)
+- [PostgreSQL Isolation](docs/postgres.md)
+- [Redis Isolation](docs/redis.md)
 - [Zero-Code Service Integration](docs/zero-code-integration.md)
 - [GitHub Actions CI Integration](docs/ci-github.md)
 - [GitLab CI Integration](docs/ci-gitlab.md)
