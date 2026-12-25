@@ -1,36 +1,54 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="klados-bg" x1="4" y1="2" x2="60" y2="62" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1F283A"/>
-      <stop offset="100%" stop-color="#10151F"/>
-    </linearGradient>
-    <linearGradient id="klados-jade" x1="19" y1="36" x2="43" y2="18" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0D9468"/>
-      <stop offset="100%" stop-color="#2DD4A0"/>
-    </linearGradient>
-    <linearGradient id="klados-coral" x1="30" y1="35" x2="46" y2="49" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FF6F5E"/>
-      <stop offset="100%" stop-color="#EE4F3E"/>
+    <linearGradient id="klad-badge-bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E2738"/>
+      <stop offset="100%" stop-color="#111620"/>
     </linearGradient>
   </defs>
 
-  <!-- Deep ink squircle container -->
-  <rect width="64" height="64" rx="16" fill="url(#klados-bg)"/>
-  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="15.25" stroke="#FAF7F2" stroke-opacity="0.12" stroke-width="1.5"/>
+  <!-- Crisp dark reef-ink squircle badge (pops on both paper navbar and dark tabs) -->
+  <rect width="64" height="64" rx="16" fill="url(#klad-badge-bg)"/>
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="15.25" stroke="#FAF7F2" stroke-opacity="0.14" stroke-width="1.5"/>
 
-  <!-- Upper curved jade preview branch sprouting cleanly from behind the trunk -->
-  <path d="M19 36 C19 26.2, 26.8 21.4, 38.8 19.8" stroke="url(#klados-jade)" stroke-width="7.2" stroke-linecap="round"/>
+  <!-- Left coral gill fronds (cleanly tucked inside the badge with ink outline) -->
+  <path d="M18 31 C12.5 28.5, 9.5 24, 8.5 21" stroke="#EE4F3E" stroke-width="4" stroke-linecap="round"/>
+  <path d="M16.5 37.5 C11 37.5, 8 36, 6.5 34" stroke="#EE4F3E" stroke-width="4.2" stroke-linecap="round"/>
+  <path d="M18 43.5 C13 45, 10 47.5, 9 50" stroke="#EE4F3E" stroke-width="3.8" stroke-linecap="round"/>
 
-  <!-- Lower coral leg forming the crisp K silhouette with intentional breathing room -->
-  <path d="M31.6 35.8 L45.2 47.6" stroke="url(#klados-coral)" stroke-width="7.4" stroke-linecap="round"/>
+  <!-- Right coral gill fronds -->
+  <path d="M46 31 C51.5 28.5, 54.5 24, 55.5 21" stroke="#EE4F3E" stroke-width="4" stroke-linecap="round"/>
+  <path d="M47.5 37.5 C53 37.5, 56 36, 57.5 34" stroke="#EE4F3E" stroke-width="4.2" stroke-linecap="round"/>
+  <path d="M46 43.5 C51 45, 54 47.5, 55 50" stroke="#EE4F3E" stroke-width="3.8" stroke-linecap="round"/>
 
-  <!-- Unbroken baseline vertical trunk (warm alabaster paper) -->
-  <rect x="15.2" y="13" width="7.6" height="38" rx="3.8" fill="#FAF7F2"/>
+  <!-- Klad's warm cream head -->
+  <ellipse cx="32" cy="37.5" rx="18" ry="14.5" fill="#FFFDF9" stroke="#141923" stroke-width="2.4"/>
+  <!-- Soft chin warmth -->
+  <path d="M17.5 43.5 C22.5 49.5, 41.5 49.5, 46.5 43.5 C42 51.2, 22 51.2, 17.5 43.5 Z" fill="#F2E6D8"/>
 
-  <!-- Isometric 3-tone jade preview pod cube -->
-  <g transform="translate(43.5 19.2)">
-    <polygon points="0,-8.8 7.7,-4.4 0,0 -7.7,-4.4" fill="#8BF3CF"/>
-    <polygon points="-7.7,-4.4 0,0 0,8.8 -7.7,4.4" fill="#2DD4A0"/>
-    <polygon points="0,0 7.7,-4.4 7.7,4.4 0,8.8" fill="#0D9468"/>
+  <!-- Signature brass engineer goggles perched on Klad's forehead -->
+  <g transform="translate(32 23.5) rotate(-3)">
+    <path d="M-15 3 C-10 -0.5, 10 -0.5, 15 3" stroke="#141923" stroke-width="3.2" stroke-linecap="round"/>
+    <rect x="-3" y="-1.5" width="6" height="3" rx="1.2" fill="#141923"/>
+    <!-- Left goggle lens -->
+    <circle cx="-7.2" cy="0" r="6" fill="#E29D26" stroke="#141923" stroke-width="2"/>
+    <circle cx="-7.2" cy="0" r="3.6" fill="#BCEEE2" stroke="#141923" stroke-width="1.2"/>
+    <path d="M-9.2 -1.2 L-6.8 -2.8" stroke="#FFFFFF" stroke-width="1.2" stroke-linecap="round"/>
+    <!-- Right goggle lens -->
+    <circle cx="7.2" cy="0" r="6" fill="#E29D26" stroke="#141923" stroke-width="2"/>
+    <circle cx="7.2" cy="0" r="3.6" fill="#BCEEE2" stroke="#141923" stroke-width="1.2"/>
+    <path d="M5.2 -1.2 L7.6 -2.8" stroke="#FFFFFF" stroke-width="1.2" stroke-linecap="round"/>
   </g>
+
+  <!-- Rosy cheek blushes -->
+  <ellipse cx="20.5" cy="42" rx="3" ry="1.8" fill="#FFBFB6"/>
+  <ellipse cx="43.5" cy="42" rx="3" ry="1.8" fill="#FFBFB6"/>
+
+  <!-- Expressive eyes with bright catchlights -->
+  <circle cx="24.5" cy="37.2" r="3" fill="#141923"/>
+  <circle cx="39.5" cy="37.2" r="3" fill="#141923"/>
+  <circle cx="25.5" cy="36.1" r="1.1" fill="#FFFFFF"/>
+  <circle cx="40.5" cy="36.1" r="1.1" fill="#FFFFFF"/>
+
+  <!-- Warm smile -->
+  <path d="M27.2 43.2 Q32 47 36.8 43.2" stroke="#141923" stroke-width="2.4" stroke-linecap="round" fill="none"/>
 </svg>

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="site/favicon.svg" alt="Klados logo" width="84" height="84" />
+  <img src="site/logo.svg" alt="Klad — Klados Axolotl mascot" width="320" />
 </p>
 
 <h1 align="center">klados</h1>
