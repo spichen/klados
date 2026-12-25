@@ -92,18 +92,26 @@ func TestAtespaceOf(t *testing.T) {
 		message []byte
 		want    string
 	}{
-		"envoy check":                  {check, golden, "preview-pr-42"},
-		"fetch secret":                 {fetchSecret, secretRequest(actor), "preview-a"},
-		"last repeated field wins":     {fetchSecret, append(secretRequest(actor), secretRequest(other)...), "preview-b"},
-		"repeated messages merge":      {check, append(source("spiffe://td/worker-for-actor/a/x"), source("spiffe://td/worker-for-actor/b/x")...), "b"},
-		"later message without caller": {check, append(source("spiffe://td/worker-for-actor/a/x"), nested(1, nil)...), "a"},
-		"unknown fields are skipped":   {fetchSecret, append(protowire.AppendVarint(protowire.AppendTag(nil, 9, protowire.VarintType), 7), secretRequest(actor)...), "preview-a"},
-		"empty":                        {fetchSecret, nil, ""},
-		"truncated":                    {fetchSecret, secretRequest(actor)[:60], ""},
-		"wrong kind for the method":    {check, source(actor), ""},
-		"no atespace":                  {fetchSecret, secretRequest("spiffe://td/actor//x"), ""},
-		"extra segment":                {fetchSecret, secretRequest("spiffe://td/actor/preview-a/x/y"), ""},
-		"not spiffe":                   {fetchSecret, secretRequest("https://td/actor/preview-a/x"), ""},
+		"envoy check":                   {check, golden, "preview-pr-42"},
+		"fetch secret":                  {fetchSecret, secretRequest(actor), "preview-a"},
+		"last repeated field wins":      {fetchSecret, append(secretRequest(actor), secretRequest(other)...), "preview-b"},
+		"repeated messages merge":       {check, append(source("spiffe://td/worker-for-actor/a/x"), source("spiffe://td/worker-for-actor/b/x")...), "b"},
+		"later message without caller":  {check, append(source("spiffe://td/worker-for-actor/a/x"), nested(1, nil)...), "a"},
+		"later message clears caller":   {check, append(source("spiffe://td/worker-for-actor/a/x"), source("")...), ""},
+		"unknown fields are skipped":    {fetchSecret, append(protowire.AppendVarint(protowire.AppendTag(nil, 9, protowire.VarintType), 7), secretRequest(actor)...), "preview-a"},
+		"empty":                         {fetchSecret, nil, ""},
+		"truncated":                     {fetchSecret, secretRequest(actor)[:60], ""},
+		"wrong kind for the method":     {check, source(actor), ""},
+		"no atespace":                   {fetchSecret, secretRequest("spiffe://td/actor//x"), ""},
+		"extra segment":                 {fetchSecret, secretRequest("spiffe://td/actor/preview-a/x/y"), ""},
+		"not spiffe":                    {fetchSecret, secretRequest("https://td/actor/preview-a/x"), ""},
+		"spiffe userinfo rejected":      {fetchSecret, secretRequest("spiffe://user@td/actor/preview-a/x"), ""},
+		"spiffe port rejected":          {fetchSecret, secretRequest("spiffe://td:443/actor/preview-a/x"), ""},
+		"spiffe query rejected":         {fetchSecret, secretRequest("spiffe://td/actor/preview-a/x?k=v"), ""},
+		"spiffe fragment rejected":      {fetchSecret, secretRequest("spiffe://td/actor/preview-a/x#frag"), ""},
+		"spiffe percent-enc rejected":   {fetchSecret, secretRequest("spiffe://td/actor/preview-%2e%2e/x"), ""},
+		"spiffe dot segment rejected":   {fetchSecret, secretRequest("spiffe://td/actor/../x"), ""},
+		"spiffe dot actor rejected":     {fetchSecret, secretRequest("spiffe://td/actor/preview-a/."), ""},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -116,24 +124,46 @@ func TestAtespaceOf(t *testing.T) {
 }
 
 func TestBackendFor(t *testing.T) {
-	swapped := previewv1alpha1.ServiceStatus{TargetService: "secrets", WorkloadName: "secrets-pr-1"}
-	other := previewv1alpha1.ServiceStatus{TargetService: "core", WorkloadName: "core-pr-2"}
+	swappedReady := previewv1alpha1.ServiceStatus{TargetService: "secrets", WorkloadName: "secrets-pr-1", Ready: true}
+	swappedUnready := previewv1alpha1.ServiceStatus{TargetService: "secrets", WorkloadName: "secrets-pr-unready", Ready: false}
+	other := previewv1alpha1.ServiceStatus{TargetService: "core", WorkloadName: "core-pr-2", Ready: true}
+
+	sleeping := preview("pr-sleeping", "staging", swappedReady)
+	sleeping.Status.Sleeping = true
+
+	now := metav1.Now()
+	terminating := preview("pr-terminating", "staging", swappedReady)
+	terminating.DeletionTimestamp = &now
+	terminating.Finalizers = []string{"klados.io/finalizer"}
+
+	staleGen := preview("pr-stale-gen", "staging", other)
+	staleGen.Generation = 2
+	staleGen.Status.ObservedGeneration = 1
+
 	reader := fakeReader(
-		preview("pr-1", "staging", other, swapped),
+		preview("pr-1", "staging", other, swappedReady),
 		preview("pr-2", "staging", other),
 		preview("pr-3", "staging"),
-		preview("pr-4", "elsewhere", swapped),
+		preview("pr-4", "elsewhere", swappedReady),
+		preview("pr-unready", "staging", swappedUnready),
+		sleeping,
+		terminating,
+		staleGen,
 	).Build()
 	r := newRouter(t, reader, credentials.NewTLS(nil))
 	for atespace, want := range map[string]string{
-		"preview-pr-1": "secrets-pr-1",
-		"preview-pr-2": "secrets",
-		"preview-pr-3": "", // not reconciled yet: refused
-		"preview-pr-4": "secrets",
-		"preview-gone": "secrets",
-		"preview-":     "secrets",
-		"baseline":     "secrets",
-		"pr-1":         "secrets",
+		"preview-pr-1":           "secrets-pr-1",
+		"preview-pr-2":           "secrets",
+		"preview-pr-3":           "", // not reconciled yet: refused
+		"preview-pr-4":           "", // wrong baseNamespace: refused
+		"preview-pr-unready":     "", // swapped copy not ready: refused
+		"preview-pr-sleeping":    "", // sleeping preview: refused
+		"preview-pr-terminating": "", // terminating preview: refused
+		"preview-pr-stale-gen":   "", // status behind spec generation: refused
+		"preview-gone":           "", // missing/deleted preview under reserved prefix: refused
+		"preview-":               "", // empty preview name under reserved prefix: refused
+		"baseline":               "secrets",
+		"pr-1":                   "secrets",
 	} {
 		got, err := r.backendFor(context.Background(), atespace)
 		if got != want || (err == nil) != (want != "") {
@@ -148,6 +178,53 @@ func TestBackendFor(t *testing.T) {
 	}).Build()
 	if got, err := newRouter(t, failing, credentials.NewTLS(nil)).backendFor(context.Background(), "preview-pr-1"); err == nil {
 		t.Errorf("fell back to %q when the preview could not be read", got)
+	}
+}
+
+func TestEvictPreviewAndDomainSuffix(t *testing.T) {
+	r, err := New(fakeReader().Build(), Config{
+		Namespace:           "staging",
+		BackendService:      "secrets",
+		BackendPort:         50051,
+		ServiceDomainSuffix: ".svc.cluster.local.",
+		AtespacePrefix:      "preview-",
+		Credentials:         credentials.NewTLS(nil),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if r.cfg.ServiceDomainSuffix != "svc.cluster.local" {
+		t.Fatalf("expected trimmed ServiceDomainSuffix, got %q", r.cfg.ServiceDomainSuffix)
+	}
+
+	sharedConn, err := r.connTo("secrets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sharedConn.Target() != "passthrough:///secrets.staging.svc.cluster.local:50051" {
+		t.Fatalf("unexpected target %q", sharedConn.Target())
+	}
+	if _, err := r.connTo("secrets-pr-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	r.EvictPreview(preview("pr-1", "staging", previewv1alpha1.ServiceStatus{
+		TargetService: "secrets",
+		WorkloadName:  "secrets-pr-1",
+		Ready:         true,
+	}))
+	r.Evict("secrets") // shared backend must never be evicted
+
+	r.mu.Lock()
+	_, hasPreview := r.conns["secrets-pr-1"]
+	_, hasShared := r.conns["secrets"]
+	r.mu.Unlock()
+	if hasPreview {
+		t.Fatal("expected deleted preview connection to be evicted")
+	}
+	if !hasShared {
+		t.Fatal("expected shared backend connection to remain")
 	}
 }
 

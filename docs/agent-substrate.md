@@ -55,9 +55,9 @@ Substrate's shared egress gateway calls one fixed service for credentials (`Fetc
      backendPort: 50051
    ```
 
-   The certificates come from Substrate's `servicedns` and `podidentity` pod certificate signers, so the cluster needs Kubernetes pod certificates enabled, as Substrate does.
-2. Point the gateway at `klados-substrate-router.<release namespace>.svc:50051`. In the Substrate chart, this is the provider's `address` in `credentialProvider.extraProviders`.
-3. Configure the shared service to accept `spiffe://cluster.local/ns/<release namespace>/sa/klados-substrate-router` as its client instead of the gateway. Preview copies inherit this setting. If a `NetworkPolicy` protects the service, allow the router's pods too.
+   The certificates come from Substrate's `servicedns` and `podidentity` pod certificate signers (overridable under `substrateRouter.podCertificates`), so the cluster needs Kubernetes pod certificates enabled, as Substrate does. Set `substrateRouter.serviceDomainSuffix: svc.cluster.local` if your `servicedns` serving certificates only include the full cluster FQDN.
+2. Point the gateway at `<release fullname>-substrate-router.<release namespace>.svc:50051` (`klados-substrate-router.<release namespace>.svc:50051` when the Helm release is named `klados`). In the Substrate chart, this is the provider's `address` in `credentialProvider.extraProviders`.
+3. Configure the shared service to accept `spiffe://cluster.local/ns/<release namespace>/sa/<release fullname>-substrate-router` as its client instead of the gateway. Preview copies inherit this setting. If a `NetworkPolicy` protects the service, allow the router's pods too.
 
 Do steps 2 and 3 together: the service rejects calls from whichever client it isn't configured for.
 
@@ -65,7 +65,7 @@ The router and its rules:
 
 - It accepts only the client certificate set in `substrateRouter.gatewayIdentity`, and forwards only those two methods.
 - A preview's atespace must be `substrateRouter.atespacePrefix` (default `preview-`) followed by the preview name. Don't use that prefix for other atespaces.
-- It refuses a call that names no actor, and a call from a preview whose copy isn't ready or is asleep. These calls never fall back to the shared service.
+- It fails closed for every call under `atespacePrefix`: calls naming no actor, or from an unknown, deleted, terminating, sleeping, reconciling, or unready preview are refused and never fall back to the shared service.
 - The preview must swap the service, and its copy must be able to read the credentials it serves. The router doesn't isolate the credential store.
 
 ---

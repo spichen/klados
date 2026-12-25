@@ -1,5 +1,5 @@
 {{- if .Values.substrateRouter.enabled }}
-{{- $name := printf "%s-substrate-router" (include "klados.name" . | trunc 46 | trimSuffix "-") }}
+{{- $name := include "klados.substrateRouterName" . }}
 {{- $previewNamespace := required "substrateRouter.namespace is required" .Values.substrateRouter.namespace }}
 apiVersion: v1
 kind: ServiceAccount
@@ -78,8 +78,10 @@ spec:
             - --namespace={{ $previewNamespace }}
             - --backend-service={{ required "substrateRouter.backendService is required" .Values.substrateRouter.backendService }}
             - --backend-port={{ .Values.substrateRouter.backendPort }}
+            - --service-domain-suffix={{ .Values.substrateRouter.serviceDomainSuffix | default "svc" }}
             - --gateway-identity={{ .Values.substrateRouter.gatewayIdentity }}
             - --atespace-prefix={{ .Values.substrateRouter.atespacePrefix }}
+            - --max-connection-age={{ .Values.substrateRouter.maxConnectionAge | default "5m" }}
             - --server-cred-bundle=/run/servicedns/credential-bundle.pem
             - --server-ca-file=/run/servicedns/trust-bundle.pem
             - --client-cred-bundle=/run/podidentity/credential-bundle.pem
@@ -114,19 +116,24 @@ spec:
               mountPath: /run/podidentity
               readOnly: true
       volumes:
-        {{- range $signer := list "servicedns" "podidentity" }}
-        - name: {{ $signer }}
+        {{- $podCerts := .Values.substrateRouter.podCertificates | default dict }}
+        {{- $serviceDNSSigner := default "servicedns.podcert.ate.dev/identity" $podCerts.serviceDNSSigner }}
+        {{- $podIdentitySigner := default "podidentity.podcert.ate.dev/identity" $podCerts.podIdentitySigner }}
+        {{- $tbLabelKey := default "podcert.ate.dev/canarying" $podCerts.trustBundleLabelKey }}
+        {{- $tbLabelVal := default "live" $podCerts.trustBundleLabelValue }}
+        {{- range $entry := list (dict "name" "servicedns" "signer" $serviceDNSSigner) (dict "name" "podidentity" "signer" $podIdentitySigner) }}
+        - name: {{ $entry.name }}
           projected:
             sources:
               - podCertificate:
-                  signerName: {{ $signer }}.podcert.ate.dev/identity
+                  signerName: {{ $entry.signer }}
                   keyType: ECDSAP256
                   credentialBundlePath: credential-bundle.pem
               - clusterTrustBundle:
-                  signerName: {{ $signer }}.podcert.ate.dev/identity
+                  signerName: {{ $entry.signer }}
                   labelSelector:
                     matchLabels:
-                      podcert.ate.dev/canarying: live
+                      {{ $tbLabelKey }}: {{ $tbLabelVal | quote }}
                   path: trust-bundle.pem
         {{- end }}
 ---

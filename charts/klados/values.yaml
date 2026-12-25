@@ -97,10 +97,21 @@ substrateRouter:
   # Service of the shared backend. Previews that swap it as targetService get their own actors' calls.
   backendService: ""
   backendPort: 50051
+  # DNS suffix after <service>.<namespace>. used when dialing backends and verifying TLS SANs
+  # (set to "svc.cluster.local" if backend serving certificates only include the full cluster FQDN).
+  serviceDomainSuffix: "svc"
   # SPIFFE ID of the egress gateway, the only caller the router accepts.
   gatewayIdentity: "spiffe://cluster.local/ns/ate-system/sa/atenet-egress"
   # A preview's atespace is this prefix followed by the preview name.
   atespacePrefix: "preview-"
+  # Maximum age of inbound HTTP/2 connections before graceful reconnect (so CA rotations take effect).
+  maxConnectionAge: "5m"
+  # Pod certificate signer names and ClusterTrustBundle selector used by Agent Substrate.
+  podCertificates:
+    serviceDNSSigner: "servicedns.podcert.ate.dev/identity"
+    podIdentitySigner: "podidentity.podcert.ate.dev/identity"
+    trustBundleLabelKey: "podcert.ate.dev/canarying"
+    trustBundleLabelValue: "live"
   resources:
     requests:
       cpu: 25m

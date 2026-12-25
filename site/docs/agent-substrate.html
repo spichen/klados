@@ -158,10 +158,10 @@
   backendService: secrets
   backendPort: 50051</pre>
         <ul>
-          <li>Point the gateway at <code>klados-substrate-router.&lt;release namespace&gt;.svc:50051</code> (<code>credentialProvider.extraProviders</code> in the Substrate chart).</li>
-          <li>At the same time, configure the shared service to accept <code>spiffe://cluster.local/ns/&lt;release namespace&gt;/sa/klados-substrate-router</code> as its client instead of the gateway. Preview copies inherit this setting.</li>
-          <li>A preview's atespace must be <code>preview-</code> (<code>substrateRouter.atespacePrefix</code>) followed by the preview name.</li>
-          <li>Calls from a preview whose copy isn't ready or is asleep are refused. They never fall back to the shared service.</li>
+          <li>Point the gateway at <code>&lt;release fullname&gt;-substrate-router.&lt;release namespace&gt;.svc:50051</code> (<code>klados-substrate-router.&lt;release namespace&gt;.svc:50051</code> for release <code>klados</code>) in <code>credentialProvider.extraProviders</code>.</li>
+          <li>At the same time, configure the shared service to accept <code>spiffe://cluster.local/ns/&lt;release namespace&gt;/sa/&lt;release fullname&gt;-substrate-router</code> as its client instead of the gateway. Preview copies inherit this setting.</li>
+          <li>A preview's atespace must be <code>preview-</code> (<code>substrateRouter.atespacePrefix</code>) followed by the preview name. Set <code>substrateRouter.serviceDomainSuffix: svc.cluster.local</code> if backend serving certificates only list the full cluster FQDN.</li>
+          <li>Calls under <code>atespacePrefix</code> fail closed: unknown, deleted, terminating, sleeping, reconciling, or unready previews are refused and never fall back to the shared service.</li>
         </ul>
       </section>
 

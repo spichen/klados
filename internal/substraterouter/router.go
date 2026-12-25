@@ -19,10 +19,10 @@ import (
 	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protowire"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -51,9 +51,16 @@ type Config struct {
 	BackendService string
 	// BackendPort is the gRPC port of the shared backend and of every preview copy.
 	BackendPort int
+	// ServiceDomainSuffix is appended to "<service>.<namespace>." when dialing and verifying backend
+	// TLS certificates. Defaults to "svc" (set "svc.cluster.local" if serving certs only include the FQDN).
+	ServiceDomainSuffix string
 	// AtespacePrefix plus the preview name is the preview's atespace. It must not be empty, so that a
 	// preview can never take over an atespace of the baseline.
 	AtespacePrefix string
+	// MaxConnectionAge bounds how long inbound HTTP/2 connections stay open before the server asks
+	// the client to reconnect (ensuring rotated CAs take effect on persistent gateway connections).
+	// Defaults to 5m when zero; set negative to disable.
+	MaxConnectionAge time.Duration
 	// Credentials dial the shared backend and the preview copies.
 	Credentials credentials.TransportCredentials
 }
@@ -64,9 +71,7 @@ type Router struct {
 	cfg    Config
 	dialer func(context.Context, string) (net.Conn, error)
 
-	mu sync.Mutex
-	// shortcut: connections of deleted previews stay (idle) until a restart; evict them if a router
-	// ever serves thousands of previews between restarts.
+	mu    sync.Mutex
 	conns map[string]*grpc.ClientConn
 }
 
@@ -84,6 +89,13 @@ func New(reader client.Reader, cfg Config) (*Router, error) {
 	case cfg.Credentials == nil:
 		return nil, errors.New("backend credentials are required")
 	}
+	cfg.ServiceDomainSuffix = strings.Trim(strings.TrimSpace(cfg.ServiceDomainSuffix), ".")
+	if cfg.ServiceDomainSuffix == "" {
+		cfg.ServiceDomainSuffix = "svc"
+	}
+	if cfg.MaxConnectionAge == 0 {
+		cfg.MaxConnectionAge = 5 * time.Minute
+	}
 	dialer := func(ctx context.Context, addr string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 	}
@@ -92,14 +104,58 @@ func New(reader client.Reader, cfg Config) (*Router, error) {
 
 // NewServer returns a gRPC server that serves only the calls r routes.
 func (r *Router) NewServer(creds credentials.TransportCredentials) *grpc.Server {
-	return grpc.NewServer(grpc.Creds(creds), grpc.ForceServerCodec(rawCodec{}), grpc.UnknownServiceHandler(r.handle))
+	opts := []grpc.ServerOption{
+		grpc.Creds(creds),
+		grpc.ForceServerCodec(rawCodec{}),
+		grpc.UnknownServiceHandler(r.handle),
+	}
+	if r.cfg.MaxConnectionAge > 0 {
+		opts = append(opts, grpc.KeepaliveParams(keepalive.ServerParameters{
+			MaxConnectionAge:      r.cfg.MaxConnectionAge,
+			MaxConnectionAgeGrace: 30 * time.Second,
+		}))
+	}
+	return grpc.NewServer(opts...)
+}
+
+// Evict closes and removes the cached backend connection for service (no-op for the shared backend).
+func (r *Router) Evict(service string) {
+	if service == "" || service == r.cfg.BackendService {
+		return
+	}
+	r.mu.Lock()
+	conn, ok := r.conns[service]
+	if ok {
+		delete(r.conns, service)
+	}
+	r.mu.Unlock()
+	if ok && conn != nil {
+		_ = conn.Close()
+	}
+}
+
+// EvictPreview closes and removes any cached backend connection created for a deleted preview.
+func (r *Router) EvictPreview(preview *previewv1alpha1.PreviewEnvironment) {
+	if preview == nil {
+		return
+	}
+	for _, svc := range preview.Status.Services {
+		if svc.TargetService == r.cfg.BackendService && svc.WorkloadName != "" {
+			r.Evict(svc.WorkloadName)
+		}
+	}
+	if name := preview.WorkloadNameFor(r.cfg.BackendService); name != "" {
+		r.Evict(name)
+	}
 }
 
 // Close closes the backend connections.
 func (r *Router) Close() {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, conn := range r.conns {
+	conns := r.conns
+	r.conns = map[string]*grpc.ClientConn{}
+	r.mu.Unlock()
+	for _, conn := range conns {
 		_ = conn.Close()
 	}
 }
@@ -137,29 +193,38 @@ func (r *Router) handle(_ any, stream grpc.ServerStream) error {
 }
 
 // backendFor returns the Service that serves atespace: the preview's copy when the preview swaps the
-// backend, else the shared one. It never falls back to the shared one when the answer is unknown.
+// backend, else the shared one. For atespaces under AtespacePrefix, it fails closed (never falling back
+// to the shared backend) if the preview is missing, terminating, sleeping, not yet reconciled, or unready.
 func (r *Router) backendFor(ctx context.Context, atespace string) (string, error) {
 	name, ok := strings.CutPrefix(atespace, r.cfg.AtespacePrefix)
-	if !ok || name == "" {
+	if !ok {
 		return r.cfg.BackendService, nil
+	}
+	if name == "" {
+		return "", fmt.Errorf("atespace %q has an empty preview name", atespace)
 	}
 	preview := &previewv1alpha1.PreviewEnvironment{}
-	err := r.reader.Get(ctx, types.NamespacedName{Namespace: r.cfg.Namespace, Name: name}, preview)
-	if apierrors.IsNotFound(err) {
-		return r.cfg.BackendService, nil
-	}
-	if err != nil {
+	if err := r.reader.Get(ctx, types.NamespacedName{Namespace: r.cfg.Namespace, Name: name}, preview); err != nil {
 		return "", fmt.Errorf("get preview %s: %w", name, err)
 	}
-	if preview.Spec.BaseNamespace != r.cfg.Namespace {
-		return r.cfg.BackendService, nil
+	if preview.DeletionTimestamp != nil || preview.Status.Phase == previewv1alpha1.PhaseTerminating {
+		return "", fmt.Errorf("preview %s is terminating", name)
 	}
-	// The status lists the services after ServiceProfile expansion; the spec does not.
-	if len(preview.Status.Services) == 0 {
-		return "", fmt.Errorf("preview %s has not reported its services yet", name)
+	if preview.Spec.BaseNamespace != r.cfg.Namespace {
+		return "", fmt.Errorf("preview %s targets namespace %q, not %q", name, preview.Spec.BaseNamespace, r.cfg.Namespace)
+	}
+	if preview.Status.Sleeping || preview.Status.Phase == previewv1alpha1.PhaseSleeping {
+		return "", fmt.Errorf("preview %s is sleeping", name)
+	}
+	// The status lists the services after ServiceProfile expansion; require it to match spec generation.
+	if preview.Status.ObservedGeneration != preview.Generation || len(preview.Status.Services) == 0 {
+		return "", fmt.Errorf("preview %s has not reconciled generation %d yet", name, preview.Generation)
 	}
 	for _, svc := range preview.Status.Services {
 		if svc.TargetService == r.cfg.BackendService {
+			if !svc.Ready || svc.WorkloadName == "" {
+				return "", fmt.Errorf("preview %s copy of %s is not ready", name, r.cfg.BackendService)
+			}
 			return svc.WorkloadName, nil
 		}
 	}
@@ -172,7 +237,7 @@ func (r *Router) connTo(service string) (*grpc.ClientConn, error) {
 	if conn, ok := r.conns[service]; ok {
 		return conn, nil
 	}
-	host := service + "." + r.cfg.Namespace + ".svc"
+	host := service + "." + r.cfg.Namespace + "." + r.cfg.ServiceDomainSuffix
 	// passthrough resolves the name on every connection attempt, and the short backoff lets a preview
 	// that was just recreated or woken be reached within about a second.
 	conn, err := grpc.NewClient("passthrough:///"+net.JoinHostPort(host, strconv.Itoa(r.cfg.BackendPort)),
@@ -199,58 +264,76 @@ func forwardTraceContext(ctx context.Context) context.Context {
 	return ctx
 }
 
+func validSPIFFESegment(s string) bool {
+	return s != "" && s != "." && s != ".."
+}
+
 // atespaceOf reads the atespace from spiffe://<trust domain>/<kind>/<atespace>/<actor>.
 func atespaceOf(message []byte, field actorField) (string, error) {
-	id, err := lastString(message, field.path)
+	id, seen, err := lastString(message, field.path)
 	if err != nil {
 		return "", err
 	}
+	if !seen || id == "" {
+		return "", errors.New("the caller is not a SPIFFE ID")
+	}
+	if strings.Contains(id, "%") {
+		return "", errors.New("the caller SPIFFE ID must not contain percent-encoding")
+	}
 	u, err := url.Parse(id)
-	if err != nil || u.Scheme != "spiffe" || u.Host == "" {
+	if err != nil || u.Scheme != "spiffe" || u.Host == "" ||
+		u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.RawPath != "" ||
+		strings.Contains(u.Host, ":") {
 		return "", errors.New("the caller is not a SPIFFE ID")
 	}
 	parts := strings.Split(u.Path, "/")
-	if len(parts) != 4 || parts[1] != field.kind || parts[2] == "" || parts[3] == "" {
+	if len(parts) != 4 || parts[0] != "" || parts[1] != field.kind || !validSPIFFESegment(parts[2]) || !validSPIFFESegment(parts[3]) {
 		return "", fmt.Errorf("the caller is not a SPIFFE ID of the form spiffe://<trust domain>/%s/<atespace>/<actor>", field.kind)
 	}
 	return parts[2], nil
 }
 
-// lastString returns the string at path. When a field repeats, the last value wins, as in a protobuf
-// decoder, so the router and the backend always read the same actor.
-func lastString(message []byte, path []protowire.Number) (string, error) {
-	var found string
+// lastString returns the string at path and whether the field was explicitly present on the wire.
+// When a field or submessage repeats, the last explicit value (including an empty string) wins,
+// matching a standard protobuf decoder so the router and backend always read the same actor.
+func lastString(message []byte, path []protowire.Number) (string, bool, error) {
+	var (
+		found string
+		seen  bool
+	)
 	for len(message) > 0 {
 		number, wireType, n := protowire.ConsumeTag(message)
 		if n < 0 {
-			return "", protowire.ParseError(n)
+			return "", false, protowire.ParseError(n)
 		}
 		message = message[n:]
 		if number != path[0] || wireType != protowire.BytesType {
 			if n = protowire.ConsumeFieldValue(number, wireType, message); n < 0 {
-				return "", protowire.ParseError(n)
+				return "", false, protowire.ParseError(n)
 			}
 			message = message[n:]
 			continue
 		}
 		value, n := protowire.ConsumeBytes(message)
 		if n < 0 {
-			return "", protowire.ParseError(n)
+			return "", false, protowire.ParseError(n)
 		}
 		message = message[n:]
 		if len(path) == 1 {
 			found = string(value)
+			seen = true
 			continue
 		}
-		nested, err := lastString(value, path[1:])
+		nested, nestedSeen, err := lastString(value, path[1:])
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
-		if nested != "" {
+		if nestedSeen {
 			found = nested
+			seen = true
 		}
 	}
-	return found, nil
+	return found, seen, nil
 }
 
 // rawCodec passes messages through as bytes, so fields the router doesn't know reach the backend.

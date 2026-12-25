@@ -23,6 +23,19 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: operator
 {{- end -}}
 
+{{- define "klados.substrateRouterName" -}}
+{{- if .Values.fullnameOverride -}}
+{{- printf "%s-substrate-router" (.Values.fullnameOverride | trunc 46 | trimSuffix "-") -}}
+{{- else -}}
+{{- $name := include "klados.name" . -}}
+{{- if contains $name .Release.Name -}}
+{{- printf "%s-substrate-router" (.Release.Name | trunc 46 | trimSuffix "-") -}}
+{{- else -}}
+{{- printf "%s-%s-substrate-router" (.Release.Name | trunc 22 | trimSuffix "-") ($name | trunc 22 | trimSuffix "-") -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "klados.substrateRouterSelectorLabels" -}}
 app.kubernetes.io/name: {{ include "klados.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}

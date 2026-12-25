@@ -21,9 +21,9 @@ func TestRouterOverMutualTLS(t *testing.T) {
 	shared := startBackend(t, f.dir, "secrets", f.services, f.identities)
 	copy1 := startBackend(t, f.dir, "secrets-pr-1", f.services, f.identities)
 	reader := fakeReader(
-		preview("pr-1", "staging", previewv1alpha1.ServiceStatus{TargetService: "secrets", WorkloadName: "secrets-pr-1"}),
-		preview("pr-2", "staging", previewv1alpha1.ServiceStatus{TargetService: "secrets", WorkloadName: "secrets-pr-2"}),
-		preview("pr-3", "staging", previewv1alpha1.ServiceStatus{TargetService: "secrets", WorkloadName: "secrets-pr-3"}),
+		preview("pr-1", "staging", previewv1alpha1.ServiceStatus{TargetService: "secrets", WorkloadName: "secrets-pr-1", Ready: true}),
+		preview("pr-2", "staging", previewv1alpha1.ServiceStatus{TargetService: "secrets", WorkloadName: "secrets-pr-2", Ready: true}),
+		preview("pr-3", "staging", previewv1alpha1.ServiceStatus{TargetService: "secrets", WorkloadName: "secrets-pr-3", Ready: true}),
 	).Build()
 	router := newRouter(t, reader, f.files.ClientCredentials())
 	// Stands in for cluster DNS; the certificate check still uses the Service name.

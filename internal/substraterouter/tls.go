@@ -60,6 +60,9 @@ func (f TLSFiles) ServerCredentials(callerID string) credentials.TransportCreden
 				// A resumed session would skip a CA that was removed since.
 				SessionTicketsDisabled: true,
 				VerifyConnection: func(state tls.ConnectionState) error {
+					if len(state.PeerCertificates) == 0 {
+						return errors.New("no client certificate presented")
+					}
 					for _, uri := range state.PeerCertificates[0].URIs {
 						if uri.String() == callerID {
 							return nil
