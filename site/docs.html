@@ -5,19 +5,41 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Documentation — klados</title>
   <meta name="description" content="Complete documentation for klados: GAMMA mesh routing, CNPG Postgres branching, ephemeral Redis, zero-code header propagation, mirrord comparison, CRD &amp; CLI reference." />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <header class="nav">
     <div class="container nav-inner">
       <a class="brand" href="index.html">
-        <span class="brand-mark">k/</span>
+        <svg class="brand-mark-svg" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect width="64" height="64" rx="16" fill="#FAF7F2"/>
+          <rect x="2" y="2" width="60" height="60" rx="14" stroke="#141923" stroke-width="2.6"/>
+          <path d="M18 26 C11 23 8 18 7 15 M11 21 L12 15 M15 24 L14 18" stroke="#EE4F3E" stroke-width="3.2" stroke-linecap="round"/>
+          <path d="M16 33 C9 33 6 31 4 29 M10 32 L8 27" stroke="#EE4F3E" stroke-width="3.2" stroke-linecap="round"/>
+          <path d="M18 40 C12 42 9 45 8 48 M13 42 L11 47" stroke="#EE4F3E" stroke-width="3.2" stroke-linecap="round"/>
+          <path d="M46 26 C53 23 56 18 57 15 M53 21 L52 15 M49 24 L50 18" stroke="#EE4F3E" stroke-width="3.2" stroke-linecap="round"/>
+          <path d="M48 33 C55 33 58 31 60 29 M54 32 L56 27" stroke="#EE4F3E" stroke-width="3.2" stroke-linecap="round"/>
+          <path d="M46 40 C52 42 55 45 56 48 M51 42 L53 47" stroke="#EE4F3E" stroke-width="3.2" stroke-linecap="round"/>
+          <ellipse cx="32" cy="34" rx="16" ry="13.5" fill="#FFFDF9" stroke="#141923" stroke-width="2.8"/>
+          <circle cx="32" cy="24.5" r="2.2" fill="#0D9468"/>
+          <circle cx="25.5" cy="33" r="2.6" fill="#141923"/>
+          <circle cx="38.5" cy="33" r="2.6" fill="#141923"/>
+          <circle cx="26.3" cy="32.1" r="0.9" fill="#FFFFFF"/>
+          <circle cx="39.3" cy="32.1" r="0.9" fill="#FFFFFF"/>
+          <ellipse cx="21.5" cy="37" rx="2.4" ry="1.4" fill="#FFBFB6"/>
+          <ellipse cx="42.5" cy="37" rx="2.4" ry="1.4" fill="#FFBFB6"/>
+          <path d="M27.5 38.8 Q32 42.5 36.5 38.8" stroke="#141923" stroke-width="2.4" stroke-linecap="round"/>
+        </svg>
         <span>klados</span>
       </a>
       <nav class="nav-links">
-        <a href="index.html">Home</a>
-        <a href="docs.html" class="active">Documentation</a>
-        <a href="index.html#quickstart" class="btn btn-primary btn-sm">Quickstart</a>
+        <a href="index.html" class="nav-keep">Home</a>
+        <a href="docs.html" class="active nav-keep">Documentation</a>
+        <a href="index.html#playground" class="btn btn-primary btn-sm">Live Simulator</a>
       </nav>
     </div>
   </header>
@@ -27,8 +49,13 @@
       <input id="docs-search" class="docs-search" type="search" placeholder="Filter docs..." aria-label="Filter documentation" />
 
       <div class="sidebar-group">
+        <div class="sidebar-title">Getting Started</div>
+        <a class="sidebar-link active" href="#install">Installation</a>
+        <a class="sidebar-link" href="#overview">Overview</a>
+      </div>
+
+      <div class="sidebar-group">
         <div class="sidebar-title">Architecture</div>
-        <a class="sidebar-link active" href="#overview">Overview</a>
         <a class="sidebar-link" href="#mesh-requirements">GAMMA Service Mesh</a>
         <a class="sidebar-link" href="#db-redis-why">Why Env Injection for DB &amp; Redis</a>
         <a class="sidebar-link" href="#vs-mirrord">vs. mirrord Preview Envs</a>
@@ -50,10 +77,44 @@
 
     <main class="docs-content">
       <h1><code>klados</code> Documentation</h1>
-      <p style="color: var(--text-muted); font-size: 1.05rem;">
+      <p style="color: var(--ink-muted); font-size: 1.05rem;">
         Everything you need to run multi-service ephemeral preview environments on Kubernetes with
         Gateway API, GAMMA mesh routing, CloudNativePG branching, and ephemeral Redis.
       </p>
+
+      <!-- Installation -->
+      <section id="install" class="docs-section">
+        <h2>Installation</h2>
+        <p>
+          Install the <code>klados-operator</code> into any Kubernetes cluster (creates namespace <code>klados-system</code>, the <code>PreviewEnvironment</code> CRD, least-privilege RBAC, and controller Deployment):
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>Operator via kubectl (single manifest)</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>kubectl apply -f https://klados.io/install.yaml</pre>
+        </div>
+
+        <h3>Helm Chart</h3>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>Operator via Helm OCI registry</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>helm install klados oci://ghcr.io/spichen/charts/klados \
+  --namespace klados-system --create-namespace</pre>
+        </div>
+
+        <h3>Install the <code>klados</code> CLI</h3>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>CLI (macOS &amp; Linux — pass --operator to deploy both)</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>curl -fsSL https://klados.io/install.sh | sh</pre>
+        </div>
+      </section>
 
       <!-- Overview -->
       <section id="overview" class="docs-section">

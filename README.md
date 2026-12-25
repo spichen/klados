@@ -19,7 +19,27 @@ Open-source Kubernetes Operator (`klados-operator`) and developer/agent CLI (`kl
 - **Safe Redis isolation:** Supports `mode: ephemeral` (dedicated `redis:7-alpine` pod per preview for BullMQ, Streams & Pub/Sub) and `mode: logical-db` (optimistic-locking `ConfigMap` leases + `FLUSHDB` on teardown).
 - **Built for AI coding agents:** `klados up --wait --json` deploys, waits until `Ready`, and returns the preview URL, routing header, ready-to-run `curl` command, and DB/Redis status in one call.
 
-## Quickstart (Local `kind` Cluster)
+## Installation
+
+### 1. Install `klados-operator` in your Kubernetes cluster
+
+```bash
+# Single-file manifest (namespace klados-system, CRD, RBAC, Deployment)
+kubectl apply -f https://klados.io/install.yaml
+
+# Or with Helm
+helm install klados oci://ghcr.io/spichen/charts/klados \
+  --namespace klados-system --create-namespace
+```
+
+### 2. Install the `klados` CLI
+
+```bash
+# Installs the klados CLI (pass --operator to also deploy the operator)
+curl -fsSL https://klados.io/install.sh | sh
+```
+
+## Local Development (`kind` Cluster)
 
 ```bash
 # Build operator and CLI binaries

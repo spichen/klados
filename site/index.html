@@ -3,339 +3,704 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>klados — Ephemeral Kubernetes Preview Environments</title>
-  <meta name="description" content="Open-source Kubernetes Operator and CLI for multi-service preview environments with Gateway API GAMMA mesh, CloudNativePG Postgres branching, and ephemeral Redis pods." />
+  <title>klados — Branch your staging cluster, never clone it</title>
+  <meta name="description" content="Open-source Kubernetes preview environments. Swap only the services you changed—with isolated Postgres branches and clean Redis—right inside your staging cluster." />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <header class="nav">
     <div class="container nav-inner">
-      <a class="brand" href="index.html">
-        <span class="brand-mark">k/</span>
+      <a class="brand" href="index.html" aria-label="Klados home">
+        <svg class="brand-mark-svg" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect width="64" height="64" rx="16" fill="#FAF7F2"/>
+          <rect x="2" y="2" width="60" height="60" rx="14" stroke="#141923" stroke-width="2.6"/>
+          <path d="M18 26 C11 23 8 18 7 15 M11 21 L12 15 M15 24 L14 18" stroke="#EE4F3E" stroke-width="3.2" stroke-linecap="round"/>
+          <path d="M16 33 C9 33 6 31 4 29 M10 32 L8 27" stroke="#EE4F3E" stroke-width="3.2" stroke-linecap="round"/>
+          <path d="M18 40 C12 42 9 45 8 48 M13 42 L11 47" stroke="#EE4F3E" stroke-width="3.2" stroke-linecap="round"/>
+          <path d="M46 26 C53 23 56 18 57 15 M53 21 L52 15 M49 24 L50 18" stroke="#EE4F3E" stroke-width="3.2" stroke-linecap="round"/>
+          <path d="M48 33 C55 33 58 31 60 29 M54 32 L56 27" stroke="#EE4F3E" stroke-width="3.2" stroke-linecap="round"/>
+          <path d="M46 40 C52 42 55 45 56 48 M51 42 L53 47" stroke="#EE4F3E" stroke-width="3.2" stroke-linecap="round"/>
+          <ellipse cx="32" cy="34" rx="16" ry="13.5" fill="#FFFDF9" stroke="#141923" stroke-width="2.8"/>
+          <circle cx="32" cy="24.5" r="2.2" fill="#0D9468"/>
+          <circle cx="25.5" cy="33" r="2.6" fill="#141923"/>
+          <circle cx="38.5" cy="33" r="2.6" fill="#141923"/>
+          <circle cx="26.3" cy="32.1" r="0.9" fill="#FFFFFF"/>
+          <circle cx="39.3" cy="32.1" r="0.9" fill="#FFFFFF"/>
+          <ellipse cx="21.5" cy="37" rx="2.4" ry="1.4" fill="#FFBFB6"/>
+          <ellipse cx="42.5" cy="37" rx="2.4" ry="1.4" fill="#FFBFB6"/>
+          <path d="M27.5 38.8 Q32 42.5 36.5 38.8" stroke="#141923" stroke-width="2.4" stroke-linecap="round"/>
+        </svg>
         <span>klados</span>
       </a>
-      <nav class="nav-links">
-        <a href="#architecture">Architecture</a>
-        <a href="#features">Features</a>
-        <a href="#comparison">vs. mirrord</a>
-        <a href="#quickstart">Quickstart</a>
-        <a href="docs.html" class="btn btn-secondary btn-sm">Documentation</a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#playground">How it works</a>
+        <a href="#why">Why Klados</a>
+        <a href="docs.html" class="nav-keep">Docs</a>
+        <a href="https://github.com/spichen/klados" target="_blank" rel="noopener noreferrer" class="nav-gh">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.1.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.05 1.53 1.05.9 1.57 2.36 1.12 2.94.85.09-.67.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.27 2.75 1.05A9.38 9.38 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.32 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.6.69.49A10.02 10.02 0 0 0 22 12.26C22 6.58 17.52 2 12 2Z"/>
+          </svg>
+          GitHub
+        </a>
+        <a href="#install" class="btn btn-primary btn-sm">Install</a>
       </nav>
     </div>
   </header>
 
   <main>
+    <!-- ====================================================================
+         HERO: Asymmetric Editorial + Living Klados Axolotl Mascot
+         ==================================================================== -->
     <section class="hero">
-      <div class="container">
-        <span class="badge">v1alpha1 · Gateway API + GAMMA · CloudNativePG · Ephemeral Redis</span>
-        <h1>Ephemeral Kubernetes Previews.<br /><span>Zero Duplicate Namespaces.</span></h1>
-        <p class="lead">
-          Swap only the services changed in a PR or AI agent loop inside your shared staging cluster—backed by
-          <strong>GAMMA east-west routing</strong>, sub-second <strong>CNPG Postgres branching</strong>, and
-          <strong>ephemeral Redis pods</strong> for BullMQ, Streams, and Pub/Sub.
-        </p>
-        <div class="hero-actions">
-          <a href="docs.html" class="btn btn-primary">Read the Docs</a>
-          <a href="#quickstart" class="btn btn-secondary">Quickstart</a>
-          <a href="docs.html#zero-code" class="btn btn-secondary">Zero-Code Integration</a>
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="eyebrow">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            <span>Open-source Kubernetes operator</span>
+          </div>
+
+          <h1>
+            Branch staging.<br />
+            <span class="hero-accent">
+              Never clone it.
+              <svg viewBox="0 0 320 16" fill="none" preserveAspectRatio="none" aria-hidden="true">
+                <path d="M4 11 C88 3, 212 2, 316 10" stroke="#EE4F3E" stroke-width="5" stroke-linecap="round"/>
+              </svg>
+            </span>
+          </h1>
+
+          <p class="hero-lead">
+            Spin up isolated preview environments in seconds. Klados swaps only the services you changed—complete with branched Postgres and clean Redis—right inside your existing cluster.
+          </p>
+
+          <div class="hero-cmd" data-copy-text="klados up pr-42 -s api --wait --json">
+            <span class="hero-cmd-prompt">$</span>
+            <code>klados up pr-42 -s api --wait --json</code>
+            <button type="button" class="copy-inline">Copy</button>
+          </div>
+
+          <div class="hero-actions">
+            <a href="#playground" class="btn btn-coral">Try the live simulator</a>
+            <a href="docs.html" class="btn btn-secondary">Read the docs</a>
+          </div>
+
+          <div class="hero-facts">
+            <span>
+              <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5l3.5 3.5 7.5-8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Standard Gateway API
+            </span>
+            <span>
+              <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5l3.5 3.5 7.5-8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Zero agents on live pods
+            </span>
+            <span>
+              <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5l3.5 3.5 7.5-8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Auto-prunes on merge
+            </span>
+          </div>
         </div>
 
-        <div class="terminal" style="max-width: 880px; margin: 0 auto;">
-          <div class="terminal-bar">
-            <div class="terminal-dots"><span></span><span></span><span></span></div>
-            <span>klados up mr-42 --wait --json</span>
-            <button class="copy-btn" type="button">Copy</button>
-          </div>
-          <pre>$ klados up mr-42 -n staging \
-    --swap api-service=registry.gitlab.com/org/api:mr-42,route=api-service-route \
-    --swap billing-service=registry.gitlab.com/org/billing:mr-42,mesh=true \
-    --swap worker-service=registry.gitlab.com/org/worker:mr-42 \
-    --base-domain staging.example.com \
-    --pg-cluster staging-pg --pg-mode pg18-reflink --pg-template-db staging_template \
-    --redis-mode ephemeral --wait --json
+        <!-- Custom Hand-Crafted Editorial Axolotl Mascot -->
+        <div class="hero-art">
+          <svg id="klados-mascot" class="mascot-svg" viewBox="0 0 520 460" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Klad the Klados Axolotl mascot grafting a jade preview pod onto a staging cluster branch">
+            <!-- Soft studio backdrop circle -->
+            <circle cx="268" cy="222" r="186" fill="#F1E9DC"/>
+            <circle cx="268" cy="222" r="186" stroke="#DFD4C2" stroke-width="1.5" stroke-dasharray="6 8"/>
 
-{
-  "name": "mr-42",
-  "phase": "Ready",
-  "previewUrl": "https://api-service-mr-42.staging.example.com",
-  "routingHeader": "x-preview-id: mr-42",
-  "curlExample": "curl -H 'x-preview-id: mr-42' https://api-service-mr-42.staging.example.com",
-  "postgresDatabase": "prev_mr_42",
-  "redisService": "redis-prev-mr-42",
-  "expiresAt": "2026-12-26T14:00:00Z"
-}</pre>
+            <!-- Subtle decorative architectural stars -->
+            <g transform="translate(68 96)">
+              <g class="mascot-spark">
+                <path d="M0 -10 L2.4 -2.4 L10 0 L2.4 2.4 L0 10 L-2.4 2.4 L-10 0 L-2.4 -2.4 Z" fill="#EE4F3E"/>
+              </g>
+            </g>
+            <g transform="translate(468 158)">
+              <g class="mascot-spark" style="animation-delay: 1.1s">
+                <path d="M0 -8 L2 -2 L8 0 L2 2 L0 8 L-2 2 L-8 0 L-2 -2 Z" fill="#0D9468"/>
+              </g>
+            </g>
+            <circle cx="464" cy="296" r="4" fill="#E29D26"/>
+            <circle cx="76" cy="304" r="3.5" fill="#141923" opacity="0.22"/>
+
+            <!-- STAGING TRUNK RAIL (Bottom architectural conduit) -->
+            <g id="hero-trunk">
+              <!-- Ground shadow -->
+              <ellipse cx="264" cy="402" rx="200" ry="14" fill="#141923" opacity="0.09"/>
+              <!-- Main staging pipe -->
+              <rect x="38" y="362" width="446" height="22" rx="11" fill="#141923"/>
+              <path d="M52 369 H470" stroke="#3B4559" stroke-width="2.5" stroke-linecap="round"/>
+
+              <!-- Shared baseline nodes on trunk -->
+              <g transform="translate(88 373)">
+                <circle r="13" fill="#FAF7F2" stroke="#141923" stroke-width="2.8"/>
+                <circle r="4.5" fill="#5A6475"/>
+              </g>
+              <g transform="translate(166 373)">
+                <circle r="13" fill="#FAF7F2" stroke="#141923" stroke-width="2.8"/>
+                <circle r="4.5" fill="#5A6475"/>
+              </g>
+              <!-- Active branch junction node -->
+              <g transform="translate(336 373)">
+                <circle r="15" fill="#0D9468" stroke="#141923" stroke-width="2.8"/>
+                <circle r="5" fill="#FAF7F2"/>
+              </g>
+              <g transform="translate(438 373)">
+                <circle r="13" fill="#FAF7F2" stroke="#141923" stroke-width="2.8"/>
+                <circle r="4.5" fill="#5A6475"/>
+              </g>
+
+              <!-- Minimal crisp trunk labels -->
+              <text x="88" y="406" text-anchor="middle" fill="#5A6475" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">auth</text>
+              <text x="166" y="406" text-anchor="middle" fill="#5A6475" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">web</text>
+              <text x="336" y="406" text-anchor="middle" fill="#0D9468" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700">pr-42 branch</text>
+              <text x="438" y="406" text-anchor="middle" fill="#5A6475" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">staging</text>
+            </g>
+
+            <!-- SPROUTED JADE BRANCH FROM TRUNK -->
+            <path d="M336 358 C340 318, 398 308, 424 260" stroke="#141923" stroke-width="11" stroke-linecap="round" fill="none"/>
+            <path d="M336 358 C340 318, 398 308, 424 260" stroke="#0D9468" stroke-width="5.5" stroke-linecap="round" fill="none"/>
+            <!-- Small offshoot leaf/DB sub-twig -->
+            <path d="M376 312 C406 314, 434 306, 452 288" stroke="#141923" stroke-width="6.5" stroke-linecap="round" fill="none"/>
+            <path d="M376 312 C406 314, 434 306, 452 288" stroke="#2DD4A0" stroke-width="2.8" stroke-linecap="round" fill="none"/>
+
+            <!-- ==========================================================
+                 KLAD — THE KLADOS AXOLOTL MASCOT
+                 ========================================================== -->
+            <g id="klad-character" transform="translate(-26 0)">
+              <!-- Coral dorsal fin cleanly tucked behind sweeping tail -->
+              <path d="M90 250 C74 234, 84 202, 112 204 C132 206, 146 226, 152 252 L112 268 Z" fill="#EE4F3E" stroke="#141923" stroke-width="2.8" stroke-linejoin="round"/>
+              <path d="M98 224 C108 219, 120 222, 128 231" stroke="#FF9B8F" stroke-width="2" stroke-linecap="round"/>
+              <!-- Sweeping playful tail -->
+              <path d="M180 320 C118 336, 82 304, 88 256 C92 222, 122 220, 134 244 C142 262, 138 288, 178 294 Z" fill="#FFF8F0" stroke="#141923" stroke-width="3.2" stroke-linejoin="round"/>
+
+              <!-- Plump friendly torso seated near the trunk -->
+              <path d="M174 252 C158 294, 162 350, 200 364 C236 376, 286 372, 306 344 C324 318, 316 270, 294 244 Z" fill="#FFFBF5" stroke="#141923" stroke-width="3.2" stroke-linejoin="round"/>
+              <!-- Soft belly patch -->
+              <ellipse cx="238" cy="316" rx="38" ry="34" fill="#F6EBDD"/>
+              <!-- Little seated feet resting on staging trunk -->
+              <ellipse cx="198" cy="364" rx="18" ry="11" fill="#FFFBF5" stroke="#141923" stroke-width="3"/>
+              <ellipse cx="272" cy="364" rx="18" ry="11" fill="#FFFBF5" stroke="#141923" stroke-width="3"/>
+
+              <!-- Left little paw resting happily on belly/hip -->
+              <path d="M178 282 C154 294, 152 318, 174 322 C188 324, 198 310, 194 294" fill="#FFFBF5" stroke="#141923" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+
+              <!-- Right arm reaching out joyfully toward the Jade Pod! -->
+              <path d="M294 274 C330 274, 356 262, 384 244 C394 237, 404 248, 394 258 C372 280, 336 294, 294 294" fill="#FFFBF5" stroke="#141923" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+              <!-- LEFT BRANCHED FRONDS (KLADOS GILLS) -->
+              <g class="gill-left">
+                <!-- Upper branch gill -->
+                <path d="M172 162 C132 144, 108 118, 98 98" stroke="#141923" stroke-width="10" stroke-linecap="round"/>
+                <path d="M172 162 C132 144, 108 118, 98 98" stroke="#EE4F3E" stroke-width="5.5" stroke-linecap="round"/>
+                <path d="M142 145 L146 118 M124 130 L124 104 M112 118 L92 118 M136 141 L114 146" stroke="#EE4F3E" stroke-width="4.5" stroke-linecap="round"/>
+                <!-- Middle branch gill -->
+                <path d="M162 192 C118 190, 88 180, 68 168" stroke="#141923" stroke-width="10.5" stroke-linecap="round"/>
+                <path d="M162 192 C118 190, 88 180, 68 168" stroke="#EE4F3E" stroke-width="6" stroke-linecap="round"/>
+                <path d="M132 188 L124 166 M106 183 L96 160 M122 188 L108 206 M94 180 L76 192" stroke="#EE4F3E" stroke-width="4.5" stroke-linecap="round"/>
+                <!-- Lower branch gill -->
+                <path d="M168 220 C130 228, 108 242, 98 256" stroke="#141923" stroke-width="9.5" stroke-linecap="round"/>
+                <path d="M168 220 C130 228, 108 242, 98 256" stroke="#EE4F3E" stroke-width="5.2" stroke-linecap="round"/>
+                <path d="M140 228 L128 214 M118 238 L104 232 M132 234 L132 252" stroke="#EE4F3E" stroke-width="4.2" stroke-linecap="round"/>
+              </g>
+
+              <!-- RIGHT BRANCHED FRONDS (KLADOS GILLS) -->
+              <g class="gill-right">
+                <!-- Upper branch gill -->
+                <path d="M332 162 C366 144, 388 118, 398 98" stroke="#141923" stroke-width="10" stroke-linecap="round"/>
+                <path d="M332 162 C366 144, 388 118, 398 98" stroke="#EE4F3E" stroke-width="5.5" stroke-linecap="round"/>
+                <path d="M358 145 L354 118 M374 130 L374 104 M386 118 L404 118 M364 141 L384 146" stroke="#EE4F3E" stroke-width="4.5" stroke-linecap="round"/>
+                <!-- Middle branch gill -->
+                <path d="M340 192 C378 190, 404 180, 420 168" stroke="#141923" stroke-width="10.5" stroke-linecap="round"/>
+                <path d="M340 192 C378 190, 404 180, 420 168" stroke="#EE4F3E" stroke-width="6" stroke-linecap="round"/>
+                <path d="M368 188 L376 166 M390 183 L398 162 M376 188 L388 204" stroke="#EE4F3E" stroke-width="4.5" stroke-linecap="round"/>
+                <!-- Lower branch gill (kept neatly clear of the jade branch) -->
+                <path d="M334 218 C360 222, 376 226, 388 232" stroke="#141923" stroke-width="9" stroke-linecap="round"/>
+                <path d="M334 218 C360 222, 376 226, 388 232" stroke="#EE4F3E" stroke-width="5" stroke-linecap="round"/>
+                <path d="M356 222 L368 210 M372 227 L384 220" stroke="#EE4F3E" stroke-width="4" stroke-linecap="round"/>
+              </g>
+
+              <!-- AXOLOTL HEAD -->
+              <ellipse cx="252" cy="196" rx="92" ry="72" fill="#FFFDF9" stroke="#141923" stroke-width="3.4"/>
+              <!-- Subtle warm under-chin shading -->
+              <path d="M174 224 C202 254, 302 254, 330 224 C306 262, 198 262, 174 224 Z" fill="#F2E6D8"/>
+
+              <!-- ENGINEER GOGGLES PUSHED UP ON FOREHEAD -->
+              <g id="klad-goggles" transform="translate(252 134) rotate(-3)">
+                <!-- Strap -->
+                <path d="M-76 14 C-56 -2, 56 -2, 76 14" stroke="#141923" stroke-width="8" stroke-linecap="round" fill="none"/>
+                <!-- Bridge -->
+                <rect x="-10" y="-4" width="20" height="8" rx="3" fill="#141923"/>
+                <!-- Left brass goggle lens -->
+                <circle cx="-30" cy="0" r="24" fill="#E29D26" stroke="#141923" stroke-width="3.2"/>
+                <circle cx="-30" cy="0" r="16.5" fill="#D8F3EC" stroke="#141923" stroke-width="2.4"/>
+                <path d="M-40 -5 L-28 -13 M-37 4 L-20 -7" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" opacity="0.85"/>
+                <!-- Right brass goggle lens -->
+                <circle cx="30" cy="0" r="24" fill="#E29D26" stroke="#141923" stroke-width="3.2"/>
+                <circle cx="30" cy="0" r="16.5" fill="#D8F3EC" stroke="#141923" stroke-width="2.4"/>
+                <path d="M20 -5 L32 -13 M23 4 L40 -7" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" opacity="0.85"/>
+              </g>
+
+              <!-- CHEEK BLUSHES -->
+              <ellipse cx="192" cy="222" rx="15" ry="9" fill="#FFBFB6" opacity="0.85"/>
+              <ellipse cx="312" cy="222" rx="15" ry="9" fill="#FFBFB6" opacity="0.85"/>
+
+              <!-- EXPRESSIVE EYES (Pupils subtly track cursor via JS) -->
+              <g id="klad-eyes">
+                <circle cx="212" cy="198" r="14.5" fill="#141923"/>
+                <circle cx="292" cy="198" r="14.5" fill="#141923"/>
+                <g id="klad-pupils">
+                  <circle cx="216.5" cy="193" r="5" fill="#FFFFFF"/>
+                  <circle cx="207.5" cy="203.5" r="2.2" fill="#FFFFFF" opacity="0.8"/>
+                  <circle cx="296.5" cy="193" r="5" fill="#FFFFFF"/>
+                  <circle cx="287.5" cy="203.5" r="2.2" fill="#FFFFFF" opacity="0.8"/>
+                </g>
+                <!-- Natural periodic blink lids -->
+                <g class="mascot-eye-lid">
+                  <rect x="195" y="182" width="34" height="32" rx="16" fill="#FFFDF9"/>
+                  <path d="M198 200 Q212 191 226 200" stroke="#141923" stroke-width="3.2" stroke-linecap="round" fill="none"/>
+                  <rect x="275" y="182" width="34" height="32" rx="16" fill="#FFFDF9"/>
+                  <path d="M278 200 Q292 191 306 200" stroke="#141923" stroke-width="3.2" stroke-linecap="round" fill="none"/>
+                </g>
+              </g>
+
+              <!-- WARM CHEERFUL AXOLOTL SMILE -->
+              <path d="M226 226 Q252 246 278 226" stroke="#141923" stroke-width="3.6" stroke-linecap="round" fill="none"/>
+              <path d="M223 224 Q226 229 229 225" stroke="#141923" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+              <path d="M275 225 Q278 229 281 224" stroke="#141923" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+            </g>
+
+            <!-- Floating Jade Preview Pod Cube grafted onto the branch (outer translate + inner animation) -->
+            <g transform="translate(426 238)">
+              <g class="mascot-float">
+                <polygon points="0,-30 28,-15 0,0 -28,-15" fill="#4ADE80" stroke="#141923" stroke-width="2.8" stroke-linejoin="round"/>
+                <polygon points="-28,-15 0,0 0,30 -28,15" fill="#0D9468" stroke="#141923" stroke-width="2.8" stroke-linejoin="round"/>
+                <polygon points="28,-15 0,0 0,30 28,15" fill="#097551" stroke="#141923" stroke-width="2.8" stroke-linejoin="round"/>
+                <path d="M-13 -15 L0 -22 L13 -15" stroke="#ECFDF5" stroke-width="2" stroke-linecap="round" fill="none" opacity="0.8"/>
+                <circle cx="14" cy="7" r="3.2" fill="#FDE047"/>
+              </g>
+            </g>
+
+            <!-- Crisp preview URL status pill floating cleanly above right (zero overlap) -->
+            <g transform="translate(360 58)">
+              <rect x="0" y="0" width="136" height="32" rx="16" fill="#141923"/>
+              <circle cx="17" cy="16" r="4.2" fill="#2DD4A0"/>
+              <text x="29" y="20" fill="#FAF7F2" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600">pr-42 · 4.2s</text>
+            </g>
+          </svg>
+          <div class="mascot-caption">
+            <span>Meet <strong>Klad</strong></span>
+            <span>·</span>
+            <span>κλάδος (Greek: <em>branch</em>)</span>
+          </div>
         </div>
       </div>
     </section>
 
-    <section id="architecture" class="section">
+    <!-- ====================================================================
+         SECTION 2: INTERACTIVE LIVE CLUSTER BRANCH SIMULATOR
+         ==================================================================== -->
+    <section id="playground" class="stage-band">
       <div class="container">
-        <div class="section-header">
-          <h2>Multi-Hop Architecture</h2>
-          <p>
-            North-south traffic enters via standard Gateway API <code>HTTPRoute</code>. East-west calls between
-            swapped services route transparently through GAMMA mesh <code>HTTPRoute</code>s—while unchanged services
-            stay shared and every preview pod gets isolated Postgres &amp; Redis.
-          </p>
+        <div class="stage-header">
+          <div>
+            <div class="stage-kicker">Interactive Simulator</div>
+            <h2>Watch a branch come alive.</h2>
+            <p>Toggle which services your pull request changes, then fire a request. Everything untouched stays shared on staging.</p>
+          </div>
         </div>
 
-        <div class="diagram-box">
-          <svg viewBox="0 0 960 390" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="klados multi-service architecture diagram">
-            <defs>
-              <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
-              </marker>
-              <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981" />
-              </marker>
-              <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
-              </marker>
-            </defs>
+        <div class="sim-shell" id="branch-sim">
+          <!-- Controls Bar -->
+          <div class="sim-controls">
+            <div class="sim-group" role="group" aria-label="Services swapped in PR 42">
+              <span class="sim-label">PR #42 swaps:</span>
+              <button type="button" class="svc-chip" data-svc="api" aria-pressed="true">
+                <span class="svc-chip-dot"></span>api
+              </button>
+              <button type="button" class="svc-chip" data-svc="billing" aria-pressed="true">
+                <span class="svc-chip-dot"></span>billing
+              </button>
+              <button type="button" class="svc-chip" data-svc="worker" aria-pressed="false">
+                <span class="svc-chip-dot"></span>worker
+              </button>
+            </div>
 
-            <!-- Client -->
-            <rect x="20" y="135" width="160" height="76" rx="10" fill="#121826" stroke="#38bdf8" stroke-width="1.5" />
-            <text x="100" y="166" fill="#f8fafc" font-size="13" font-weight="700" text-anchor="middle" font-family="sans-serif">Client / AI Agent</text>
-            <text x="100" y="188" fill="#38bdf8" font-size="11" text-anchor="middle" font-family="monospace">x-preview-id: mr-42</text>
+            <div class="sim-group">
+              <div class="sim-mode-toggle" role="group" aria-label="Request target">
+                <button type="button" class="mode-btn" data-mode="staging">Staging</button>
+                <button type="button" class="mode-btn active" data-mode="preview">PR #42</button>
+              </div>
+              <button type="button" class="sim-action-btn sim-send" id="sim-send-btn">Send request ↗</button>
+              <button type="button" class="sim-action-btn sim-prune" id="sim-prune-btn">Merge &amp; prune</button>
+            </div>
+          </div>
 
-            <!-- North-South Gateway -->
-            <rect x="225" y="135" width="175" height="76" rx="10" fill="#121826" stroke="#475569" stroke-width="1.5" />
-            <text x="312" y="165" fill="#f8fafc" font-size="13" font-weight="700" text-anchor="middle" font-family="sans-serif">North-South Gateway</text>
-            <text x="312" y="186" fill="#94a3b8" font-size="11" text-anchor="middle" font-family="monospace">HTTPRoute (header/host)</text>
+          <!-- Interactive Cluster Canvas -->
+          <div class="sim-canvas-wrap">
+            <svg class="sim-svg" viewBox="0 0 980 340" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Interactive Klados request routing simulator">
+              <defs>
+                <filter id="glow-jade" x="-50%" y="-50%" width="200%" height="200%">
+                  <feGaussianBlur stdDeviation="4" result="blur"/>
+                  <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+                </filter>
+                <filter id="glow-coral" x="-50%" y="-50%" width="200%" height="200%">
+                  <feGaussianBlur stdDeviation="4" result="blur"/>
+                  <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+                </filter>
+              </defs>
 
-            <!-- api-mr-42 -->
-            <rect x="455" y="42" width="185" height="68" rx="10" fill="#0d2620" stroke="#10b981" stroke-width="1.5" />
-            <text x="547" y="70" fill="#34d399" font-size="13" font-weight="700" text-anchor="middle" font-family="monospace">api-service-mr-42</text>
-            <text x="547" y="90" fill="#94a3b8" font-size="11" text-anchor="middle" font-family="sans-serif">Preview Pod (1 replica)</text>
+              <!-- Region Backgrounds -->
+              <rect x="278" y="18" width="684" height="122" rx="14" fill="rgba(255,255,255,0.025)" stroke="rgba(255,255,255,0.09)" stroke-dasharray="5 5"/>
+              <text x="294" y="40" fill="#7F8CA3" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">SHARED STAGING CLUSTER (UNTOUCHED)</text>
 
-            <!-- baseline api -->
-            <rect x="455" y="258" width="185" height="58" rx="10" fill="#121826" stroke="#334155" stroke-dasharray="4 4" />
-            <text x="547" y="284" fill="#94a3b8" font-size="12" font-weight="600" text-anchor="middle" font-family="monospace">api-service (baseline)</text>
-            <text x="547" y="302" fill="#64748b" font-size="10.5" text-anchor="middle" font-family="sans-serif">Default staging traffic</text>
+              <g id="sim-branch-zone">
+                <rect x="278" y="168" width="684" height="152" rx="14" fill="rgba(45,212,160,0.045)" stroke="rgba(45,212,160,0.34)"/>
+                <text x="294" y="191" fill="#2DD4A0" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700">KLADOS BRANCH · pr-42</text>
+              </g>
 
-            <!-- GAMMA Mesh Route -->
-            <rect x="455" y="148" width="185" height="68" rx="10" fill="#151b2e" stroke="#a78bfa" stroke-width="1.5" />
-            <text x="547" y="175" fill="#c4b5fd" font-size="12.5" font-weight="700" text-anchor="middle" font-family="sans-serif">GAMMA Mesh HTTPRoute</text>
-            <text x="547" y="196" fill="#94a3b8" font-size="10.5" text-anchor="middle" font-family="monospace">parentRef: Service/billing</text>
+              <!-- STATIC ROUTING WIRES -->
+              <!-- Client -> Gateway -->
+              <path id="wire-client-gw" class="sim-wire" d="M 118 156 L 164 156" stroke="#475569" stroke-width="2.2"/>
 
-            <!-- billing-mr-42 -->
-            <rect x="705" y="42" width="230" height="68" rx="10" fill="#0d2620" stroke="#10b981" stroke-width="1.5" />
-            <text x="820" y="70" fill="#34d399" font-size="13" font-weight="700" text-anchor="middle" font-family="monospace">billing-service-mr-42</text>
-            <text x="820" y="90" fill="#94a3b8" font-size="11" text-anchor="middle" font-family="sans-serif">East-West Mesh Target</text>
+              <!-- Gateway -> api (staging) -->
+              <path id="wire-gw-api-base" class="sim-wire" d="M 250 144 C 272 144, 272 90, 304 90" stroke="#475569" stroke-width="2"/>
+              <!-- Gateway -> api (pr-42) -->
+              <path id="wire-gw-api-prev" class="sim-wire" d="M 250 168 C 272 168, 272 242, 304 242" stroke="#2DD4A0" stroke-width="2.2"/>
 
-            <!-- worker-mr-42 -->
-            <rect x="705" y="138" width="230" height="64" rx="10" fill="#0d2620" stroke="#10b981" stroke-width="1.5" />
-            <text x="820" y="164" fill="#34d399" font-size="13" font-weight="700" text-anchor="middle" font-family="monospace">worker-service-mr-42</text>
-            <text x="820" y="184" fill="#94a3b8" font-size="11" text-anchor="middle" font-family="sans-serif">BullMQ / Streams Consumer</text>
+              <!-- api (base) -> billing (base) -->
+              <path id="wire-api-bill-base" class="sim-wire" d="M 436 90 L 478 90" stroke="#475569" stroke-width="1.8"/>
+              <!-- api (prev) -> billing (prev) -->
+              <path id="wire-api-bill-prev" class="sim-wire" d="M 436 242 L 478 242" stroke="#2DD4A0" stroke-width="2.2"/>
+              <!-- api (prev) -> billing (base) fallback -->
+              <path id="wire-api-prev-bill-base" class="sim-wire" d="M 436 230 C 458 230, 458 102, 478 102" stroke="#475569" stroke-width="1.6" stroke-dasharray="4 4" opacity="0.4"/>
+              <!-- api (base) -> billing (prev) cross -->
+              <path id="wire-api-base-bill-prev" class="sim-wire" d="M 436 102 C 458 102, 458 230, 478 230" stroke="#2DD4A0" stroke-width="1.8" stroke-dasharray="4 4" opacity="0.4"/>
 
-            <!-- Isolated State -->
-            <rect x="705" y="244" width="230" height="54" rx="10" fill="#0d1e2b" stroke="#38bdf8" stroke-width="1.5" />
-            <text x="820" y="268" fill="#38bdf8" font-size="12" font-weight="700" text-anchor="middle" font-family="monospace">CNPG Branch: prev_mr_42</text>
-            <text x="820" y="286" fill="#94a3b8" font-size="10.5" text-anchor="middle" font-family="sans-serif">DATABASE_URL (pg18-reflink / snapshot)</text>
+              <!-- billing (base) -> auth (shared) -->
+              <path id="wire-bill-base-auth" class="sim-wire" d="M 616 90 L 658 90" stroke="#475569" stroke-width="1.8"/>
+              <!-- billing (prev) -> auth (shared!) -->
+              <path id="wire-bill-prev-auth" class="sim-wire" d="M 616 232 C 638 232, 638 102, 658 102" stroke="#FF6252" stroke-width="2" stroke-dasharray="5 4"/>
 
-            <rect x="705" y="314" width="230" height="54" rx="10" fill="#231a12" stroke="#f59e0b" stroke-width="1.5" />
-            <text x="820" y="338" fill="#fbbf24" font-size="12" font-weight="700" text-anchor="middle" font-family="monospace">Redis: redis-prev-mr-42</text>
-            <text x="820" y="356" fill="#94a3b8" font-size="10.5" text-anchor="middle" font-family="sans-serif">REDIS_URL (ephemeral pod)</text>
+              <!-- auth -> staging DB -->
+              <path id="wire-auth-db-base" class="sim-wire" d="M 776 90 L 814 90" stroke="#475569" stroke-width="1.8"/>
+              <!-- billing (prev) -> branched DB & Redis -->
+              <path id="wire-prev-state" class="sim-wire" d="M 616 250 C 696 250, 746 250, 814 242" stroke="#2DD4A0" stroke-width="2"/>
+              <!-- worker (prev) -> Redis -->
+              <path id="wire-worker-redis" class="sim-wire" d="M 776 282 L 814 282" stroke="#FBBF24" stroke-width="1.8" stroke-dasharray="4 3"/>
 
-            <!-- Arrows -->
-            <line x1="180" y1="173" x2="223" y2="173" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-cyan)" />
-            <path d="M 400 156 C 425 156, 425 76, 453 76" stroke="#10b981" stroke-width="2" marker-end="url(#arrow-green)" />
-            <path d="M 400 190 C 425 190, 425 287, 453 287" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#arrow)" />
-            <line x1="547" y1="110" x2="547" y2="146" stroke="#10b981" stroke-width="2" marker-end="url(#arrow-green)" />
-            <path d="M 640 175 C 672 175, 672 76, 703 76" stroke="#10b981" stroke-width="2" marker-end="url(#arrow-green)" />
-            <path d="M 640 88 C 675 88, 668 271, 703 271" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="3 3" marker-end="url(#arrow-cyan)" />
-            <line x1="820" y1="202" x2="820" y2="242" stroke="#38bdf8" stroke-width="1.5" marker-end="url(#arrow-cyan)" />
-            <line x1="820" y1="298" x2="820" y2="312" stroke="#64748b" stroke-width="1.2" />
+              <!-- CLIENT NODE -->
+              <g id="node-client" class="sim-node" transform="translate(18 122)">
+                <rect width="100" height="68" rx="12" fill="#1D2536" stroke="#FF6252" stroke-width="1.8"/>
+                <text x="50" y="29" text-anchor="middle" fill="#F4F0E8" font-family="Plus Jakarta Sans, sans-serif" font-size="13" font-weight="700">Request</text>
+                <text id="client-hdr-label" x="50" y="49" text-anchor="middle" fill="#FF8E82" font-family="JetBrains Mono, monospace" font-size="10.5">pr-42</text>
+              </g>
+
+              <!-- GATEWAY NODE -->
+              <g id="node-gw" class="sim-node" transform="translate(164 122)">
+                <rect width="86" height="68" rx="12" fill="#1D2536" stroke="#64748B" stroke-width="1.6"/>
+                <text x="43" y="31" text-anchor="middle" fill="#F4F0E8" font-family="Plus Jakarta Sans, sans-serif" font-size="12.5" font-weight="700">Gateway</text>
+                <text x="43" y="49" text-anchor="middle" fill="#98A3B6" font-family="JetBrains Mono, monospace" font-size="10">HTTPRoute</text>
+              </g>
+
+              <!-- SHARED STAGING ROW -->
+              <g id="node-api-base" class="sim-node" transform="translate(304 60)">
+                <rect width="132" height="60" rx="10" fill="#181F2E" stroke="#3B4559" stroke-width="1.5"/>
+                <text x="66" y="27" text-anchor="middle" fill="#E2E8F0" font-family="JetBrains Mono, monospace" font-size="12.5" font-weight="600">api</text>
+                <text x="66" y="45" text-anchor="middle" fill="#7F8CA3" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5">baseline pod</text>
+              </g>
+
+              <g id="node-billing-base" class="sim-node" transform="translate(478 60)">
+                <rect width="138" height="60" rx="10" fill="#181F2E" stroke="#3B4559" stroke-width="1.5"/>
+                <text x="69" y="27" text-anchor="middle" fill="#E2E8F0" font-family="JetBrains Mono, monospace" font-size="12.5" font-weight="600">billing</text>
+                <text x="69" y="45" text-anchor="middle" fill="#7F8CA3" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5">baseline pod</text>
+              </g>
+
+              <g id="node-auth-base" class="sim-node" transform="translate(658 60)">
+                <rect width="118" height="60" rx="10" fill="#181F2E" stroke="#64748B" stroke-width="1.5"/>
+                <text x="59" y="27" text-anchor="middle" fill="#F4F0E8" font-family="JetBrains Mono, monospace" font-size="12.5" font-weight="600">auth</text>
+                <text x="59" y="45" text-anchor="middle" fill="#98A3B6" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5">shared (untouched)</text>
+              </g>
+
+              <g id="node-db-base" class="sim-node" transform="translate(814 58)">
+                <rect width="132" height="64" rx="10" fill="#181F2E" stroke="#3B4559" stroke-width="1.5"/>
+                <text x="66" y="28" text-anchor="middle" fill="#CBD5E1" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600">staging-pg</text>
+                <text x="66" y="47" text-anchor="middle" fill="#7F8CA3" font-family="JetBrains Mono, monospace" font-size="10.5">+ staging-redis</text>
+              </g>
+
+              <!-- PREVIEW BRANCH ROW (PR #42) -->
+              <g id="node-api-prev" class="sim-node" transform="translate(304 212)">
+                <rect width="132" height="60" rx="10" fill="#0F2922" stroke="#2DD4A0" stroke-width="1.8"/>
+                <text x="66" y="27" text-anchor="middle" fill="#6EE7B7" font-family="JetBrains Mono, monospace" font-size="12" font-weight="700">api-pr-42</text>
+                <text x="66" y="45" text-anchor="middle" fill="#A7F3D0" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5">swapped preview</text>
+              </g>
+
+              <g id="node-billing-prev" class="sim-node" transform="translate(478 212)">
+                <rect width="138" height="60" rx="10" fill="#0F2922" stroke="#2DD4A0" stroke-width="1.8"/>
+                <text x="69" y="27" text-anchor="middle" fill="#6EE7B7" font-family="JetBrains Mono, monospace" font-size="12" font-weight="700">billing-pr-42</text>
+                <text x="69" y="45" text-anchor="middle" fill="#A7F3D0" font-family="Plus Jakarta Sans, sans-serif" font-size="10.5">swapped preview</text>
+              </g>
+
+              <g id="node-worker-prev" class="sim-node" transform="translate(658 256)">
+                <rect width="118" height="50" rx="10" fill="#0F2922" stroke="#2DD4A0" stroke-width="1.6"/>
+                <text x="59" y="22" text-anchor="middle" fill="#6EE7B7" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="700">worker-pr-42</text>
+                <text x="59" y="38" text-anchor="middle" fill="#A7F3D0" font-family="Plus Jakarta Sans, sans-serif" font-size="10">isolated queue</text>
+              </g>
+
+              <!-- Isolated Postgres + Redis State -->
+              <g id="node-db-prev" class="sim-node" transform="translate(814 204)">
+                <rect width="132" height="44" rx="9" fill="#0D2234" stroke="#38BDF8" stroke-width="1.6"/>
+                <text x="66" y="19" text-anchor="middle" fill="#7DD3FC" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700">pg: prev_pr_42</text>
+                <text x="66" y="34" text-anchor="middle" fill="#94A3B8" font-family="Plus Jakarta Sans, sans-serif" font-size="9.5">CoW Postgres branch</text>
+              </g>
+
+              <g id="node-redis-prev" class="sim-node" transform="translate(814 258)">
+                <rect width="132" height="44" rx="9" fill="#2A1F10" stroke="#FBBF24" stroke-width="1.6"/>
+                <text x="66" y="19" text-anchor="middle" fill="#FDE68A" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700">redis-pr-42</text>
+                <text x="66" y="34" text-anchor="middle" fill="#CBD5E1" font-family="Plus Jakarta Sans, sans-serif" font-size="9.5">clean ephemeral pod</text>
+              </g>
+
+              <!-- Animated Request Packet Dot -->
+              <circle id="sim-packet" cx="-30" cy="-30" r="7" fill="#2DD4A0" filter="url(#glow-jade)" opacity="0"/>
+            </svg>
+          </div>
+
+          <!-- Live Trace + Savings Telemetry -->
+          <div class="sim-footer">
+            <div class="sim-trace" id="sim-trace-output">
+              <span class="trace-pill trace-pill-coral">x-preview-id: pr-42</span>
+              <span>api-pr-42 → billing-pr-42 → auth (shared) → prev_pr_42</span>
+            </div>
+            <div class="sim-metrics">
+              <span>Swapped: <strong id="metric-swapped">2 / 5 services</strong></span>
+              <span>Compute saved: <strong id="metric-saved">60%</strong></span>
+              <span>Baseline touched: <strong>0 pods</strong></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         SECTION 3: THREE CRISP PILLARS (Editorial Typography)
+         ==================================================================== -->
+    <section id="why" class="section">
+      <div class="container">
+        <div class="section-kicker">Why Klados</div>
+        <h2 class="section-title">Everything a preview needs.<br />Nothing it doesn't.</h2>
+        <p class="section-sub">Built on standard Kubernetes primitives so platform teams stay in control and developers ship without waiting on staging.</p>
+
+        <div class="pillars-grid">
+          <article class="pillar">
+            <div class="pillar-num">01 <span></span> PARTIAL SWAPS</div>
+            <h3>Deploy only what changed.</h3>
+            <p>Swap one microservice or five inside a single preview. Unchanged services keep serving from baseline staging—no duplicated namespaces, no runaway cluster bills.</p>
+          </article>
+
+          <article class="pillar">
+            <div class="pillar-num">02 <span></span> REAL ISOLATED DATA</div>
+            <h3>Branched Postgres. Clean Redis.</h3>
+            <p>Every preview boots with a fast copy-on-write Postgres branch and its own clean Redis sandbox. Run schema migrations, background jobs, and destructive tests freely.</p>
+          </article>
+
+          <article class="pillar">
+            <div class="pillar-num">03 <span></span> ZERO HACKS</div>
+            <h3>Pure Kubernetes, no pod agents.</h3>
+            <p>Klados never injects privileged sidecars or socket interceptors into live staging pods. Routing uses standard Gateway API and cleans itself up automatically on expiry.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         SECTION 4: BUILT FOR HUMANS & AI CODING AGENTS + PRUNING VIGNETTE
+         ==================================================================== -->
+    <section class="section workflow-band">
+      <div class="container workflow-grid">
+        <div>
+          <div class="section-kicker">Developer &amp; Agent Experience</div>
+          <h2 class="section-title">One command from terminal, CI, or an AI agent.</h2>
+          <p class="section-sub">Deploy a preview, wait until healthy, and get back a live URL, routing header, and ready-to-run JSON in a single call.</p>
+
+          <ul class="check-list">
+            <li>
+              <span class="check-icon" aria-hidden="true">
+                <svg width="13" height="13" viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5l3.5 3.5 7.5-8" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+              <span><strong>Zero app code rewrites</strong> — maps directly to your existing database and Redis env vars.</span>
+            </li>
+            <li>
+              <span class="check-icon" aria-hidden="true">
+                <svg width="13" height="13" viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5l3.5 3.5 7.5-8" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+              <span><strong>Machine-readable output</strong> — coding agents can deploy, verify endpoints, stream logs, and tear down cleanly.</span>
+            </li>
+            <li>
+              <span class="check-icon" aria-hidden="true">
+                <svg width="13" height="13" viewBox="0 0 20 20" fill="none"><path d="M4.5 10.5l3.5 3.5 7.5-8" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+              <span><strong>Automatic TTL pruning</strong> — when a PR merges or expires, pods, routes, DB branches, and Redis vanish cleanly.</span>
+            </li>
+          </ul>
+
+          <!-- Playful Secondary Axolotl Pruning Vignette -->
+          <svg class="prune-vignette" viewBox="0 0 360 124" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Klad cleanly pruning a finished preview branch">
+            <!-- Branch line -->
+            <path d="M18 96 H166" stroke="#141923" stroke-width="5" stroke-linecap="round"/>
+            <path d="M120 96 C140 96, 152 80, 174 66" stroke="#0D9468" stroke-width="4" stroke-linecap="round"/>
+            <!-- Snipped dotted gap -->
+            <path d="M188 57 L206 47" stroke="#EE4F3E" stroke-width="2.5" stroke-dasharray="4 4" stroke-linecap="round"/>
+            <!-- Floating pruned pod puffing away -->
+            <g transform="translate(230 38) rotate(12)">
+              <rect x="-18" y="-14" width="36" height="28" rx="7" fill="#FAF7F2" stroke="#0D9468" stroke-width="2.2" stroke-dasharray="4 3"/>
+              <text x="0" y="4" text-anchor="middle" fill="#0D9468" font-family="JetBrains Mono, monospace" font-size="9" font-weight="700">pr-39</text>
+            </g>
+            <!-- Tiny sparkle marks -->
+            <path d="M182 36 L184 42 L190 44 L184 46 L182 52 L180 46 L174 44 L180 42 Z" fill="#EE4F3E"/>
+            <circle cx="268" cy="24" r="3" fill="#E29D26"/>
+            <!-- Mini happy Klad face peeking from left with tiny shears -->
+            <g transform="translate(64 62)">
+              <!-- Mini coral gills -->
+              <path d="M-24 -6 L-38 -15 M-25 2 L-40 2 M-24 10 L-37 17" stroke="#EE4F3E" stroke-width="3.6" stroke-linecap="round"/>
+              <path d="M24 -6 L38 -15 M25 2 L40 2 M24 10 L37 17" stroke="#EE4F3E" stroke-width="3.6" stroke-linecap="round"/>
+              <!-- Head -->
+              <ellipse cx="0" cy="4" rx="25" ry="20" fill="#FFFDF9" stroke="#141923" stroke-width="2.8"/>
+              <!-- Happy closed squint eyes -->
+              <path d="M-13 2 Q-9 -3 -5 2" stroke="#141923" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+              <path d="M5 2 Q9 -3 13 2" stroke="#141923" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+              <path d="M-6 10 Q0 15 6 10" stroke="#141923" stroke-width="2.2" stroke-linecap="round" fill="none"/>
+            </g>
+            <!-- Miniature shears snipping at junction -->
+            <g transform="translate(174 62) rotate(-25)">
+              <path d="M-14 -6 L12 4 M-14 6 L12 -4" stroke="#141923" stroke-width="2.6" stroke-linecap="round"/>
+              <circle cx="-17" cy="-7" r="4.5" fill="none" stroke="#EE4F3E" stroke-width="2.4"/>
+              <circle cx="-17" cy="7" r="4.5" fill="none" stroke="#EE4F3E" stroke-width="2.4"/>
+            </g>
+            <text x="192" y="99" fill="#5A6475" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">merged → auto-pruned</text>
           </svg>
         </div>
 
-        <div class="callout callout-cyan">
-          <strong>Need a service mesh?</strong> Only if you enable <code>meshRouting: true</code> for east-west multi-hop routing (Istio, Cilium, or Linkerd). North-south Gateway API routing, CNPG Postgres branching, ephemeral Redis, and workers all work <strong>without any service mesh</strong>.
-          <a href="docs.html#mesh-requirements">Learn more →</a>
+        <!-- Clean Compact Terminal with Human / Agent Toggle -->
+        <div class="terminal" data-term-tabs>
+          <div class="terminal-bar">
+            <div class="terminal-left">
+              <div class="terminal-dots"><span></span><span></span><span></span></div>
+              <div class="term-tabs">
+                <button type="button" class="term-tab active" data-term="cli">CLI</button>
+                <button type="button" class="term-tab" data-term="json">Agent JSON</button>
+              </div>
+            </div>
+            <button type="button" class="copy-btn">Copy</button>
+          </div>
+
+          <div class="term-panel active" data-term-panel="cli">
+<pre><span class="tok-dim"># Branch two services off staging with isolated state</span>
+<span class="tok-accent">$</span> <span class="tok-cmd">klados up</span> pr-42 <span class="tok-flag">--namespace</span> staging \
+    <span class="tok-flag">--swap</span> api=ghcr.io/acme/api:pr-42 \
+    <span class="tok-flag">--swap</span> billing=ghcr.io/acme/billing:pr-42 \
+    <span class="tok-flag">--wait</span>
+
+<span class="tok-key">✓</span> Preview <span class="tok-cmd">pr-42</span> is Ready <span class="tok-dim">(4.2s)</span>
+  URL      <span class="tok-str">https://pr-42.staging.acme.dev</span>
+  Header   <span class="tok-flag">x-preview-id: pr-42</span>
+  Database <span class="tok-key">prev_pr_42</span> <span class="tok-dim">(branched)</span>
+  Redis    <span class="tok-key">redis-pr-42</span> <span class="tok-dim">(ephemeral)</span>
+  Expires  <span class="tok-dim">in 24h</span></pre>
+          </div>
+
+          <div class="term-panel" data-term-panel="json">
+<pre><span class="tok-dim"># Run with --json for CI pipelines &amp; autonomous coding agents</span>
+<span class="tok-accent">$</span> <span class="tok-cmd">klados up</span> pr-42 <span class="tok-flag">-s</span> api <span class="tok-flag">--wait --json</span>
+
+{
+  <span class="tok-key">"name"</span>: <span class="tok-str">"pr-42"</span>,
+  <span class="tok-key">"phase"</span>: <span class="tok-str">"Ready"</span>,
+  <span class="tok-key">"previewUrl"</span>: <span class="tok-str">"https://pr-42.staging.acme.dev"</span>,
+  <span class="tok-key">"routingHeader"</span>: <span class="tok-str">"x-preview-id: pr-42"</span>,
+  <span class="tok-key">"postgresDatabase"</span>: <span class="tok-str">"prev_pr_42"</span>,
+  <span class="tok-key">"expiresAt"</span>: <span class="tok-str">"2026-12-26T14:00:00Z"</span>
+}</pre>
+          </div>
         </div>
       </div>
     </section>
 
-    <section id="features" class="section">
+    <!-- ====================================================================
+         SECTION 5: SIMPLE VISUAL CONTRAST (Zero Jargon Tables)
+         ==================================================================== -->
+    <section class="section">
       <div class="container">
-        <div class="section-header">
-          <h2>Built for Monorepos, Microservices &amp; AI Agents</h2>
-          <p>Standard Kubernetes APIs—no privileged pod agents, no full-cluster duplication.</p>
-        </div>
-        <div class="grid-3">
-          <div class="card">
-            <span class="pill pill-green">Multi-Service</span>
-            <h3>1 MR = 1 PreviewEnvironment</h3>
-            <p>Swap 1 or N services in a single CR via <code>spec.services</code>. Ideal for Nx monorepos where one MR touches an API, internal service, and worker.</p>
+        <div class="section-kicker">The Difference</div>
+        <h2 class="section-title">Why teams stop cloning namespaces.</h2>
+
+        <div class="contrast-grid">
+          <div class="contrast-card contrast-old">
+            <span class="contrast-tag">The old way</span>
+            <h3>Full namespace per PR</h3>
+            <ul class="contrast-list">
+              <li><span class="mark-x">×</span> Duplicates every single microservice for a one-line change</li>
+              <li><span class="mark-x">×</span> 10–15 minute cold starts waiting on pods and database seeds</li>
+              <li><span class="mark-x">×</span> Multiplies your staging compute bill by open pull requests</li>
+              <li><span class="mark-x">×</span> Forgotten preview namespaces linger until someone cleans up</li>
+            </ul>
           </div>
-          <div class="card">
-            <span class="pill pill-purple">GAMMA Mesh</span>
-            <h3>East-West Multi-Hop Routing</h3>
-            <p>Set <code>meshRouting: true</code> to reconcile GAMMA <code>HTTPRoute</code>s targeting internal ClusterIP Services. Zero changes to internal service URLs.</p>
-          </div>
-          <div class="card">
-            <span class="pill pill-cyan">CloudNativePG</span>
-            <h3>Sub-Second Postgres Branching</h3>
-            <p>Branch staging DBs in milliseconds via <code>pg18-reflink</code> (<code>STRATEGY = FILE_COPY</code>), or boot full isolated instances via <code>snapshot-clone</code> + <code>autoLatestSnapshot</code>.</p>
-          </div>
-          <div class="card">
-            <span class="pill pill-amber">Ephemeral Redis</span>
-            <h3>BullMQ, Streams &amp; Pub/Sub Ready</h3>
-            <p><code>redis.mode: ephemeral</code> spins up a dedicated <code>redis:7-alpine</code> pod (~32Mi, &lt;1s boot) per preview—zero Pub/Sub leakage and no 63-DB limit.</p>
-          </div>
-          <div class="card">
-            <span class="pill pill-green">Zero-Code</span>
-            <h3>No App Rewrites Needed</h3>
-            <p>Map any custom DB/Redis env var name, and automate <code>x-preview-id</code> forwarding via OpenTelemetry auto-instrumentation or Node <code>NODE_OPTIONS</code> preload.</p>
-          </div>
-          <div class="card">
-            <span class="pill pill-cyan">CI &amp; Agents</span>
-            <h3><code>klados</code> + GitLab Environments</h3>
-            <p>Structured <code>--wait --json</code> output, least-privilege agent RBAC, automatic TTL reaper, and a ready-to-use Nx + GitLab CI template.</p>
+
+          <div class="contrast-card contrast-new">
+            <span class="contrast-tag">With Klados</span>
+            <h3>Branch off shared staging</h3>
+            <ul class="contrast-list">
+              <li><span class="mark-ok">✓</span> Swaps only the changed service(s); everything else stays shared</li>
+              <li><span class="mark-ok">✓</span> Ready in seconds with copy-on-write Postgres and clean Redis</li>
+              <li><span class="mark-ok">✓</span> Runs on standard Kubernetes APIs with zero baseline pod hacks</li>
+              <li><span class="mark-ok">✓</span> Self-cleaning TTL prunes routes, pods, and state automatically</li>
+            </ul>
           </div>
         </div>
       </div>
     </section>
 
-    <section id="comparison" class="section">
+    <!-- ====================================================================
+         SECTION 6: INSTALL & FINAL CTA
+         ==================================================================== -->
+    <section id="install" class="cta-section">
       <div class="container">
-        <div class="section-header">
-          <h2>How <code>klados</code> Compares</h2>
-          <p>Same fast partial-swap developer experience—implemented with 100% standard Kubernetes primitives.</p>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Capability</th>
-                <th><code>klados</code> (Open Source)</th>
-                <th>mirrord Preview Environments</th>
-                <th>Full Namespace per PR</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>Postgres Isolation</strong></td>
-                <td>CNPG <code>pg18-reflink</code> (&lt;1s) or <code>snapshot-clone</code> + <code>DATABASE_URL</code> injection</td>
-                <td><code>db_branches</code> + connection env var override</td>
-                <td>Full DB instance + seed per PR (slow, expensive)</td>
-              </tr>
-              <tr>
-                <td><strong>Redis Isolation</strong></td>
-                <td>Ephemeral <code>redis:7-alpine</code> pod or logical DB lease + <code>REDIS_URL</code></td>
-                <td><code>db_branches</code> (Redis) + env var override</td>
-                <td>Full Redis deployment per PR</td>
-              </tr>
-              <tr>
-                <td><strong>HTTP Routing</strong></td>
-                <td>Standard Gateway API + GAMMA (Istio, Cilium, Linkerd). Zero agents on baseline pods.</td>
-                <td>Privileged network-interception agent injected into live baseline staging pods.</td>
-                <td>Dedicated Ingress/Gateway per namespace</td>
-              </tr>
-              <tr>
-                <td><strong>Cluster Footprint</strong></td>
-                <td>Only changed services + lightweight state</td>
-                <td>Only changed services + lightweight state</td>
-                <td>Duplicates every microservice per PR</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
+        <div class="cta-card">
+          <h2>Install Klados in 60 seconds.</h2>
+          <p>Drop the operator into any Kubernetes cluster, then sprout previews straight from your terminal or CI.</p>
 
-    <section id="quickstart" class="section">
-      <div class="container">
-        <div class="section-header">
-          <h2>Quickstart</h2>
-          <p>Deploy via declarative CRD, <code>klados</code> CLI, or GitLab CI for Nx monorepos.</p>
-        </div>
-
-        <div data-tabs>
-          <div class="tabs">
-            <button class="tab-btn active" data-tab="cr" type="button">PreviewEnvironment CR</button>
-            <button class="tab-btn" data-tab="cli" type="button">klados CLI</button>
-            <button class="tab-btn" data-tab="gitlab" type="button">GitLab CI + Nx</button>
-          </div>
-
-          <div class="tab-panel active" data-panel="cr">
-            <div class="terminal">
-              <div class="terminal-bar">
-                <span>config/samples/preview_v1alpha1_multiservice.yaml</span>
-                <button class="copy-btn" type="button">Copy</button>
+          <div class="install-box terminal" data-term-tabs>
+            <div class="terminal-bar">
+              <div class="terminal-left">
+                <div class="terminal-dots"><span></span><span></span><span></span></div>
+                <div class="term-tabs" role="tablist" aria-label="Installation method">
+                  <button type="button" class="term-tab active" data-term="kubectl" role="tab">Operator · kubectl</button>
+                  <button type="button" class="term-tab" data-term="cli" role="tab">CLI · curl</button>
+                  <button type="button" class="term-tab" data-term="helm" role="tab">Helm</button>
+                </div>
               </div>
-              <pre>apiVersion: klados.io/v1alpha1
-kind: PreviewEnvironment
-metadata:
-  name: mr-42
-  namespace: staging
-spec:
-  baseNamespace: staging
-  services:
-    - targetService: api-service
-      image: registry.gitlab.com/org/monorepo/api-service:mr-42-a1b2c3d
-      httpRouteRef: api-service-route
-    - targetService: billing-service
-      image: registry.gitlab.com/org/monorepo/billing-service:mr-42-a1b2c3d
-      meshRouting: true
-    - targetService: worker-service
-      image: registry.gitlab.com/org/monorepo/worker-service:mr-42-a1b2c3d
-  routing:
-    mode: both
-    baseDomain: staging.example.com
-  postgres:
-    mode: pg18-reflink
-    clusterRef: staging-pg
-    templateDatabase: staging_template
-  redis:
-    mode: ephemeral
-  ttl: 24h</pre>
+              <button type="button" class="copy-btn">Copy</button>
+            </div>
+
+            <div class="term-panel active" data-term-panel="kubectl">
+<pre><span class="tok-accent">$</span> <span class="tok-cmd">kubectl apply</span> <span class="tok-flag">-f</span> https://klados.io/install.yaml</pre>
+            </div>
+
+            <div class="term-panel" data-term-panel="cli">
+<pre><span class="tok-accent">$</span> <span class="tok-cmd">curl</span> <span class="tok-flag">-fsSL</span> https://klados.io/install.sh | <span class="tok-cmd">sh</span></pre>
+            </div>
+
+            <div class="term-panel" data-term-panel="helm">
+<pre><span class="tok-accent">$</span> <span class="tok-cmd">helm install</span> klados oci://ghcr.io/spichen/charts/klados \
+    <span class="tok-flag">-n</span> klados-system <span class="tok-flag">--create-namespace</span></pre>
             </div>
           </div>
 
-          <div class="tab-panel" data-panel="cli">
-            <div class="terminal">
-              <div class="terminal-bar">
-                <span>Terminal</span>
-                <button class="copy-btn" type="button">Copy</button>
-              </div>
-              <pre># Build &amp; spin up local kind demo cluster
-make build &amp;&amp; make kind-up
-
-# Create multi-service preview with GAMMA mesh + ephemeral Redis + CNPG branching
-klados up mr-42 -n staging \
-  --swap api-service=registry.gitlab.com/org/api-service:mr-42,route=api-service-route \
-  --swap billing-service=registry.gitlab.com/org/billing-service:mr-42,mesh=true \
-  --swap worker-service=registry.gitlab.com/org/worker-service:mr-42 \
-  --base-domain staging.example.com \
-  --pg-cluster staging-pg --pg-mode pg18-reflink --pg-template-db staging_template \
-  --redis-mode ephemeral --wait --json
-
-# Stream logs for a specific service
-klados logs mr-42 -n staging -s billing-service --tail 100
-
-# Tear down (cleans routes, workloads, Postgres branch, and ephemeral Redis)
-klados down mr-42 -n staging --wait</pre>
-            </div>
-          </div>
-
-          <div class="tab-panel" data-panel="gitlab">
-            <div class="terminal">
-              <div class="terminal-bar">
-                <span>.gitlab-ci.yml</span>
-                <button class="copy-btn" type="button">Copy</button>
-              </div>
-              <pre># Include deploy/gitlab/.gitlab-ci.preview.yml in your Nx monorepo:
-variables:
-  PREVIEW_NAMESPACE: "staging"
-  BASE_DOMAIN: "staging.example.com"
-  PG_CLUSTER: "staging-pg"
-  PG_TEMPLATE_DB: "staging_template"
-  REDIS_MODE: "ephemeral"
-  INGRESS_APPS: "api-service web-app"   # North-south Gateway HTTPRoute
-  WORKER_APPS: "worker-service"         # No HTTP route
-  # All other affected Nx apps automatically get GAMMA meshRouting: true</pre>
-            </div>
+          <div class="cta-actions">
+            <a href="docs.html" class="btn btn-primary">Read the Documentation</a>
+            <a href="https://github.com/spichen/klados" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">Star on GitHub</a>
           </div>
         </div>
       </div>
@@ -344,12 +709,27 @@ variables:
 
   <footer>
     <div class="container footer-inner">
-      <span><strong>klados</strong> — Kubernetes Ephemeral Preview Environment Operator</span>
-      <div class="nav-links">
-        <a href="docs.html">Docs</a>
-        <a href="docs.html#mesh-requirements">GAMMA Mesh</a>
-        <a href="docs.html#db-redis-why">Why Env Injection</a>
-        <a href="docs.html#zero-code">Zero-Code Guide</a>
+      <div class="footer-brand">
+        <a class="brand" href="index.html" style="font-size: 1.08rem;">
+          <svg class="brand-mark-svg" style="width: 28px; height: 28px;" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+            <rect width="64" height="64" rx="16" fill="#FAF7F2"/>
+            <rect x="2" y="2" width="60" height="60" rx="14" stroke="#141923" stroke-width="2.8"/>
+            <path d="M18 26 C11 23 8 18 7 15 M16 33 C9 33 6 31 4 29 M18 40 C12 42 9 45 8 48" stroke="#EE4F3E" stroke-width="3.6" stroke-linecap="round"/>
+            <path d="M46 26 C53 23 56 18 57 15 M48 33 C55 33 58 31 60 29 M46 40 C52 42 55 45 56 48" stroke="#EE4F3E" stroke-width="3.6" stroke-linecap="round"/>
+            <ellipse cx="32" cy="34" rx="16" ry="13.5" fill="#FFFDF9" stroke="#141923" stroke-width="2.8"/>
+            <circle cx="25.5" cy="33" r="2.6" fill="#141923"/>
+            <circle cx="38.5" cy="33" r="2.6" fill="#141923"/>
+            <path d="M27.5 38.8 Q32 42.5 36.5 38.8" stroke="#141923" stroke-width="2.4" stroke-linecap="round"/>
+          </svg>
+          <span>klados</span>
+        </a>
+        <span class="footer-etymology">κλάδος (kládos) — Greek for branch</span>
+      </div>
+      <div class="footer-links">
+        <a href="docs.html">Documentation</a>
+        <a href="docs.html#mesh-requirements">Architecture</a>
+        <a href="docs.html#cli-gitlab">CLI Reference</a>
+        <a href="https://github.com/spichen/klados" target="_blank" rel="noopener noreferrer">GitHub</a>
       </div>
     </div>
   </footer>

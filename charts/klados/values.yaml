@@ -1,0 +1,33 @@
+replicaCount: 1
+
+image:
+  repository: ghcr.io/spichen/klados
+  tag: latest
+  pullPolicy: IfNotPresent
+
+# Leave empty to watch all namespaces, or restrict to a single staging namespace.
+watchNamespace: ""
+
+leaderElect: true
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+rbac:
+  create: true
+  # Also install the least-privilege klados-agent ClusterRole for CI and AI agents.
+  createAgentRole: true
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

@@ -1,0 +1,16 @@
+apiVersion: v2
+name: klados
+description: Ephemeral Kubernetes Preview Environment Operator (Gateway API + GAMMA, CloudNativePG, Ephemeral Redis)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://klados.io
+icon: https://klados.io/favicon.svg
+sources:
+  - https://github.com/spichen/klados
+keywords:
+  - kubernetes
+  - preview-environments
+  - operator
+  - gateway-api
+  - cloudnativepg

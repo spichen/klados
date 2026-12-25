@@ -1,0 +1,10 @@
+Klados operator has been installed into namespace {{ .Release.Namespace }}.
+
+Check controller status:
+  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/name=klados
+
+Install the CLI (if you haven't already):
+  curl -fsSL https://klados.io/install.sh | sh
+
+Sprout your first preview environment:
+  klados up pr-42 -n staging -s api-service -i ghcr.io/org/api:pr-42 --wait --json

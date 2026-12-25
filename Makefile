@@ -1,7 +1,7 @@
 IMG ?= klados:dev
 KIND_CLUSTER ?= klados
 
-.PHONY: all build build-manager build-cli test vet fmt docker-build install-crd deploy kind-up kind-down
+.PHONY: all build build-manager build-cli test vet fmt docker-build install-crd deploy generate-install kind-up kind-down
 
 all: build
 
@@ -31,6 +31,10 @@ install-crd:
 deploy: install-crd
 	kubectl apply -f config/rbac/rbac.yaml
 	kubectl apply -f config/manager/manager.yaml
+
+generate-install:
+	./scripts/generate-install-manifest.sh site/install.yaml
+	cp config/crd/klados.io_previewenvironments.yaml charts/klados/crds/klados.io_previewenvironments.yaml
 
 kind-up:
 	./deploy/kind/setup.sh $(KIND_CLUSTER)
