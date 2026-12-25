@@ -233,7 +233,7 @@ if [ -z "${HEADER_VAL}" ]; then
   exit 1
 fi
 COMPLETED_HOOKS=$(kubectl -n staging get previewenvironment nx-pr-42 -o jsonpath='{.status.completedHooks[*]}')
-assert_contains "${COMPLETED_HOOKS}" "pre:seed-nx" "status.completedHooks"
+assert_contains "${COMPLETED_HOOKS}" "pre:profile:seed-nx" "status.completedHooks"
 
 echo "==> Verifying live HTTP traffic on api-nx-pr-42 (PR code, locked SWEEP_ENABLED=false, hook-rendered ConfigMap, real Redis AUTH/SET/GET, real Postgres handshake, unswapped baseline billing)..."
 API_RESP=$(port_forward_get "api-nx-pr-42" 18081 "/info")
