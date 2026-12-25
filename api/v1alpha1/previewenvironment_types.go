@@ -739,6 +739,10 @@ type ServiceOverride struct {
 	// +optional
 	ConfigMapOverrides []ConfigMapOverride `json:"configMapOverrides,omitempty"`
 
+	// SecretOverrides clones baseline Secrets with modified keys for this service (merged with top-level secretOverrides).
+	// +optional
+	SecretOverrides []SecretOverride `json:"secretOverrides,omitempty"`
+
 	// Resources overrides CPU/memory requests and limits for the target container.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
@@ -795,6 +799,16 @@ type PreviewEnvironmentSpec struct {
 	// +optional
 	Redis *RedisSpec `json:"redis,omitempty"`
 
+	// EphemeralServices defines reusable per-preview ephemeral stateful dependencies
+	// (e.g. OpenBao with Declarative Self-Init, HashiCorp Vault, MinIO, Kafka, MongoDB).
+	// +optional
+	EphemeralServices []EphemeralServiceSpec `json:"ephemeralServices,omitempty"`
+
+	// ExternalSecrets configures External Secrets Operator (ESO) SecretStore & ExternalSecret branching
+	// with automatic preview pod Secret rewiring.
+	// +optional
+	ExternalSecrets *ExternalSecretsSpec `json:"externalSecrets,omitempty"`
+
 	// TTL is a Go duration string (e.g. "24h", "2h30m") before automatic deletion.
 	// Defaults to "24h".
 	// +optional
@@ -816,6 +830,10 @@ type PreviewEnvironmentSpec struct {
 	// ConfigMapOverrides clones baseline ConfigMaps with modified keys across all preview workloads.
 	// +optional
 	ConfigMapOverrides []ConfigMapOverride `json:"configMapOverrides,omitempty"`
+
+	// SecretOverrides clones baseline Secrets with modified keys across all preview workloads.
+	// +optional
+	SecretOverrides []SecretOverride `json:"secretOverrides,omitempty"`
 
 	// Resources sets default CPU/memory resource overrides for preview containers.
 	// +optional
@@ -897,6 +915,8 @@ type PreviewEnvironmentStatus struct {
 	PostgresDatabases       []PostgresDatabaseStatus `json:"postgresDatabases,omitempty"`
 	RedisDbIndex            *int32                   `json:"redisDbIndex,omitempty"`
 	RedisService            string                   `json:"redisService,omitempty"`
+	EphemeralServices       []EphemeralServiceStatus `json:"ephemeralServices,omitempty"`
+	ExternalSecrets         *ExternalSecretsStatus   `json:"externalSecrets,omitempty"`
 	LastDeployedAt          *metav1.Time             `json:"lastDeployedAt,omitempty"`
 	LastActiveAt            *metav1.Time             `json:"lastActiveAt,omitempty"`
 	Sleeping                bool                     `json:"sleeping,omitempty"`

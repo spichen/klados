@@ -420,6 +420,18 @@ func (in *PreviewEnvironmentSpec) DeepCopyInto(out *PreviewEnvironmentSpec) {
 		*out = new(RedisSpec)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.EphemeralServices != nil {
+		in, out := &in.EphemeralServices, &out.EphemeralServices
+		*out = make([]EphemeralServiceSpec, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
+	if in.ExternalSecrets != nil {
+		in, out := &in.ExternalSecrets, &out.ExternalSecrets
+		*out = new(ExternalSecretsSpec)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.EnvOverrides != nil {
 		in, out := &in.EnvOverrides, &out.EnvOverrides
 		*out = make([]EnvVarOverride, len(*in))
@@ -437,6 +449,13 @@ func (in *PreviewEnvironmentSpec) DeepCopyInto(out *PreviewEnvironmentSpec) {
 	if in.ConfigMapOverrides != nil {
 		in, out := &in.ConfigMapOverrides, &out.ConfigMapOverrides
 		*out = make([]ConfigMapOverride, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
+	if in.SecretOverrides != nil {
+		in, out := &in.SecretOverrides, &out.SecretOverrides
+		*out = make([]SecretOverride, len(*in))
 		for i := range *in {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
@@ -485,6 +504,16 @@ func (in *PreviewEnvironmentStatus) DeepCopyInto(out *PreviewEnvironmentStatus) 
 		in, out := &in.RedisDbIndex, &out.RedisDbIndex
 		*out = new(int32)
 		**out = **in
+	}
+	if in.EphemeralServices != nil {
+		in, out := &in.EphemeralServices, &out.EphemeralServices
+		*out = make([]EphemeralServiceStatus, len(*in))
+		copy(*out, *in)
+	}
+	if in.ExternalSecrets != nil {
+		in, out := &in.ExternalSecrets, &out.ExternalSecrets
+		*out = new(ExternalSecretsStatus)
+		(*in).DeepCopyInto(*out)
 	}
 	if in.LastDeployedAt != nil {
 		in, out := &in.LastDeployedAt, &out.LastDeployedAt
@@ -672,6 +701,13 @@ func (in *ServiceOverride) DeepCopyInto(out *ServiceOverride) {
 	if in.ConfigMapOverrides != nil {
 		in, out := &in.ConfigMapOverrides, &out.ConfigMapOverrides
 		*out = make([]ConfigMapOverride, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
+	if in.SecretOverrides != nil {
+		in, out := &in.SecretOverrides, &out.SecretOverrides
+		*out = make([]SecretOverride, len(*in))
 		for i := range *in {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
@@ -930,6 +966,13 @@ func (in *ServiceProfileWorkload) DeepCopyInto(out *ServiceProfileWorkload) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	if in.SecretOverrides != nil {
+		in, out := &in.SecretOverrides, &out.SecretOverrides
+		*out = make([]SecretOverride, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
 	if in.Resources != nil {
 		in, out := &in.Resources, &out.Resources
 		*out = new(corev1.ResourceRequirements)
@@ -980,6 +1023,18 @@ func (in *ServiceProfileSpec) DeepCopyInto(out *ServiceProfileSpec) {
 	if in.Redis != nil {
 		in, out := &in.Redis, &out.Redis
 		*out = new(RedisSpec)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.EphemeralServices != nil {
+		in, out := &in.EphemeralServices, &out.EphemeralServices
+		*out = make([]EphemeralServiceSpec, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
+	if in.ExternalSecrets != nil {
+		in, out := &in.ExternalSecrets, &out.ExternalSecrets
+		*out = new(ExternalSecretsSpec)
 		(*in).DeepCopyInto(*out)
 	}
 	if in.Hooks != nil {
@@ -1055,4 +1110,224 @@ func (in *ServiceProfileList) DeepCopyObject() runtime.Object {
 		return c
 	}
 	return nil
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *EphemeralServicePort) DeepCopyInto(out *EphemeralServicePort) {
+	*out = *in
+}
+
+// DeepCopy creates a new EphemeralServicePort.
+func (in *EphemeralServicePort) DeepCopy() *EphemeralServicePort {
+	if in == nil {
+		return nil
+	}
+	out := new(EphemeralServicePort)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *EphemeralServiceSpec) DeepCopyInto(out *EphemeralServiceSpec) {
+	*out = *in
+	if in.Command != nil {
+		in, out := &in.Command, &out.Command
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+	if in.Args != nil {
+		in, out := &in.Args, &out.Args
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+	if in.ExtraPorts != nil {
+		in, out := &in.ExtraPorts, &out.ExtraPorts
+		*out = make([]EphemeralServicePort, len(*in))
+		copy(*out, *in)
+	}
+	if in.Env != nil {
+		in, out := &in.Env, &out.Env
+		*out = make([]EnvVarOverride, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
+	if in.GeneratedSecrets != nil {
+		in, out := &in.GeneratedSecrets, &out.GeneratedSecrets
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+	if in.ConfigFiles != nil {
+		in, out := &in.ConfigFiles, &out.ConfigFiles
+		*out = make(map[string]string, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
+	if in.InjectEnv != nil {
+		in, out := &in.InjectEnv, &out.InjectEnv
+		*out = make(map[string]string, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
+	if in.Services != nil {
+		in, out := &in.Services, &out.Services
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+	if in.Resources != nil {
+		in, out := &in.Resources, &out.Resources
+		*out = new(corev1.ResourceRequirements)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.NetworkPolicy != nil {
+		in, out := &in.NetworkPolicy, &out.NetworkPolicy
+		*out = new(bool)
+		**out = **in
+	}
+	if in.AllowedNamespaces != nil {
+		in, out := &in.AllowedNamespaces, &out.AllowedNamespaces
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+	if in.RunAsUser != nil {
+		in, out := &in.RunAsUser, &out.RunAsUser
+		*out = new(int64)
+		**out = **in
+	}
+}
+
+// DeepCopy creates a new EphemeralServiceSpec.
+func (in *EphemeralServiceSpec) DeepCopy() *EphemeralServiceSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(EphemeralServiceSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *EphemeralServiceStatus) DeepCopyInto(out *EphemeralServiceStatus) {
+	*out = *in
+}
+
+// DeepCopy creates a new EphemeralServiceStatus.
+func (in *EphemeralServiceStatus) DeepCopy() *EphemeralServiceStatus {
+	if in == nil {
+		return nil
+	}
+	out := new(EphemeralServiceStatus)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *SecretOverride) DeepCopyInto(out *SecretOverride) {
+	*out = *in
+	if in.Data != nil {
+		in, out := &in.Data, &out.Data
+		*out = make(map[string]string, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
+}
+
+// DeepCopy creates a new SecretOverride.
+func (in *SecretOverride) DeepCopy() *SecretOverride {
+	if in == nil {
+		return nil
+	}
+	out := new(SecretOverride)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *ESOVaultStoreOverride) DeepCopyInto(out *ESOVaultStoreOverride) {
+	*out = *in
+}
+
+// DeepCopy creates a new ESOVaultStoreOverride.
+func (in *ESOVaultStoreOverride) DeepCopy() *ESOVaultStoreOverride {
+	if in == nil {
+		return nil
+	}
+	out := new(ESOVaultStoreOverride)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *ExternalSecretsStoreSpec) DeepCopyInto(out *ExternalSecretsStoreSpec) {
+	*out = *in
+	if in.Vault != nil {
+		in, out := &in.Vault, &out.Vault
+		*out = new(ESOVaultStoreOverride)
+		(*in).DeepCopyInto(*out)
+	}
+}
+
+// DeepCopy creates a new ExternalSecretsStoreSpec.
+func (in *ExternalSecretsStoreSpec) DeepCopy() *ExternalSecretsStoreSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(ExternalSecretsStoreSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *ExternalSecretsSpec) DeepCopyInto(out *ExternalSecretsSpec) {
+	*out = *in
+	if in.Enabled != nil {
+		in, out := &in.Enabled, &out.Enabled
+		*out = new(bool)
+		**out = **in
+	}
+	if in.Store != nil {
+		in, out := &in.Store, &out.Store
+		*out = new(ExternalSecretsStoreSpec)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.Refs != nil {
+		in, out := &in.Refs, &out.Refs
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+}
+
+// DeepCopy creates a new ExternalSecretsSpec.
+func (in *ExternalSecretsSpec) DeepCopy() *ExternalSecretsSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(ExternalSecretsSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *ExternalSecretsStatus) DeepCopyInto(out *ExternalSecretsStatus) {
+	*out = *in
+	if in.ClonedSecrets != nil {
+		in, out := &in.ClonedSecrets, &out.ClonedSecrets
+		*out = make(map[string]string, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
+}
+
+// DeepCopy creates a new ExternalSecretsStatus.
+func (in *ExternalSecretsStatus) DeepCopy() *ExternalSecretsStatus {
+	if in == nil {
+		return nil
+	}
+	out := new(ExternalSecretsStatus)
+	in.DeepCopyInto(out)
+	return out
 }

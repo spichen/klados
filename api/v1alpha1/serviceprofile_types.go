@@ -55,6 +55,10 @@ type ServiceProfileWorkload struct {
 	// +optional
 	ConfigMapOverrides []ConfigMapOverride `json:"configMapOverrides,omitempty"`
 
+	// SecretOverrides defines mandatory or default Secret overrides (e.g. overriding keys in an ESO-synced Secret).
+	// +optional
+	SecretOverrides []SecretOverride `json:"secretOverrides,omitempty"`
+
 	// Resources defines default CPU/memory resource overrides for preview replicas.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
@@ -89,6 +93,15 @@ type ServiceProfileSpec struct {
 	// automatically merged when this service is previewed.
 	// +optional
 	Redis *RedisSpec `json:"redis,omitempty"`
+
+	// EphemeralServices defines reusable per-preview ephemeral dependencies (e.g. OpenBao, Vault, MinIO)
+	// automatically provisioned whenever this service is previewed.
+	// +optional
+	EphemeralServices []EphemeralServiceSpec `json:"ephemeralServices,omitempty"`
+
+	// ExternalSecrets defines ESO SecretStore & ExternalSecret branching attached whenever this service is previewed.
+	// +optional
+	ExternalSecrets *ExternalSecretsSpec `json:"externalSecrets,omitempty"`
 
 	// Hooks defines mandatory preProvision and postTeardown Jobs (e.g. external resource teardown)
 	// automatically attached whenever this service is included in a PreviewEnvironment.

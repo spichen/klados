@@ -49,6 +49,16 @@ type KladosPolicySpec struct {
 	// +optional
 	BlockCustomVolumeOverrides bool `json:"blockCustomVolumeOverrides,omitempty"`
 
+	// BlockCustomEphemeralServices prevents PreviewEnvironment callers from specifying custom ephemeralServices
+	// directly (only ephemeralServices declared in platform-owned ServiceProfiles are permitted).
+	// +optional
+	BlockCustomEphemeralServices bool `json:"blockCustomEphemeralServices,omitempty"`
+
+	// BlockCustomExternalSecrets prevents PreviewEnvironment callers from specifying custom externalSecrets
+	// directly (only externalSecrets declared in platform-owned ServiceProfiles are permitted).
+	// +optional
+	BlockCustomExternalSecrets bool `json:"blockCustomExternalSecrets,omitempty"`
+
 	// BlockCallerSecretRefs prevents PreviewEnvironment callers from referencing arbitrary Kubernetes Secrets
 	// via envOverrides[].valueFrom.secretKeyRef, volumeOverrides (mode=secret), hooks[].envFrom, or redis.authSecretRef
 	// (only Secret references declared in platform-owned ServiceProfiles are permitted).

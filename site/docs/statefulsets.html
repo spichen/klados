@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>StatefulSets &amp; Ephemeral Services — Klados Documentation</title>
+  <meta name="description" content="Clone Kubernetes StatefulSets with isolated PVCs and branch Kafka/Redpanda, MongoDB, MySQL, and OpenSearch per preview environment with ephemeralServices." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <img class="brand-mark-svg" src="../favicon.svg" width="36" height="36" alt="" aria-hidden="true" />
+        <span>klados</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../index.html" class="nav-keep">Home</a>
+        <a href="index.html" class="active nav-keep">Documentation</a>
+        <a href="ci.html">CI/CD</a>
+        <a href="../index.html#playground" class="btn btn-primary btn-sm">Live simulator</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container docs-layout docs-layout-wide">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <button id="docs-sidebar-toggle" class="docs-sidebar-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar-nav">
+        <span>Documentation menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+
+      <div id="docs-sidebar-nav" class="docs-sidebar-nav">
+        <div class="docs-search-wrap">
+          <input id="docs-search" class="docs-search" type="search" placeholder="Search all docs..." aria-label="Search all documentation" autocomplete="off" />
+          <span class="docs-search-kbd" aria-hidden="true">/</span>
+          <div id="docs-search-results" class="docs-search-results" role="region" aria-label="Search results"></div>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Getting started</div>
+          <a class="sidebar-link" href="index.html">Overview &amp; installation</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Core concepts</div>
+          <a class="sidebar-link" href="architecture.html">Architecture &amp; routing</a>
+          <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Stateful services</div>
+          <a class="sidebar-link" href="stateful-services.html">Overview</a>
+          <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
+          <a class="sidebar-link" href="redis.html">Redis</a>
+          <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
+          <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
+          <a class="sidebar-link active" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">CI/CD integration</div>
+          <a class="sidebar-link" href="ci.html">CI overview &amp; RBAC</a>
+          <a class="sidebar-link" href="ci-github.html">GitHub Actions</a>
+          <a class="sidebar-link" href="ci-gitlab.html">GitLab CI</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Monorepo</div>
+          <a class="sidebar-link" href="monorepo.html">Overview</a>
+          <a class="sidebar-link" href="monorepo-nx.html">Nx</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Runtimes &amp; CRDs</div>
+          <a class="sidebar-link" href="runtimes.html">Overview</a>
+          <a class="sidebar-link" href="agent-substrate.html">Agent Substrate</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Reference</div>
+          <a class="sidebar-link" href="reference.html">CRDs &amp; CLI reference</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+        <a href="index.html">Docs</a>
+        <span aria-hidden="true">/</span>
+        <a href="stateful-services.html">Stateful services</a>
+        <span aria-hidden="true">/</span>
+        <span>StatefulSets &amp; Ephemeral</span>
+      </nav>
+
+      <h1>StatefulSets &amp; Generic Ephemeral Services</h1>
+      <p class="docs-lead">
+        Clone baseline Kubernetes <code>StatefulSet</code> workloads with isolated PVCs and headless Services, and branch any other containerized dependency—such as <strong>Kafka/Redpanda</strong>, <strong>MongoDB</strong>, <strong>MySQL</strong>, or <strong>OpenSearch</strong>—using Klados's reusable <code>ephemeralServices</code> primitive.
+      </p>
+
+      <section id="statefulset-cloning" class="docs-section">
+        <h2>Cloning Kubernetes <code>StatefulSet</code> workloads</h2>
+        <p>
+          Klados natively clones both <code>Deployment</code> and <code>StatefulSet</code> workloads. When <code>workloadKind</code> is omitted, Klados checks <code>Deployment</code> first and automatically falls back to <code>StatefulSet</code>:
+        </p>
+
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>PreviewEnvironment cloning a StatefulSet with volumeOverrides</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: klados.io/v1alpha1
+kind: PreviewEnvironment
+metadata:
+  name: pr-42
+  namespace: staging
+spec:
+  baseNamespace: staging
+  services:
+    - targetService: telemetry-collector
+      workloadKind: StatefulSet          # optional: auto-detected when omitted
+      image: ghcr.io/org/collector:pr-42
+      meshRouting: true
+      volumeOverrides:
+        - name: wal-buffer
+          mode: ephemeralPVC
+          pvc:
+            size: 2Gi</pre>
+        </div>
+
+        <ul>
+          <li><strong>Headless Service &amp; DNS preservation:</strong> Automatically discovers the baseline <code>StatefulSet.spec.serviceName</code>, clones a preview headless <code>Service</code> (preserving <code>clusterIP: None</code> and <code>publishNotReadyAddresses</code>), and wires the preview <code>StatefulSet</code> to it.</li>
+          <li><strong>Isolated <code>VolumeClaimTemplates</code>:</strong> Copies every baseline <code>volumeClaimTemplates[]</code> entry (unless replaced by a <code>volumeOverride</code>) onto the preview <code>StatefulSet</code>, labeled <code>klados.io/component: statefulset-pvc</code> so preview pods get fresh PVCs that are deleted automatically on teardown.</li>
+          <li><strong>Volume isolation modes:</strong> Supports <code>ephemeralPVC</code> (including cross-service <code>pvc.sharedName</code> and <code>KLADOS_PVC_&lt;VOL&gt;</code> hook env vars), <code>emptyDir</code>, <code>subPath</code>, <code>configMap</code>, <code>secret</code>, and pod-scoped <code>replace</code>.</li>
+          <li><strong>Idle scale-to-zero:</strong> Preview <code>StatefulSet</code>s scale cleanly to <code>0</code> replicas after <code>idleSleepAfter</code> and wake on request via <code>klados-proxy</code>.</li>
+        </ul>
+      </section>
+
+      <section id="blueprints" class="docs-section">
+        <h2>Generic <code>ephemeralServices</code> blueprints</h2>
+        <p>
+          Any containerized stateful service can be branched per preview inside a <code>ServiceProfile</code> or <code>PreviewEnvironment</code> using <code>ephemeralServices</code>—giving you a dedicated <code>Deployment</code>, <code>ClusterIP</code> <code>Service</code>, <code>NetworkPolicy</code>, persistent <code>generatedSecrets</code>, templated <code>configFiles</code>, readiness gating, and automatic finalizer cleanup.
+        </p>
+
+        <h3>Kafka / Redpanda</h3>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>ephemeralServices — Redpanda (Kafka-compatible)</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>ephemeralServices:
+  - name: redpanda
+    image: docker.redpanda.com/redpandadata/redpanda:v24.3.1
+    port: 9092
+    args:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp=1
+      - --memory=256M
+      - --reserve-memory=0M
+      - --kafka-addr=internal://0.0.0.0:9092
+      - --advertise-kafka-addr=internal://{{.ServiceHost}}:9092
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits:   { cpu: 1000m, memory: 512Mi }
+    injectEnv:
+      KAFKA_BROKERS: "{{.ServiceHost}}:9092"</pre>
+        </div>
+
+        <h3>MongoDB</h3>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>ephemeralServices — MongoDB</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>ephemeralServices:
+  - name: mongodb
+    image: mongo:7
+    port: 27017
+    generatedSecrets: ["root_password"]
+    env:
+      - name: MONGO_INITDB_ROOT_USERNAME
+        value: "klados"
+      - name: MONGO_INITDB_ROOT_PASSWORD
+        value: "{{.GeneratedSecret.root_password}}"
+    injectEnv:
+      MONGODB_URI: "mongodb://klados:{{.GeneratedSecret.root_password}}@{{.ServiceHost}}:27017/app?authSource=admin"</pre>
+        </div>
+
+        <h3>MySQL / MariaDB</h3>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>ephemeralServices — MySQL</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>ephemeralServices:
+  - name: mysql
+    image: mysql:8.4
+    port: 3306
+    generatedSecrets: ["root_password"]
+    env:
+      - name: MYSQL_ROOT_PASSWORD
+        value: "{{.GeneratedSecret.root_password}}"
+      - name: MYSQL_DATABASE
+        value: "app"
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits:   { cpu: 1000m, memory: 512Mi }
+    injectEnv:
+      MYSQL_URL: "mysql://root:{{.GeneratedSecret.root_password}}@{{.ServiceHost}}:3306/app"</pre>
+        </div>
+
+        <h3>OpenSearch</h3>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>ephemeralServices — OpenSearch</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>ephemeralServices:
+  - name: opensearch
+    image: opensearchproject/opensearch:2.18.0
+    port: 9200
+    readinessPath: /_cluster/health
+    env:
+      - name: discovery.type
+        value: "single-node"
+      - name: DISABLE_SECURITY_PLUGIN
+        value: "true"
+      - name: OPENSEARCH_JAVA_OPTS
+        value: "-Xms256m -Xmx256m"
+    resources:
+      requests: { cpu: 100m, memory: 512Mi }
+      limits:   { cpu: 1000m, memory: 768Mi }
+    injectEnv:
+      OPENSEARCH_URL: "{{.ServiceURL}}"</pre>
+        </div>
+      </section>
+
+      <section id="placeholders" class="docs-section">
+        <h2>Template placeholder reference</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Placeholder</th>
+                <th>Available in</th>
+                <th>Resolved value</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>{{.PreviewName}}</code>, <code>{{.BaseNamespace}}</code>, <code>{{.PreviewSecretName}}</code></td>
+                <td>All overrides &amp; ephemeralServices</td>
+                <td>Preview name, baseline namespace, and shared <code>prev-&lt;name&gt;-secrets</code> Secret name</td>
+              </tr>
+              <tr>
+                <td><code>{{.ServiceHost}}</code>, <code>{{.ServiceURL}}</code>, <code>{{.ServicePort}}</code></td>
+                <td><code>ephemeralServices</code></td>
+                <td>Ephemeral Service host, <code>http://&lt;host&gt;:&lt;port&gt;</code>, and port</td>
+              </tr>
+              <tr>
+                <td><code>{{.AuthSecretName}}</code>, <code>{{.GeneratedSecret.&lt;KEY&gt;}}</code></td>
+                <td><code>ephemeralServices</code></td>
+                <td>Protected auth Secret name and persisted 32-char random hex token</td>
+              </tr>
+              <tr>
+                <td><code>{{.PostgresURL}}</code>, <code>{{.PostgresHost}}</code>, <code>{{.PostgresPort}}</code>, <code>{{.PostgresDatabase}}</code>, <code>{{.PostgresUser}}</code>, <code>{{.PostgresPassword}}</code></td>
+                <td><code>ephemeralServices</code>, <code>configMapOverrides</code>, <code>secretOverrides</code></td>
+                <td>Primary provisioned preview PostgreSQL connection fields</td>
+              </tr>
+              <tr>
+                <td><code>{{.RedisURL}}</code></td>
+                <td><code>ephemeralServices</code>, <code>configMapOverrides</code>, <code>secretOverrides</code></td>
+                <td>Provisioned preview Redis connection URL</td>
+              </tr>
+              <tr>
+                <td><code>{{.EphemeralService.&lt;NAME&gt;.Host}}</code>, <code>.URL</code>, <code>.AuthSecretName</code>, <code>.Secret.&lt;KEY&gt;</code></td>
+                <td><code>configMapOverrides</code>, <code>secretOverrides</code>, <code>externalSecrets</code></td>
+                <td>Host, URL, auth Secret name, and generated secrets of ephemeral service <code>&lt;NAME&gt;</code></td>
+              </tr>
+              <tr>
+                <td><code>{{.HookOutput.&lt;KEY&gt;}}</code></td>
+                <td><code>configMapOverrides</code>, <code>secretOverrides</code>, <code>externalSecrets</code></td>
+                <td>Dynamic key/value output written to <code>$KLADOS_OUTPUT_FILE</code> by a <code>preProvision</code> hook</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a class="doc-pager-link" href="minio.html">
+          <span class="doc-pager-label">← Previous</span>
+          <span class="doc-pager-title">MinIO &amp; S3</span>
+        </a>
+        <a class="doc-pager-link doc-pager-next" href="ci.html">
+          <span class="doc-pager-label">Next →</span>
+          <span class="doc-pager-title">CI overview &amp; RBAC</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="docs-toc-title">On this page</div>
+      <a class="docs-toc-link active" href="#statefulset-cloning">StatefulSet cloning</a>
+      <a class="docs-toc-link" href="#blueprints">Ephemeral blueprints</a>
+      <a class="docs-toc-link" href="#placeholders">Template placeholders</a>
+    </aside>
+  </div>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong>Klados</strong>: Ephemeral preview environment operator for Kubernetes</span>
+      <a href="../index.html">← Back to landing page</a>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

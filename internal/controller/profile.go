@@ -19,6 +19,8 @@ type ResolvedPreview struct {
 	Services          []previewv1alpha1.ServiceOverride
 	Postgres          *previewv1alpha1.PostgresSpec
 	Redis             *previewv1alpha1.RedisSpec
+	EphemeralServices []previewv1alpha1.EphemeralServiceSpec
+	ExternalSecrets   *previewv1alpha1.ExternalSecretsSpec
 	Hooks             *previewv1alpha1.HooksSpec
 	MatchedProfiles   map[string]*previewv1alpha1.ServiceProfile
 	UnmatchedServices []string
@@ -29,10 +31,15 @@ type ResolvedPreview struct {
 	// ProfileHookNames tracks "<phase>:<hookName>" keys for hooks originating from ServiceProfiles
 	// so caller preview.Spec.EnvOverrides are never injected into platform-defined hooks (S9).
 	ProfileHookNames map[string]struct{}
-	// CallerHadCustomHooks / CallerHadCustomVolumes track caller-provided fields before profile merge
-	// so KladosPolicy.BlockCustomHooks / BlockCustomVolumeOverrides allow profile hooks while blocking caller ones.
-	CallerHadCustomHooks   bool
-	CallerHadCustomVolumes bool
+	// ProfileEphemeralServiceNames tracks ephemeral service names originating from ServiceProfiles
+	// so their InjectEnv outputs are trusted for profile-owned hooks (S9).
+	ProfileEphemeralServiceNames map[string]struct{}
+	// CallerHadCustom* track caller-provided fields before profile merge so KladosPolicy rules
+	// allow profile-owned definitions while blocking untrusted caller ones.
+	CallerHadCustomHooks             bool
+	CallerHadCustomVolumes           bool
+	CallerHadCustomEphemeralServices bool
+	CallerHadCustomExternalSecrets   bool
 }
 
 // resolvePreviewWithProfiles looks up ServiceProfiles in baseNamespace for each requested service,
@@ -66,9 +73,10 @@ func resolveProfiles(
 ) (*ResolvedPreview, string, error) {
 	rawServices := preview.EffectiveServices()
 	resolved := &ResolvedPreview{
-		MatchedProfiles:    make(map[string]*previewv1alpha1.ServiceProfile),
-		LockedEnvOverrides: make(map[string][]previewv1alpha1.EnvVarOverride),
-		ProfileHookNames:   make(map[string]struct{}),
+		MatchedProfiles:              make(map[string]*previewv1alpha1.ServiceProfile),
+		LockedEnvOverrides:           make(map[string][]previewv1alpha1.EnvVarOverride),
+		ProfileHookNames:             make(map[string]struct{}),
+		ProfileEphemeralServiceNames: make(map[string]struct{}),
 	}
 
 	if preview.Spec.Hooks != nil && (len(preview.Spec.Hooks.PreProvision) > 0 || len(preview.Spec.Hooks.PostTeardown) > 0) {
@@ -76,6 +84,19 @@ func resolveProfiles(
 	}
 	if len(preview.Spec.VolumeOverrides) > 0 {
 		resolved.CallerHadCustomVolumes = true
+	}
+	if len(preview.Spec.EphemeralServices) > 0 {
+		resolved.CallerHadCustomEphemeralServices = true
+		resolved.EphemeralServices = make([]previewv1alpha1.EphemeralServiceSpec, len(preview.Spec.EphemeralServices))
+		for i := range preview.Spec.EphemeralServices {
+			preview.Spec.EphemeralServices[i].DeepCopyInto(&resolved.EphemeralServices[i])
+		}
+	}
+	if preview.Spec.ExternalSecrets != nil && preview.Spec.ExternalSecrets.IsEnabled() {
+		resolved.CallerHadCustomExternalSecrets = true
+	}
+	if preview.Spec.ExternalSecrets != nil {
+		resolved.ExternalSecrets = preview.Spec.ExternalSecrets.DeepCopy()
 	}
 
 	if preview.Spec.Postgres != nil {
@@ -178,6 +199,22 @@ func resolveProfiles(
 			resolved.Redis = mergeRedisSpecs(resolved.Redis, profile.Spec.Redis, locked)
 		}
 
+		// Merge profile EphemeralServices (e.g. OpenBao, Vault, MinIO, Kafka).
+		if len(profile.Spec.EphemeralServices) > 0 {
+			for _, es := range profile.Spec.EphemeralServices {
+				resolved.ProfileEphemeralServiceNames[es.Name] = struct{}{}
+			}
+			resolved.EphemeralServices = mergeEphemeralServices(resolved.EphemeralServices, profile.Spec.EphemeralServices, locked)
+		}
+
+		// Merge profile ExternalSecrets (ESO SecretStore & ExternalSecret branching).
+		if profile.Spec.ExternalSecrets != nil && profile.Spec.ExternalSecrets.IsEnabled() {
+			if !forTeardown && locked && preview.Spec.ExternalSecrets != nil && preview.Spec.ExternalSecrets.Enabled != nil && !*preview.Spec.ExternalSecrets.Enabled {
+				return nil, "ProfileOverrideLocked", fmt.Errorf("ServiceProfile %s/%s locks ExternalSecrets isolation; caller cannot set spec.externalSecrets.enabled=false", ns, profile.Name)
+			}
+			resolved.ExternalSecrets = mergeExternalSecretsSpecs(resolved.ExternalSecrets, profile.Spec.ExternalSecrets, locked)
+		}
+
 		// Merge profile lifecycle hooks (e.g. external resource teardown) and record their names
 		// so caller preview.Spec.EnvOverrides cannot tamper with platform hook environments (S9).
 		if profile.Spec.Hooks != nil {
@@ -234,11 +271,13 @@ func mergeServiceWithProfileWorkload(
 		out.EnvOverrides = append(append([]previewv1alpha1.EnvVarOverride(nil), caller.EnvOverrides...), pw.EnvOverrides...)
 		out.VolumeOverrides = mergeVolumeOverrides(caller.VolumeOverrides, pw.VolumeOverrides)
 		out.ConfigMapOverrides = mergeConfigMapOverrides(caller.ConfigMapOverrides, pw.ConfigMapOverrides)
+		out.SecretOverrides = mergeSecretOverrides(caller.SecretOverrides, pw.SecretOverrides)
 		out.Containers = mergeContainerOverrides(caller.Containers, pw.Containers)
 	} else {
 		out.EnvOverrides = append(append([]previewv1alpha1.EnvVarOverride(nil), pw.EnvOverrides...), caller.EnvOverrides...)
 		out.VolumeOverrides = mergeVolumeOverrides(pw.VolumeOverrides, caller.VolumeOverrides)
 		out.ConfigMapOverrides = mergeConfigMapOverrides(pw.ConfigMapOverrides, caller.ConfigMapOverrides)
+		out.SecretOverrides = mergeSecretOverrides(pw.SecretOverrides, caller.SecretOverrides)
 		out.Containers = mergeContainerOverrides(pw.Containers, caller.Containers)
 	}
 	return out
@@ -435,4 +474,80 @@ func mergeHooksSpecs(callerHooks, profileHooks *previewv1alpha1.HooksSpec, locke
 		out.PostTeardown = appendUnique(out.PostTeardown, profileHooks.PostTeardown)
 	}
 	return out
+}
+
+func mergeEphemeralServices(existing, profileSvcs []previewv1alpha1.EphemeralServiceSpec, locked bool) []previewv1alpha1.EphemeralServiceSpec {
+	if len(profileSvcs) == 0 {
+		return existing
+	}
+	byName := make(map[string]previewv1alpha1.EphemeralServiceSpec, len(existing)+len(profileSvcs))
+	order := make([]string, 0, len(existing)+len(profileSvcs))
+	add := func(s previewv1alpha1.EphemeralServiceSpec, overwrite bool) {
+		if _, exists := byName[s.Name]; exists {
+			if overwrite {
+				byName[s.Name] = *s.DeepCopy()
+			}
+			return
+		}
+		order = append(order, s.Name)
+		byName[s.Name] = *s.DeepCopy()
+	}
+	for _, s := range existing {
+		add(s, true)
+	}
+	for _, s := range profileSvcs {
+		add(s, locked)
+	}
+	out := make([]previewv1alpha1.EphemeralServiceSpec, 0, len(order))
+	for _, n := range order {
+		out = append(out, byName[n])
+	}
+	return out
+}
+
+func mergeExternalSecretsSpecs(existing, profileES *previewv1alpha1.ExternalSecretsSpec, locked bool) *previewv1alpha1.ExternalSecretsSpec {
+	if profileES == nil {
+		return existing
+	}
+	if !locked && existing != nil && existing.Enabled != nil && !*existing.Enabled {
+		return existing
+	}
+	if existing == nil {
+		return profileES.DeepCopy()
+	}
+
+	var base, extra *previewv1alpha1.ExternalSecretsSpec
+	if locked {
+		base = profileES.DeepCopy()
+		extra = existing
+	} else {
+		base = existing.DeepCopy()
+		extra = profileES
+	}
+	if base.Store == nil && extra.Store != nil {
+		base.Store = extra.Store.DeepCopy()
+	}
+	if base.APIVersion == "" {
+		base.APIVersion = extra.APIVersion
+	}
+	if base.StoreName == "" {
+		base.StoreName = extra.StoreName
+	}
+	if base.WaitTimeout == "" {
+		base.WaitTimeout = extra.WaitTimeout
+	}
+	if extra.AutoDiscover {
+		base.AutoDiscover = true
+	}
+	seenRefs := make(map[string]struct{}, len(base.Refs))
+	for _, r := range base.Refs {
+		seenRefs[r] = struct{}{}
+	}
+	for _, r := range extra.Refs {
+		if _, ok := seenRefs[r]; !ok {
+			base.Refs = append(base.Refs, r)
+			seenRefs[r] = struct{}{}
+		}
+	}
+	return base
 }

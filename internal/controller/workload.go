@@ -245,6 +245,7 @@ type workloadReconcileArtifacts struct {
 	StatefulSets    map[string]struct{}
 	Services        map[string]struct{}
 	ConfigMaps      map[string]struct{}
+	Secrets         map[string]struct{}
 	PVCs            map[string]struct{}
 	NetworkPolicies map[string]struct{}
 }
@@ -255,6 +256,7 @@ func newWorkloadArtifacts() *workloadReconcileArtifacts {
 		StatefulSets:    map[string]struct{}{},
 		Services:        map[string]struct{}{},
 		ConfigMaps:      map[string]struct{}{},
+		Secrets:         map[string]struct{}{},
 		PVCs:            map[string]struct{}{},
 		NetworkPolicies: map[string]struct{}{},
 	}
@@ -279,6 +281,24 @@ func buildPreviewPodTemplate(
 	swappedSvcHosts map[string]string, // baselineSvcName -> previewSvcName (for R5 URL rewrites)
 	lockedEnvs []previewv1alpha1.EnvVarOverride, // mandatory ServiceProfile envs always applied LAST (S7)
 	hookOutputs map[string]string, // dynamic outputs from preProvision hooks for ConfigMap overrides (X4)
+	artifacts *workloadReconcileArtifacts,
+) (corev1.PodTemplateSpec, error) {
+	return buildPreviewPodTemplateWithContext(ctx, c, scheme, preview, svc, baselineTemplate, secretEnvMap, swappedSvcHosts, lockedEnvs, hookOutputs, nil, nil, artifacts)
+}
+
+func buildPreviewPodTemplateWithContext(
+	ctx context.Context,
+	c client.Client,
+	scheme *runtime.Scheme,
+	preview *previewv1alpha1.PreviewEnvironment,
+	svc previewv1alpha1.ServiceOverride,
+	baselineTemplate corev1.PodTemplateSpec,
+	secretEnvMap map[string]string,
+	swappedSvcHosts map[string]string,
+	lockedEnvs []previewv1alpha1.EnvVarOverride,
+	hookOutputs map[string]string,
+	extraTemplateVars map[string]string, // additional {{...}} placeholders (Postgres, Redis, EphemeralServices)
+	esoSecretRenameMap map[string]string, // baseline K8s Secret -> ESO-synced preview K8s Secret
 	artifacts *workloadReconcileArtifacts,
 ) (corev1.PodTemplateSpec, error) {
 	ns := preview.Spec.BaseNamespace
@@ -418,7 +438,7 @@ func buildPreviewPodTemplate(
 	if len(cmOverrides) > 0 {
 		cmRenameMap := make(map[string]string, len(cmOverrides))
 		for _, ov := range cmOverrides {
-			clonedName, err := reconcileClonedConfigMap(ctx, c, scheme, preview, svc.TargetService, ov, hookOutputs, swappedSvcHosts)
+			clonedName, err := reconcileClonedConfigMap(ctx, c, scheme, preview, svc.TargetService, ov, hookOutputs, extraTemplateVars, swappedSvcHosts)
 			if err != nil {
 				return corev1.PodTemplateSpec{}, err
 			}
@@ -426,6 +446,34 @@ func buildPreviewPodTemplate(
 			artifacts.ConfigMaps[clonedName] = struct{}{}
 		}
 		rewireConfigMapReferences(podSpec, cmRenameMap)
+	}
+
+	// Rewire ESO-synced preview Kubernetes Secrets before SecretOverrides so SecretOverrides can
+	// cleanly layer on top of ESO-synced preview Secrets when both target the same baseline Secret.
+	if len(esoSecretRenameMap) > 0 {
+		rewireSecretReferences(podSpec, esoSecretRenameMap)
+	}
+
+	// Apply Secret overrides: clone baseline (or ESO-synced preview) Secrets with modified keys and rewire references.
+	secOverrides := mergeSecretOverrides(preview.Spec.SecretOverrides, svc.SecretOverrides)
+	if len(secOverrides) > 0 {
+		secRenameMap := make(map[string]string, len(secOverrides))
+		for _, ov := range secOverrides {
+			sourceName := ov.Name
+			if esoName, ok := esoSecretRenameMap[ov.Name]; ok && esoName != "" {
+				sourceName = esoName
+			}
+			clonedName, err := reconcileClonedSecret(ctx, c, scheme, preview, svc.TargetService, sourceName, ov, hookOutputs, extraTemplateVars, swappedSvcHosts)
+			if err != nil {
+				return corev1.PodTemplateSpec{}, err
+			}
+			secRenameMap[ov.Name] = clonedName
+			if sourceName != ov.Name {
+				secRenameMap[sourceName] = clonedName
+			}
+			artifacts.Secrets[clonedName] = struct{}{}
+		}
+		rewireSecretReferences(podSpec, secRenameMap)
 	}
 
 	// Apply Volume overrides (emptyDir, ephemeralPVC, subPath, configMap, secret, replace) (W2).
@@ -462,10 +510,12 @@ func reconcileWorkload(
 	swappedSvcHosts map[string]string,
 	lockedEnvs []previewv1alpha1.EnvVarOverride,
 	hookOutputs map[string]string,
+	extraTemplateVars map[string]string,
+	esoSecretRenameMap map[string]string,
 	desiredReplicas int32,
 	artifacts *workloadReconcileArtifacts,
 ) (bool, string, error) {
-	template, err := buildPreviewPodTemplate(ctx, c, scheme, preview, svc, baseline.Template, secretEnvMap, swappedSvcHosts, lockedEnvs, hookOutputs, artifacts)
+	template, err := buildPreviewPodTemplateWithContext(ctx, c, scheme, preview, svc, baseline.Template, secretEnvMap, swappedSvcHosts, lockedEnvs, hookOutputs, extraTemplateVars, esoSecretRenameMap, artifacts)
 	if err != nil {
 		return false, "", err
 	}
@@ -978,7 +1028,7 @@ func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName
 	}
 	for i := range deploys.Items {
 		d := &deploys.Items[i]
-		if d.Labels["klados.io/component"] == "redis" || d.Labels["klados.io/component"] == "postgres-ephemeral" {
+		if d.Labels["klados.io/component"] == "redis" || d.Labels["klados.io/component"] == "postgres-ephemeral" || d.Labels["klados.io/component"] == "ephemeral-service" {
 			continue
 		}
 		if _, keep := artifacts.Deployments[d.Name]; !keep {
@@ -1007,7 +1057,7 @@ func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName
 	}
 	for i := range svcs.Items {
 		s := &svcs.Items[i]
-		if s.Labels["klados.io/component"] == "redis" || s.Labels["klados.io/component"] == "postgres-ephemeral" {
+		if s.Labels["klados.io/component"] == "redis" || s.Labels["klados.io/component"] == "postgres-ephemeral" || s.Labels["klados.io/component"] == "ephemeral-service" {
 			continue
 		}
 		if _, keep := artifacts.Services[s.Name]; !keep {
@@ -1023,8 +1073,27 @@ func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName
 	}
 	for i := range cms.Items {
 		cm := &cms.Items[i]
+		if cm.Labels["klados.io/component"] == "ephemeral-service" {
+			continue
+		}
 		if _, keep := artifacts.ConfigMaps[cm.Name]; !keep {
 			if err := c.Delete(ctx, cm); err != nil && !apierrors.IsNotFound(err) {
+				return err
+			}
+		}
+	}
+
+	secs := &corev1.SecretList{}
+	if err := c.List(ctx, secs, client.InNamespace(ns), matchLabels); err != nil {
+		return fmt.Errorf("list preview Secrets: %w", err)
+	}
+	for i := range secs.Items {
+		sec := &secs.Items[i]
+		if sec.Labels["klados.io/component"] != "secret-override" {
+			continue
+		}
+		if _, keep := artifacts.Secrets[sec.Name]; !keep {
+			if err := c.Delete(ctx, sec); err != nil && !apierrors.IsNotFound(err) {
 				return err
 			}
 		}
@@ -1057,7 +1126,7 @@ func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName
 	if err := c.List(ctx, nps, client.InNamespace(ns), matchLabels); err == nil {
 		for i := range nps.Items {
 			np := &nps.Items[i]
-			if np.Labels["klados.io/component"] == "redis" || np.Labels["klados.io/component"] == "postgres-ephemeral" {
+			if np.Labels["klados.io/component"] == "redis" || np.Labels["klados.io/component"] == "postgres-ephemeral" || np.Labels["klados.io/component"] == "ephemeral-service" {
 				continue
 			}
 			if _, keep := artifacts.NetworkPolicies[np.Name]; !keep {
@@ -1085,7 +1154,7 @@ func cleanupWorkloads(ctx context.Context, c client.Client, preview *previewv1al
 		return fmt.Errorf("list preview Deployments for teardown: %w", err)
 	}
 	for i := range deploys.Items {
-		if deploys.Items[i].Labels["klados.io/component"] == "redis" || deploys.Items[i].Labels["klados.io/component"] == "postgres-ephemeral" {
+		if deploys.Items[i].Labels["klados.io/component"] == "redis" || deploys.Items[i].Labels["klados.io/component"] == "postgres-ephemeral" || deploys.Items[i].Labels["klados.io/component"] == "ephemeral-service" {
 			continue
 		}
 		if delErr := c.Delete(ctx, &deploys.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
@@ -1108,7 +1177,7 @@ func cleanupWorkloads(ctx context.Context, c client.Client, preview *previewv1al
 		return fmt.Errorf("list preview Services for teardown: %w", err)
 	}
 	for i := range svcs.Items {
-		if svcs.Items[i].Labels["klados.io/component"] == "redis" || svcs.Items[i].Labels["klados.io/component"] == "postgres-ephemeral" {
+		if svcs.Items[i].Labels["klados.io/component"] == "redis" || svcs.Items[i].Labels["klados.io/component"] == "postgres-ephemeral" || svcs.Items[i].Labels["klados.io/component"] == "ephemeral-service" {
 			continue
 		}
 		if delErr := c.Delete(ctx, &svcs.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
@@ -1121,7 +1190,23 @@ func cleanupWorkloads(ctx context.Context, c client.Client, preview *previewv1al
 		return fmt.Errorf("list preview ConfigMaps for teardown: %w", err)
 	}
 	for i := range cms.Items {
+		if cms.Items[i].Labels["klados.io/component"] == "ephemeral-service" {
+			continue
+		}
 		if delErr := c.Delete(ctx, &cms.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
+			return delErr
+		}
+	}
+
+	secs := &corev1.SecretList{}
+	if err := c.List(ctx, secs, client.InNamespace(ns), matchLabels); err != nil {
+		return fmt.Errorf("list preview Secrets for teardown: %w", err)
+	}
+	for i := range secs.Items {
+		if secs.Items[i].Labels["klados.io/component"] != "secret-override" {
+			continue
+		}
+		if delErr := c.Delete(ctx, &secs.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
 			return delErr
 		}
 	}
@@ -1141,7 +1226,7 @@ func cleanupWorkloads(ctx context.Context, c client.Client, preview *previewv1al
 	nps := &networkingv1.NetworkPolicyList{}
 	if err := c.List(ctx, nps, client.InNamespace(ns), matchLabels); err == nil {
 		for i := range nps.Items {
-			if nps.Items[i].Labels["klados.io/component"] == "redis" || nps.Items[i].Labels["klados.io/component"] == "postgres-ephemeral" {
+			if nps.Items[i].Labels["klados.io/component"] == "redis" || nps.Items[i].Labels["klados.io/component"] == "postgres-ephemeral" || nps.Items[i].Labels["klados.io/component"] == "ephemeral-service" {
 				continue
 			}
 			if delErr := c.Delete(ctx, &nps.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
@@ -1306,6 +1391,7 @@ func reconcileClonedConfigMap(
 	targetService string,
 	ov previewv1alpha1.ConfigMapOverride,
 	hookOutputs map[string]string,
+	extraTemplateVars map[string]string,
 	swappedSvcHosts map[string]string,
 ) (string, error) {
 	ns := preview.Spec.BaseNamespace
@@ -1329,17 +1415,7 @@ func reconcileClonedConfigMap(
 		}
 	}
 
-	replPairs := []string{
-		"{{.PreviewName}}", preview.Name,
-		"{{.BaseNamespace}}", preview.Spec.BaseNamespace,
-		"{{.WorkloadName}}", preview.WorkloadNameFor(targetService),
-		"{{.TargetService}}", targetService,
-	}
-	// Expose dynamic preProvision hook outputs to ConfigMapOverrides via {{.HookOutput.<KEY>}} (X4).
-	for hk, hv := range hookOutputs {
-		replPairs = append(replPairs, "{{.HookOutput."+hk+"}}", hv)
-	}
-	replacer := strings.NewReplacer(replPairs...)
+	replacer := buildOverrideReplacer(preview, targetService, hookOutputs, extraTemplateVars)
 	for k, v := range ov.Data {
 		mergedData[k] = replacer.Replace(v)
 	}
@@ -1419,6 +1495,198 @@ func rewireConfigMapReferences(podSpec *corev1.PodSpec, renameMap map[string]str
 				if c.Env[j].ValueFrom != nil && c.Env[j].ValueFrom.ConfigMapKeyRef != nil {
 					if newName, ok := renameMap[c.Env[j].ValueFrom.ConfigMapKeyRef.Name]; ok {
 						c.Env[j].ValueFrom.ConfigMapKeyRef.Name = newName
+					}
+				}
+			}
+		}
+	}
+	rewireContainers(podSpec.Containers)
+	rewireContainers(podSpec.InitContainers)
+}
+
+func buildOverrideReplacer(
+	preview *previewv1alpha1.PreviewEnvironment,
+	targetService string,
+	hookOutputs map[string]string,
+	extraTemplateVars map[string]string,
+) *strings.Replacer {
+	replPairs := []string{
+		"{{.PreviewName}}", preview.Name,
+		"{{.BaseNamespace}}", preview.Spec.BaseNamespace,
+		"{{.WorkloadName}}", preview.WorkloadNameFor(targetService),
+		"{{.TargetService}}", targetService,
+		"{{.PreviewSecretName}}", preview.SecretName(),
+	}
+	hookKeys := make([]string, 0, len(hookOutputs))
+	for hk := range hookOutputs {
+		hookKeys = append(hookKeys, hk)
+	}
+	sort.Strings(hookKeys)
+	for _, hk := range hookKeys {
+		replPairs = append(replPairs, "{{.HookOutput."+hk+"}}", hookOutputs[hk])
+	}
+	extraKeys := make([]string, 0, len(extraTemplateVars))
+	for ek := range extraTemplateVars {
+		extraKeys = append(extraKeys, ek)
+	}
+	sort.Strings(extraKeys)
+	for _, ek := range extraKeys {
+		replPairs = append(replPairs, ek, extraTemplateVars[ek])
+	}
+	return strings.NewReplacer(replPairs...)
+}
+
+func mergeSecretOverrides(global, perSvc []previewv1alpha1.SecretOverride) []previewv1alpha1.SecretOverride {
+	if len(global) == 0 && len(perSvc) == 0 {
+		return nil
+	}
+	byName := make(map[string]*previewv1alpha1.SecretOverride, len(global)+len(perSvc))
+	var order []string
+	add := func(ov previewv1alpha1.SecretOverride) {
+		if existing, ok := byName[ov.Name]; ok {
+			if existing.Data == nil {
+				existing.Data = map[string]string{}
+			}
+			for k, v := range ov.Data {
+				existing.Data[k] = v
+			}
+			return
+		}
+		order = append(order, ov.Name)
+		cp := ov.DeepCopy()
+		if cp.Data == nil {
+			cp.Data = map[string]string{}
+		}
+		byName[ov.Name] = cp
+	}
+	for _, ov := range global {
+		add(ov)
+	}
+	for _, ov := range perSvc {
+		add(ov)
+	}
+	out := make([]previewv1alpha1.SecretOverride, 0, len(order))
+	for _, n := range order {
+		out = append(out, *byName[n])
+	}
+	return out
+}
+
+func reconcileClonedSecret(
+	ctx context.Context,
+	c client.Client,
+	scheme *runtime.Scheme,
+	preview *previewv1alpha1.PreviewEnvironment,
+	targetService string,
+	sourceSecretName string,
+	ov previewv1alpha1.SecretOverride,
+	hookOutputs map[string]string,
+	extraTemplateVars map[string]string,
+	swappedSvcHosts map[string]string,
+) (string, error) {
+	ns := preview.Spec.BaseNamespace
+	baseSec := &corev1.Secret{}
+	err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: sourceSecretName}, baseSec)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return "", fmt.Errorf("get baseline Secret %s/%s: %w", ns, sourceSecretName, err)
+	}
+
+	mergedData := map[string][]byte{}
+	secType := corev1.SecretTypeOpaque
+	if err == nil {
+		if baseSec.Type != "" {
+			secType = baseSec.Type
+		}
+		for k, v := range baseSec.Data {
+			mergedData[k] = append([]byte(nil), v...)
+		}
+		for k, v := range baseSec.StringData {
+			mergedData[k] = []byte(v)
+		}
+	}
+
+	replacer := buildOverrideReplacer(preview, targetService, hookOutputs, extraTemplateVars)
+	for k, v := range ov.Data {
+		val := replacer.Replace(v)
+		if preview.Spec.Routing != nil && preview.Spec.Routing.RewriteServiceURLs && len(swappedSvcHosts) > 0 {
+			val = rewriteStringServiceURLs(val, ns, swappedSvcHosts)
+		}
+		mergedData[k] = []byte(val)
+	}
+
+	clonedName := safeResourceName("sec", ov.Name, targetService, preview.Name)
+	labels := previewManagedLabels(preview.Name, targetService)
+	labels["klados.io/component"] = "secret-override"
+	desired := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      clonedName,
+			Namespace: ns,
+			Labels:    labels,
+		},
+		Type: secType,
+		Data: mergedData,
+	}
+	setOwnerRefIfSameNamespace(preview, desired, scheme)
+
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		existing := &corev1.Secret{}
+		getErr := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: clonedName}, existing)
+		if apierrors.IsNotFound(getErr) {
+			return c.Create(ctx, desired.DeepCopy())
+		}
+		if getErr != nil {
+			return getErr
+		}
+		if ownerErr := assertOwnedByPreview("Secret", existing, preview.Name); ownerErr != nil {
+			return ownerErr
+		}
+		existing.Labels = desired.Labels
+		existing.Type = desired.Type
+		existing.Data = desired.Data
+		setOwnerRefIfSameNamespace(preview, existing, scheme)
+		return c.Update(ctx, existing)
+	}); err != nil {
+		return "", fmt.Errorf("reconcile cloned Secret %s: %w", clonedName, err)
+	}
+
+	return clonedName, nil
+}
+
+func rewireSecretReferences(podSpec *corev1.PodSpec, renameMap map[string]string) {
+	if len(renameMap) == 0 {
+		return
+	}
+	for i := range podSpec.Volumes {
+		vol := &podSpec.Volumes[i]
+		if vol.Secret != nil {
+			if newName, ok := renameMap[vol.Secret.SecretName]; ok {
+				vol.Secret.SecretName = newName
+			}
+		}
+		if vol.Projected != nil {
+			for j := range vol.Projected.Sources {
+				if vol.Projected.Sources[j].Secret != nil {
+					if newName, ok := renameMap[vol.Projected.Sources[j].Secret.Name]; ok {
+						vol.Projected.Sources[j].Secret.Name = newName
+					}
+				}
+			}
+		}
+	}
+	rewireContainers := func(containers []corev1.Container) {
+		for i := range containers {
+			c := &containers[i]
+			for j := range c.EnvFrom {
+				if c.EnvFrom[j].SecretRef != nil {
+					if newName, ok := renameMap[c.EnvFrom[j].SecretRef.Name]; ok {
+						c.EnvFrom[j].SecretRef.Name = newName
+					}
+				}
+			}
+			for j := range c.Env {
+				if c.Env[j].ValueFrom != nil && c.Env[j].ValueFrom.SecretKeyRef != nil {
+					if newName, ok := renameMap[c.Env[j].ValueFrom.SecretKeyRef.Name]; ok {
+						c.Env[j].ValueFrom.SecretKeyRef.Name = newName
 					}
 				}
 			}

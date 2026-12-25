@@ -38,6 +38,8 @@ type PreviewSummary struct {
 	PostgresDatabases  []previewv1alpha1.PostgresDatabaseStatus `json:"postgresDatabases,omitempty"`
 	RedisDbIndex       *int32                                   `json:"redisDbIndex,omitempty"`
 	RedisService       string                                   `json:"redisService,omitempty"`
+	EphemeralServices  []previewv1alpha1.EphemeralServiceStatus `json:"ephemeralServices,omitempty"`
+	ExternalSecrets    *previewv1alpha1.ExternalSecretsStatus   `json:"externalSecrets,omitempty"`
 	ExpiresAt          string                                   `json:"expiresAt,omitempty"`
 	Conditions         []previewv1alpha1.PreviewCondition       `json:"conditions,omitempty"`
 }
@@ -83,6 +85,8 @@ func summarizePreview(p *previewv1alpha1.PreviewEnvironment) PreviewSummary {
 		PostgresDatabases:  p.Status.PostgresDatabases,
 		RedisDbIndex:       p.Status.RedisDbIndex,
 		RedisService:       p.Status.RedisService,
+		EphemeralServices:  p.Status.EphemeralServices,
+		ExternalSecrets:    p.Status.ExternalSecrets,
 		ExpiresAt:          p.Status.ExpiresAt,
 		Conditions:         p.Status.Conditions,
 	}
@@ -152,6 +156,15 @@ func printSummary(w io.Writer, s PreviewSummary, asJSON bool) error {
 		fmt.Fprintf(w, "Redis:     %s (ephemeral)\n", s.RedisService)
 	} else if s.RedisDbIndex != nil {
 		fmt.Fprintf(w, "Redis DB:  %d\n", *s.RedisDbIndex)
+	}
+	if len(s.EphemeralServices) > 0 {
+		fmt.Fprintln(w, "Ephemeral:")
+		for _, es := range s.EphemeralServices {
+			fmt.Fprintf(w, "  - %s (%s) ready=%v\n", es.Name, es.Address, es.Ready)
+		}
+	}
+	if s.ExternalSecrets != nil && s.ExternalSecrets.StoreName != "" {
+		fmt.Fprintf(w, "ESO Store: %s (secrets=%d ready=%v)\n", s.ExternalSecrets.StoreName, len(s.ExternalSecrets.ClonedSecrets), s.ExternalSecrets.Ready)
 	}
 	if s.ExpiresAt != "" {
 		fmt.Fprintf(w, "Expires:   %s\n", s.ExpiresAt)

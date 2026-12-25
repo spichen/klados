@@ -70,6 +70,12 @@ spec:
                 blockCustomVolumeOverrides:
                   type: boolean
                   default: false
+                blockCustomEphemeralServices:
+                  type: boolean
+                  default: false
+                blockCustomExternalSecrets:
+                  type: boolean
+                  default: false
                 blockCallerSecretRefs:
                   type: boolean
                   default: false
@@ -132,6 +138,12 @@ spec:
                   type: boolean
                   default: false
                 blockCustomVolumeOverrides:
+                  type: boolean
+                  default: false
+                blockCustomEphemeralServices:
+                  type: boolean
+                  default: false
+                blockCustomExternalSecrets:
                   type: boolean
                   default: false
                 blockCallerSecretRefs:
@@ -333,6 +345,19 @@ spec:
                               type: object
                               x-kubernetes-preserve-unknown-fields: true
                       configMapOverrides:
+                        type: array
+                        items:
+                          type: object
+                          required: [name, data]
+                          properties:
+                            name:
+                              type: string
+                              minLength: 1
+                            data:
+                              type: object
+                              additionalProperties:
+                                type: string
+                      secretOverrides:
                         type: array
                         items:
                           type: object
@@ -609,6 +634,141 @@ spec:
                       type: array
                       items:
                         type: string
+                ephemeralServices:
+                  type: array
+                  description: Reusable per-preview ephemeral stateful dependencies (e.g. OpenBao, Vault, MinIO, Kafka).
+                  items:
+                    type: object
+                    required: [name, image, port]
+                    properties:
+                      name:
+                        type: string
+                        minLength: 1
+                      image:
+                        type: string
+                        minLength: 1
+                      command:
+                        type: array
+                        items:
+                          type: string
+                      args:
+                        type: array
+                        items:
+                          type: string
+                      port:
+                        type: integer
+                        minimum: 1
+                        maximum: 65535
+                      extraPorts:
+                        type: array
+                        items:
+                          type: object
+                          required: [name, port]
+                          properties:
+                            name:
+                              type: string
+                              minLength: 1
+                            port:
+                              type: integer
+                              minimum: 1
+                              maximum: 65535
+                            protocol:
+                              type: string
+                              enum: [TCP, UDP, SCTP]
+                      env:
+                        type: array
+                        items:
+                          type: object
+                          required: [name]
+                          properties:
+                            name:
+                              type: string
+                            value:
+                              type: string
+                            valueFrom:
+                              type: object
+                              x-kubernetes-preserve-unknown-fields: true
+                            remove:
+                              type: boolean
+                      generatedSecrets:
+                        type: array
+                        items:
+                          type: string
+                      configFiles:
+                        type: object
+                        additionalProperties:
+                          type: string
+                      configMountPath:
+                        type: string
+                      readinessPath:
+                        type: string
+                      injectEnv:
+                        type: object
+                        additionalProperties:
+                          type: string
+                      services:
+                        type: array
+                        items:
+                          type: string
+                      resources:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                      networkPolicy:
+                        type: boolean
+                        default: true
+                      allowedNamespaces:
+                        type: array
+                        items:
+                          type: string
+                      runAsUser:
+                        type: integer
+                        format: int64
+                externalSecrets:
+                  type: object
+                  description: External Secrets Operator (ESO) SecretStore & ExternalSecret branching with pod Secret rewiring.
+                  properties:
+                    enabled:
+                      type: boolean
+                    apiVersion:
+                      type: string
+                      enum: [auto, v1, v1beta1]
+                      default: auto
+                    storeName:
+                      type: string
+                    store:
+                      type: object
+                      properties:
+                        sourceStoreRef:
+                          type: string
+                        sourceStoreKind:
+                          type: string
+                          enum: [SecretStore, ClusterSecretStore]
+                        vault:
+                          type: object
+                          properties:
+                            server:
+                              type: string
+                            path:
+                              type: string
+                            version:
+                              type: string
+                              enum: [v1, v2]
+                            namespace:
+                              type: string
+                            tokenSecretName:
+                              type: string
+                            tokenSecretKey:
+                              type: string
+                    refs:
+                      type: array
+                      items:
+                        type: string
+                    autoDiscover:
+                      type: boolean
+                      default: false
+                    waitTimeout:
+                      type: string
+                      default: 2m
                 ttl:
                   type: string
                   default: 24h
@@ -672,6 +832,19 @@ spec:
                         type: object
                         x-kubernetes-preserve-unknown-fields: true
                 configMapOverrides:
+                  type: array
+                  items:
+                    type: object
+                    required: [name, data]
+                    properties:
+                      name:
+                        type: string
+                        minLength: 1
+                      data:
+                        type: object
+                        additionalProperties:
+                          type: string
+                secretOverrides:
                   type: array
                   items:
                     type: object
@@ -851,6 +1024,38 @@ spec:
                   type: integer
                 redisService:
                   type: string
+                ephemeralServices:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                      serviceName:
+                        type: string
+                      address:
+                        type: string
+                      authSecretName:
+                        type: string
+                      ready:
+                        type: boolean
+                      message:
+                        type: string
+                externalSecrets:
+                  type: object
+                  properties:
+                    apiVersion:
+                      type: string
+                    storeName:
+                      type: string
+                    clonedSecrets:
+                      type: object
+                      additionalProperties:
+                        type: string
+                    ready:
+                      type: boolean
+                    message:
+                      type: string
                 lastDeployedAt:
                   type: string
                   format: date-time
@@ -1011,6 +1216,11 @@ spec:
                         items:
                           type: object
                           x-kubernetes-preserve-unknown-fields: true
+                      secretOverrides:
+                        type: array
+                        items:
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
                       resources:
                         type: object
                         x-kubernetes-preserve-unknown-fields: true
@@ -1018,6 +1228,14 @@ spec:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
                 redis:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                ephemeralServices:
+                  type: array
+                  items:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
+                externalSecrets:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
                 hooks:
@@ -1077,6 +1295,12 @@ rules:
   - apiGroups: ["snapshot.storage.k8s.io"]
     resources: ["volumesnapshots"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["external-secrets.io"]
+    resources: ["secretstores", "externalsecrets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["external-secrets.io"]
+    resources: ["clustersecretstores"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

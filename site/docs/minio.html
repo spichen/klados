@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MinIO &amp; S3 — Klados Documentation</title>
+  <meta name="description" content="Isolate MinIO and S3-compatible object storage per preview environment in Kubernetes using ephemeralServices or bucket lifecycle hooks." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <img class="brand-mark-svg" src="../favicon.svg" width="36" height="36" alt="" aria-hidden="true" />
+        <span>klados</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../index.html" class="nav-keep">Home</a>
+        <a href="index.html" class="active nav-keep">Documentation</a>
+        <a href="ci.html">CI/CD</a>
+        <a href="../index.html#playground" class="btn btn-primary btn-sm">Live simulator</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container docs-layout docs-layout-wide">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <button id="docs-sidebar-toggle" class="docs-sidebar-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar-nav">
+        <span>Documentation menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+
+      <div id="docs-sidebar-nav" class="docs-sidebar-nav">
+        <div class="docs-search-wrap">
+          <input id="docs-search" class="docs-search" type="search" placeholder="Search all docs..." aria-label="Search all documentation" autocomplete="off" />
+          <span class="docs-search-kbd" aria-hidden="true">/</span>
+          <div id="docs-search-results" class="docs-search-results" role="region" aria-label="Search results"></div>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Getting started</div>
+          <a class="sidebar-link" href="index.html">Overview &amp; installation</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Core concepts</div>
+          <a class="sidebar-link" href="architecture.html">Architecture &amp; routing</a>
+          <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Stateful services</div>
+          <a class="sidebar-link" href="stateful-services.html">Overview</a>
+          <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
+          <a class="sidebar-link" href="redis.html">Redis</a>
+          <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
+          <a class="sidebar-link active" href="minio.html">MinIO &amp; S3</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">CI/CD integration</div>
+          <a class="sidebar-link" href="ci.html">CI overview &amp; RBAC</a>
+          <a class="sidebar-link" href="ci-github.html">GitHub Actions</a>
+          <a class="sidebar-link" href="ci-gitlab.html">GitLab CI</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Monorepo</div>
+          <a class="sidebar-link" href="monorepo.html">Overview</a>
+          <a class="sidebar-link" href="monorepo-nx.html">Nx</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Runtimes &amp; CRDs</div>
+          <a class="sidebar-link" href="runtimes.html">Overview</a>
+          <a class="sidebar-link" href="agent-substrate.html">Agent Substrate</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Reference</div>
+          <a class="sidebar-link" href="reference.html">CRDs &amp; CLI reference</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+        <a href="index.html">Docs</a>
+        <span aria-hidden="true">/</span>
+        <a href="stateful-services.html">Stateful services</a>
+        <span aria-hidden="true">/</span>
+        <span>MinIO &amp; S3</span>
+      </nav>
+
+      <h1>MinIO &amp; S3 Object Storage</h1>
+      <p class="docs-lead">
+        Isolate S3-compatible object storage per preview environment—either by spinning up a dedicated, password-protected ephemeral MinIO pod via <code>ephemeralServices</code>, or by provisioning a per-preview bucket on shared MinIO / AWS S3 via lifecycle hooks.
+      </p>
+
+      <section id="modes" class="docs-section">
+        <h2>Choosing an isolation mode</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Pattern</th>
+                <th>Isolation level</th>
+                <th>Works with</th>
+                <th>Teardown</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Ephemeral MinIO (<code>ephemeralServices</code>)</strong> <span class="pill pill-green">Recommended</span></td>
+                <td>Dedicated pod, random root password, <code>NetworkPolicy</code></td>
+                <td>Any S3 SDK (<code>@aws-sdk/client-s3</code>, <code>boto3</code>, <code>minio-go</code>)</td>
+                <td>Instant (Deployment, Service, Secrets deleted automatically)</td>
+              </tr>
+              <tr>
+                <td><strong>Shared MinIO / AWS S3 bucket (<code>hooks</code>)</strong></td>
+                <td>Dedicated bucket per preview (<code>prev-&lt;id&gt;-uploads</code>)</td>
+                <td>Shared MinIO, AWS S3, Cloudflare R2, GCS S3-compat</td>
+                <td><code>postTeardown</code> Job deletes preview bucket and objects</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="ephemeral-minio" class="docs-section">
+        <h2>Pattern 1: Ephemeral MinIO pod per preview</h2>
+        <p>
+          Declare MinIO inside a locked <code>ServiceProfile</code> using <code>ephemeralServices</code>. Klados generates random root credentials in a protected Kubernetes <code>Secret</code>, projects <code>MINIO_ROOT_PASSWORD</code> via <code>SecretKeyRef</code>, isolates ingress with a <code>NetworkPolicy</code>, and runs a <code>preProvision</code> hook once MinIO passes <code>/minio/health/ready</code> to create buckets or mirror fixtures:
+        </p>
+
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>ServiceProfile — Ephemeral MinIO + bucket init hook</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: klados.io/v1alpha1
+kind: ServiceProfile
+metadata:
+  name: media-api
+  namespace: staging
+spec:
+  lockOverrides: true
+  workloads:
+    - targetService: media-api
+      httpRouteRef: staging-gateway-route
+      envOverrides:
+        - name: S3_FORCE_PATH_STYLE
+          value: "true"
+        - name: S3_BUCKET
+          value: "uploads"
+  ephemeralServices:
+    - name: minio
+      image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+      port: 9000
+      extraPorts:
+        - name: console
+          port: 9001
+      readinessPath: /minio/health/ready
+      args: ["server", "/data", "--console-address", ":9001"]
+      generatedSecrets: ["root_password"]
+      env:
+        - name: MINIO_ROOT_USER
+          value: "klados-preview"
+        - name: MINIO_ROOT_PASSWORD
+          value: "{{.GeneratedSecret.root_password}}"
+      injectEnv:
+        S3_ENDPOINT: "{{.ServiceURL}}"
+        AWS_ACCESS_KEY_ID: "klados-preview"
+        AWS_SECRET_ACCESS_KEY: "{{.GeneratedSecret.root_password}}"
+  hooks:
+    preProvision:
+      - name: minio-init-buckets
+        image: minio/mc:latest
+        command: ["/bin/sh", "-c"]
+        args:
+          - |
+            set -eu
+            mc alias set prev "$S3_ENDPOINT" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY"
+            mc mb --ignore-existing prev/uploads
+            mc mb --ignore-existing prev/exports</pre>
+        </div>
+
+        <div class="callout callout-info">
+          <strong>Seeding lightweight fixtures:</strong> Mount read-only staging credentials onto the <code>minio-init-buckets</code> hook in your platform <code>ServiceProfile</code> and run <code>mc mirror staging/fixtures prev/uploads</code> to seed test assets automatically.
+        </div>
+      </section>
+
+      <section id="shared-s3" class="docs-section">
+        <h2>Pattern 2: Isolated bucket on shared MinIO or AWS S3</h2>
+        <p>
+          When you already run a shared MinIO cluster or AWS S3 and want zero extra pods per preview, provision a preview-scoped bucket in <code>preProvision</code>, emit <code>S3_BUCKET</code> via <code>$KLADOS_OUTPUT_FILE</code>, and clean it up in <code>postTeardown</code>:
+        </p>
+
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>ServiceProfile — Per-preview bucket on shared MinIO / S3</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: klados.io/v1alpha1
+kind: ServiceProfile
+metadata:
+  name: media-api
+  namespace: staging
+spec:
+  lockOverrides: true
+  workloads:
+    - targetService: media-api
+      httpRouteRef: staging-gateway-route
+  hooks:
+    preProvision:
+      - name: s3-create-bucket
+        image: minio/mc:latest
+        serviceAccountName: preview-s3-provisioner
+        envFrom:
+          - secretRef:
+              name: staging-minio-admin
+        command: ["/bin/sh", "-c"]
+        args:
+          - |
+            set -eu
+            BUCKET="prev-${PREVIEW_ID}-uploads"
+            mc alias set s3 "$STAGING_S3_ENDPOINT" "$STAGING_S3_ACCESS_KEY" "$STAGING_S3_SECRET_KEY"
+            mc mb --ignore-existing "s3/${BUCKET}"
+            printf 'S3_BUCKET=%s\n' "$BUCKET" > "$KLADOS_OUTPUT_FILE"
+    postTeardown:
+      - name: s3-delete-bucket
+        image: minio/mc:latest
+        serviceAccountName: preview-s3-provisioner
+        envFrom:
+          - secretRef:
+              name: staging-minio-admin
+        command: ["/bin/sh", "-c"]
+        args:
+          - |
+            set -eu
+            mc alias set s3 "$STAGING_S3_ENDPOINT" "$STAGING_S3_ACCESS_KEY" "$STAGING_S3_SECRET_KEY"
+            mc rb --force "s3/prev-${PREVIEW_ID}-uploads" || true
+        continueOnFailure: true</pre>
+        </div>
+      </section>
+
+      <section id="guardrails" class="docs-section">
+        <h2>Policy &amp; security guardrails</h2>
+        <ul>
+          <li>Add <code>minio/minio</code> and <code>minio/mc</code> (or your internal mirror) to <code>KladosPolicy.spec.allowedImageRegistries</code>.</li>
+          <li>Enable <code>blockCustomEphemeralServices: true</code> and <code>blockCustomHooks: true</code> so only platform-owned <code>ServiceProfile</code>s can reference <code>staging-minio-admin</code> or spin up MinIO pods.</li>
+          <li>Generated MinIO credentials in <code>eph-prev-&lt;preview&gt;-minio-auth</code> are automatically protected from caller secret references.</li>
+        </ul>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a class="doc-pager-link" href="vault.html">
+          <span class="doc-pager-label">← Previous</span>
+          <span class="doc-pager-title">Vault &amp; OpenBao</span>
+        </a>
+        <a class="doc-pager-link doc-pager-next" href="statefulsets.html">
+          <span class="doc-pager-label">Next →</span>
+          <span class="doc-pager-title">StatefulSets &amp; Ephemeral</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="docs-toc-title">On this page</div>
+      <a class="docs-toc-link active" href="#modes">Choosing a mode</a>
+      <a class="docs-toc-link" href="#ephemeral-minio">Ephemeral MinIO</a>
+      <a class="docs-toc-link" href="#shared-s3">Shared MinIO / S3</a>
+      <a class="docs-toc-link" href="#guardrails">Policy &amp; security</a>
+    </aside>
+  </div>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong>Klados</strong>: Ephemeral preview environment operator for Kubernetes</span>
+      <a href="../index.html">← Back to landing page</a>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

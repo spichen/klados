@@ -87,6 +87,11 @@ spec:
                         items:
                           type: object
                           x-kubernetes-preserve-unknown-fields: true
+                      secretOverrides:
+                        type: array
+                        items:
+                          type: object
+                          x-kubernetes-preserve-unknown-fields: true
                       resources:
                         type: object
                         x-kubernetes-preserve-unknown-fields: true
@@ -94,6 +99,14 @@ spec:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
                 redis:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                ephemeralServices:
+                  type: array
+                  items:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
+                externalSecrets:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
                 hooks:

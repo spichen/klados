@@ -46,6 +46,29 @@ spec:
     networkPolicy: true                                      # default true: isolate to this preview's pods
     envVarName: REDIS_URL
     envVarNames: ["JOBS_REDIS_URL"]
+  ephemeralServices:                                         # Reusable per-preview pods (OpenBao, Vault, MinIO, Kafka, MongoDB, ...)
+    - name: openbao
+      image: openbao/openbao:2
+      port: 8200
+      readinessPath: /v1/sys/health
+      generatedSecrets: ["root_token"]
+      allowedNamespaces: ["external-secrets"]
+      injectEnv:
+        VAULT_ADDR: "{{.ServiceURL}}"
+        VAULT_TOKEN: "{{.GeneratedSecret.root_token}}"
+  externalSecrets:                                           # Native ESO SecretStore & ExternalSecret branching
+    autoDiscover: true
+    store:
+      sourceStoreRef: staging-vault
+      sourceStoreKind: ClusterSecretStore
+      vault:
+        server: "{{.EphemeralService.openbao.URL}}"
+        tokenSecretName: "{{.EphemeralService.openbao.AuthSecretName}}"
+        tokenSecretKey: root_token
+  secretOverrides:                                           # Clone baseline/ESO K8s Secrets with key overrides & pod rewiring
+    - name: app-secrets
+      data:
+        DATABASE_URL: "{{.PostgresURL}}"
   idleSleepAfter: 30m                                        # Scale workloads to 0 when idle; woken by klados-proxy
   ttl: 24h                                                   # Measured from last update, renewal, or proxy activity
 ```
@@ -126,6 +149,9 @@ spec:
   requireServiceProfile: true                                # Allow only services with a platform-owned ServiceProfile
   blockCustomHooks: true                                     # Allow profile hooks only; reject caller-supplied hooks
   blockCustomVolumeOverrides: true                           # Allow profile volume overrides only
+  blockCustomEphemeralServices: true                         # Allow profile ephemeralServices only
+  blockCustomExternalSecrets: true                           # Allow profile externalSecrets only
+  blockCallerSecretRefs: true                                # Allow profile secret refs & secretOverrides only
   allowedImageRegistries:
     - registry.example.com/org/
   deniedServices:

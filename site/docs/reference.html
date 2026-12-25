@@ -57,6 +57,9 @@
           <a class="sidebar-link" href="stateful-services.html">Overview</a>
           <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
           <a class="sidebar-link" href="redis.html">Redis</a>
+          <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
+          <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
         </div>
 
         <div class="sidebar-group">
@@ -120,7 +123,7 @@
               <tr>
                 <td><code>spec.services[]</code></td>
                 <td><code>[]ServiceOverride</code></td>
-                <td>List of <code>Deployment</code>, <code>StatefulSet</code>, or <code>ServiceProfile</code> targets: <code>targetService</code>, <code>profileRef</code>, <code>workloadKind</code>, <code>serviceName</code>, optional <code>image</code> (inherits baseline image when omitted), <code>containers</code>, <code>updateInitContainers</code>, <code>httpRouteRef</code>, <code>meshRouting</code>, <code>envOverrides</code>, <code>volumeOverrides</code>, <code>configMapOverrides</code>, and <code>resources</code>.</td>
+                <td>List of <code>Deployment</code>, <code>StatefulSet</code>, or <code>ServiceProfile</code> targets: <code>targetService</code>, <code>profileRef</code>, <code>workloadKind</code>, <code>serviceName</code>, optional <code>image</code> (inherits baseline image when omitted), <code>containers</code>, <code>updateInitContainers</code>, <code>httpRouteRef</code>, <code>meshRouting</code>, <code>envOverrides</code>, <code>volumeOverrides</code>, <code>configMapOverrides</code>, <code>secretOverrides</code>, and <code>resources</code>.</td>
               </tr>
               <tr>
                 <td><code>spec.routing</code></td>
@@ -136,6 +139,21 @@
                 <td><code>spec.redis</code></td>
                 <td><code>RedisSpec</code></td>
                 <td><code>mode</code> (<code>ephemeral</code> by default, or <code>logical-db</code>), <code>auth</code>, <code>networkPolicy</code>, <code>authSecretRef</code>, <code>tls</code>, <code>envVarNames[]</code>, <code>resources</code>, and <code>maxMemory</code>.</td>
+              </tr>
+              <tr>
+                <td><code>spec.ephemeralServices[]</code></td>
+                <td><code>[]EphemeralServiceSpec</code></td>
+                <td>Reusable per-preview ephemeral pods (OpenBao, Vault, MinIO, Kafka/Redpanda, MongoDB, MySQL, OpenSearch) with <code>generatedSecrets</code>, templated <code>configFiles</code>, <code>readinessPath</code>, <code>networkPolicy</code> + <code>allowedNamespaces</code>, and <code>injectEnv</code>.</td>
+              </tr>
+              <tr>
+                <td><code>spec.externalSecrets</code></td>
+                <td><code>ExternalSecretsSpec</code></td>
+                <td>External Secrets Operator (ESO) branching: namespaced preview <code>SecretStore</code> (<code>sourceStoreRef</code>, <code>vault</code> overrides), explicit <code>refs[]</code> or <code>autoDiscover</code> cloning, and automatic pod Secret rewiring.</td>
+              </tr>
+              <tr>
+                <td><code>spec.secretOverrides[]</code></td>
+                <td><code>[]SecretOverride</code></td>
+                <td>Clone baseline or ESO-synced Kubernetes <code>Secret</code>s with templated key overrides and rewire pod <code>volumes</code>, <code>envFrom</code>, and <code>secretKeyRef</code> references.</td>
               </tr>
               <tr>
                 <td><code>spec.hooks</code></td>

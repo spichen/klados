@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -25,6 +26,8 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
+	"github.com/spichen/klados/internal/ephemeral"
+	"github.com/spichen/klados/internal/eso"
 	"github.com/spichen/klados/internal/poddefaults"
 	"github.com/spichen/klados/internal/postgres"
 	"github.com/spichen/klados/internal/redis"
@@ -38,13 +41,15 @@ const (
 // PreviewEnvironmentReconciler reconciles a PreviewEnvironment object.
 type PreviewEnvironmentReconciler struct {
 	client.Client
-	Scheme         *runtime.Scheme
-	Recorder       record.EventRecorder
-	RedisAllocator *redis.Allocator
-	EphemeralRedis *redis.EphemeralProvisioner
-	Policy         *PolicyConfig
-	PodDefaults    *poddefaults.Config
-	Now            func() time.Time
+	Scheme            *runtime.Scheme
+	Recorder          record.EventRecorder
+	RedisAllocator    *redis.Allocator
+	EphemeralRedis    *redis.EphemeralProvisioner
+	EphemeralServices *ephemeral.Provisioner
+	ESOReconciler     *eso.Reconciler
+	Policy            *PolicyConfig
+	PodDefaults       *poddefaults.Config
+	Now               func() time.Time
 }
 
 func (r *PreviewEnvironmentReconciler) now() time.Time {
@@ -71,6 +76,20 @@ func (r *PreviewEnvironmentReconciler) ephemeralRedis() *redis.EphemeralProvisio
 		Scheme:      r.Scheme,
 		PodDefaults: r.PodDefaults,
 	}
+}
+
+func (r *PreviewEnvironmentReconciler) ephemeralServices() *ephemeral.Provisioner {
+	if r.EphemeralServices != nil {
+		return r.EphemeralServices
+	}
+	return ephemeral.NewProvisioner(r.Scheme, r.PodDefaults)
+}
+
+func (r *PreviewEnvironmentReconciler) esoReconciler() *eso.Reconciler {
+	if r.ESOReconciler != nil {
+		return r.ESOReconciler
+	}
+	return eso.NewReconciler(r.Scheme, r.Now)
 }
 
 func (r *PreviewEnvironmentReconciler) recordEvent(preview *previewv1alpha1.PreviewEnvironment, eventType, reason, message string) {
@@ -236,10 +255,11 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		preview.Status.Phase = previewv1alpha1.PhaseProvisioning
 	}
 
-	// Secret data holds Postgres, Redis, and dynamic preProvision hook outputs.
+	// Secret data holds Postgres, Redis, EphemeralServices, and dynamic preProvision hook outputs.
 	secretData := map[string]string{}
 	globalSecretEnvs := map[string]string{}
 	perSvcSecretEnvs := make(map[string]map[string]string, len(services))
+	var primaryPGURL, primaryRedisURL string
 
 	// 7. Tear down stale/removed/mode-changed Postgres databases and provision desired Postgres DBs.
 	pgOpts := postgres.Options{
@@ -282,6 +302,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			if idx == 0 {
 				preview.Status.PostgresDatabase = res.DatabaseName
 				preview.Status.PostgresCopyMethod = res.CopyMethod
+				primaryPGURL = res.ConnectionURL
 			}
 			dbStatuses = append(dbStatuses, previewv1alpha1.PostgresDatabaseStatus{
 				Name:       res.LogicalName,
@@ -363,6 +384,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 				return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
 			}
 			setCondition(preview, "RedisReady", "True", "Ready", epRes.Message)
+			primaryRedisURL = epRes.URL
 			for k, v := range epRes.EnvVars {
 				secretData[k] = v
 				globalSecretEnvs[k] = k
@@ -382,6 +404,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			preview.Status.RedisDbIndex = &idx
 			preview.Status.RedisService = ""
 			setCondition(preview, "RedisReady", "True", "Allocated", fmt.Sprintf("Allocated Redis logical DB %d", idx))
+			primaryRedisURL = alloc.URL
 			for k, v := range alloc.EnvVars {
 				secretData[k] = v
 				globalSecretEnvs[k] = k
@@ -394,11 +417,117 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		preview.Status.RedisDbIndex = nil
 	}
 
-	// Build trusted profile-hook secret data (DB/Redis + persisted profile-hook outputs ONLY, never caller hook outputs - S9).
+	// Build trusted profile-hook secret data (DB/Redis + profile EphemeralServices + persisted profile-hook outputs ONLY, never caller outputs - S9).
 	profileSecretData := make(map[string]string, len(secretData))
 	for k, v := range secretData {
 		profileSecretData[k] = v
 	}
+
+	// 8b. Provision generic ephemeralServices (e.g. OpenBao with Declarative Self-Init, Vault, MinIO, Kafka)
+	// and prune any stale ephemeral services. Runs after Postgres/Redis so configFiles can reference preview DB/Redis.
+	ephTplCtx := buildEphemeralTemplateContext(preview, primaryPGURL, primaryRedisURL)
+	extraTemplateVars := map[string]string{
+		"{{.PostgresURL}}":      ephTplCtx.PostgresURL,
+		"{{.PostgresHost}}":     ephTplCtx.PostgresHost,
+		"{{.PostgresPort}}":     ephTplCtx.PostgresPort,
+		"{{.PostgresDatabase}}": ephTplCtx.PostgresDatabase,
+		"{{.PostgresUser}}":     ephTplCtx.PostgresUser,
+		"{{.PostgresPassword}}": ephTplCtx.PostgresPassword,
+		"{{.RedisURL}}":         ephTplCtx.RedisURL,
+	}
+	esoTplCtx := eso.TemplateContext{
+		PreviewName:       preview.Name,
+		BaseNamespace:     ns,
+		PreviewSecretName: preview.SecretName(),
+		EphemeralHosts:    map[string]string{},
+		EphemeralURLs:     map[string]string{},
+		EphemeralAuthSecs: map[string]string{},
+		EphemeralSecrets:  map[string]map[string]string{},
+	}
+
+	ephResults, ephErr := r.ephemeralServices().ProvisionAll(ctx, r.Client, preview, resolved.EphemeralServices, ephTplCtx)
+	if ephErr != nil {
+		if apierrors.IsConflict(ephErr) {
+			return ctrl.Result{}, ephErr
+		}
+		setCondition(preview, "EphemeralServicesReady", "False", "ProvisionFailed", ephErr.Error())
+		return r.failPreview(ctx, preview, "EphemeralServiceError", ephErr.Error())
+	}
+	if len(ephResults) > 0 {
+		allEphReady := true
+		var waitingEphMsg string
+		ephStatuses := make([]previewv1alpha1.EphemeralServiceStatus, 0, len(ephResults))
+		for _, res := range ephResults {
+			ephStatuses = append(ephStatuses, previewv1alpha1.EphemeralServiceStatus{
+				Name:           res.Name,
+				ServiceName:    res.ServiceName,
+				Address:        res.URL,
+				AuthSecretName: res.AuthSecretName,
+				Ready:          res.Ready,
+				Message:        res.Message,
+			})
+			esoTplCtx.EphemeralHosts[res.Name] = res.Host
+			esoTplCtx.EphemeralURLs[res.Name] = res.URL
+			if res.AuthSecretName != "" {
+				esoTplCtx.EphemeralAuthSecs[res.Name] = res.AuthSecretName
+				extraTemplateVars["{{.EphemeralService."+res.Name+".AuthSecretName}}"] = res.AuthSecretName
+			}
+			extraTemplateVars["{{.EphemeralService."+res.Name+".Host}}"] = res.Host
+			extraTemplateVars["{{.EphemeralService."+res.Name+".URL}}"] = res.URL
+			if len(res.GeneratedSecrets) > 0 {
+				esoTplCtx.EphemeralSecrets[res.Name] = res.GeneratedSecrets
+				for sk, sv := range res.GeneratedSecrets {
+					extraTemplateVars["{{.EphemeralService."+res.Name+".Secret."+sk+"}}"] = sv
+				}
+			}
+
+			if !res.Ready {
+				allEphReady = false
+				if waitingEphMsg == "" {
+					waitingEphMsg = res.Message
+				}
+				continue
+			}
+
+			_, isProfileEph := resolved.ProfileEphemeralServiceNames[res.Name]
+			for envName, val := range res.InjectEnv {
+				if isUnsafeInjectedEnvName(envName) {
+					continue
+				}
+				if len(res.Services) > 0 {
+					secKey := fmt.Sprintf("eph_%s__%s", res.Name, envName)
+					secretData[secKey] = val
+					if isProfileEph {
+						profileSecretData[secKey] = val
+					}
+					for _, targetSvc := range res.Services {
+						if perSvcSecretEnvs[targetSvc] == nil {
+							perSvcSecretEnvs[targetSvc] = map[string]string{}
+						}
+						perSvcSecretEnvs[targetSvc][envName] = secKey
+					}
+				} else {
+					secretData[envName] = val
+					globalSecretEnvs[envName] = envName
+					if isProfileEph {
+						profileSecretData[envName] = val
+					}
+				}
+			}
+		}
+		preview.Status.EphemeralServices = ephStatuses
+
+		if !allEphReady {
+			setCondition(preview, "EphemeralServicesReady", "False", "Provisioning", waitingEphMsg)
+			preview.Status.ObservedGeneration = preview.Generation
+			_ = r.Status().Update(ctx, preview)
+			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
+		}
+		setCondition(preview, "EphemeralServicesReady", "True", "Ready", fmt.Sprintf("Provisioned %d ephemeral service(s)", len(ephResults)))
+	} else {
+		preview.Status.EphemeralServices = nil
+	}
+
 	for k, v := range loadPersistedHookOutputs(ctx, r.Client, ns, profileHookSecretName(preview.Name), preview.Status.HookOutputKeys) {
 		if !isUnsafeInjectedEnvName(k) {
 			profileSecretData[k] = v
@@ -515,6 +644,50 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		preview.Status.HookOutputKeys = nil
 	}
 
+	// 10b. Reconcile External Secrets Operator (ESO) SecretStore & cloned ExternalSecrets (after ephemeralServices & preProvision hooks).
+	var esoSecretRenameMap map[string]string
+	if resolved.ExternalSecrets != nil && resolved.ExternalSecrets.IsEnabled() {
+		podSpecs := make([]*corev1.PodSpec, 0, len(services))
+		for _, svc := range services {
+			if bw := baselineWorkloads[svc.TargetService]; bw != nil {
+				podSpecs = append(podSpecs, &bw.Template.Spec)
+			}
+		}
+		refSecrets := eso.CollectReferencedPodSecrets(podSpecs)
+		esoTplCtx.HookOutputs = allHookOutputs
+
+		esoRes, esoErr := r.esoReconciler().Reconcile(ctx, r.Client, preview, resolved.ExternalSecrets, refSecrets, esoTplCtx)
+		if esoErr != nil {
+			if apierrors.IsConflict(esoErr) {
+				return ctrl.Result{}, esoErr
+			}
+			setCondition(preview, "ExternalSecretsReady", "False", "SyncFailed", esoErr.Error())
+			return r.failPreview(ctx, preview, "ExternalSecretsError", esoErr.Error())
+		}
+		preview.Status.ExternalSecrets = &previewv1alpha1.ExternalSecretsStatus{
+			APIVersion:    esoRes.APIVersion,
+			StoreName:     esoRes.StoreName,
+			ClonedSecrets: esoRes.ClonedSecrets,
+			Ready:         esoRes.Ready,
+			Message:       esoRes.Message,
+		}
+		if !esoRes.Ready {
+			setCondition(preview, "ExternalSecretsReady", "False", "Syncing", esoRes.Message)
+			preview.Status.ObservedGeneration = preview.Generation
+			_ = r.Status().Update(ctx, preview)
+			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
+		}
+		esoSecretRenameMap = esoRes.ClonedSecrets
+		setCondition(preview, "ExternalSecretsReady", "True", "Ready", esoRes.Message)
+	} else {
+		if preview.Status.ExternalSecrets != nil {
+			if err := r.esoReconciler().Teardown(ctx, r.Client, preview); err != nil {
+				return ctrl.Result{}, fmt.Errorf("cleanup stale externalSecrets: %w", err)
+			}
+			preview.Status.ExternalSecrets = nil
+		}
+	}
+
 	// 11. Reconcile each swapped service's Deployment/StatefulSet (scaling to 0 if sleeping), optional Service, and NetworkPolicies.
 	desiredReplicas := int32(1)
 	if shouldSleep {
@@ -535,7 +708,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			lockedEnvs = resolved.LockedEnvOverrides[svc.TargetService]
 		}
 
-		ready, diagMsg, wErr := reconcileWorkload(ctx, r.Client, r.Scheme, preview, svc, bw, svcSecretEnvs, swappedSvcHosts, lockedEnvs, allHookOutputs, desiredReplicas, artifacts)
+		ready, diagMsg, wErr := reconcileWorkload(ctx, r.Client, r.Scheme, preview, svc, bw, svcSecretEnvs, swappedSvcHosts, lockedEnvs, allHookOutputs, extraTemplateVars, esoSecretRenameMap, desiredReplicas, artifacts)
 		if wErr != nil {
 			if apierrors.IsConflict(wErr) {
 				return ctrl.Result{}, wErr
@@ -764,9 +937,13 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		return ctrl.Result{}, fmt.Errorf("cleanup routing: %w", err)
 	}
 
-	// 2. Delete preview workloads, Services, ConfigMaps, NetworkPolicies (keep PVCs & Secret until postTeardown hooks finish).
+	// 2. Delete preview workloads, Services, ConfigMaps, NetworkPolicies, and cloned ESO ExternalSecrets/SecretStore
+	// (keep PVCs, Secret, and ephemeralServices until postTeardown hooks finish).
 	if err := cleanupWorkloads(ctx, r.Client, preview, false); err != nil {
 		return ctrl.Result{}, fmt.Errorf("cleanup workloads: %w", err)
+	}
+	if err := r.esoReconciler().Teardown(ctx, r.Client, preview); err != nil {
+		return ctrl.Result{}, fmt.Errorf("cleanup externalSecrets: %w", err)
 	}
 
 	// 3. Run postTeardown hooks (X1, X3, X4, S9, L11) — combining currently active hooks with any
@@ -825,10 +1002,13 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		}
 	}
 
-	// 4. Delete hook Jobs, hook output Secret, preview PVCs, and shared preview Secret.
+	// 4. Delete hook Jobs, hook output Secret, preview PVCs, shared preview Secret, and ephemeralServices.
 	_ = cleanupHookJobs(ctx, r.Client, preview)
 	if err := cleanupWorkloads(ctx, r.Client, preview, true); err != nil {
 		return ctrl.Result{}, fmt.Errorf("cleanup preview secret and pvcs: %w", err)
+	}
+	if err := r.ephemeralServices().TeardownAll(ctx, r.Client, preview); err != nil {
+		return ctrl.Result{}, fmt.Errorf("cleanup ephemeral services: %w", err)
 	}
 
 	// 5. Clean up Postgres (both current spec DBs and any previously recorded Status.PostgresDatabases not in spec).
@@ -907,6 +1087,31 @@ func (r *PreviewEnvironmentReconciler) failPreview(ctx context.Context, preview 
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
+}
+
+func buildEphemeralTemplateContext(preview *previewv1alpha1.PreviewEnvironment, pgURL, redisURL string) ephemeral.TemplateContext {
+	tctx := ephemeral.TemplateContext{
+		PreviewName:       preview.Name,
+		BaseNamespace:     preview.Spec.BaseNamespace,
+		PreviewSecretName: preview.SecretName(),
+		PostgresURL:       pgURL,
+		RedisURL:          redisURL,
+	}
+	if pgURL != "" {
+		if u, err := url.Parse(pgURL); err == nil {
+			tctx.PostgresHost = u.Hostname()
+			tctx.PostgresPort = u.Port()
+			if tctx.PostgresPort == "" {
+				tctx.PostgresPort = "5432"
+			}
+			tctx.PostgresDatabase = strings.TrimPrefix(u.Path, "/")
+			if u.User != nil {
+				tctx.PostgresUser = u.User.Username()
+				tctx.PostgresPassword, _ = u.User.Password()
+			}
+		}
+	}
+	return tctx
 }
 
 func loadPersistedHookOutputs(ctx context.Context, c client.Client, ns, secretName string, keys []string) map[string]string {

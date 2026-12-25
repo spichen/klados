@@ -57,6 +57,12 @@ spec:
                 blockCustomVolumeOverrides:
                   type: boolean
                   default: false
+                blockCustomEphemeralServices:
+                  type: boolean
+                  default: false
+                blockCustomExternalSecrets:
+                  type: boolean
+                  default: false
                 blockCallerSecretRefs:
                   type: boolean
                   default: false

@@ -57,6 +57,9 @@
           <a class="sidebar-link active" href="stateful-services.html">Overview</a>
           <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
           <a class="sidebar-link" href="redis.html">Redis</a>
+          <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
+          <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
         </div>
 
         <div class="sidebar-group">
@@ -99,17 +102,32 @@
 
       <!-- Supported stateful services -->
       <section id="supported" class="docs-section">
-        <h2>Native integrations</h2>
+        <h2>Supported stateful services &amp; guides</h2>
         <div class="doc-cards">
           <a class="doc-card" href="postgres.html">
-            <span class="doc-card-kicker">Database</span>
+            <span class="doc-card-kicker">Database · Native</span>
             <span class="doc-card-title">PostgreSQL →</span>
             <span class="doc-card-desc"><code>ephemeral-schema</code> (any Postgres/RDS), sub-second <code>pg18-reflink</code> CoW branching, <code>snapshot-clone</code> with CloudNativePG, and multi-DB support.</span>
           </a>
           <a class="doc-card" href="redis.html">
-            <span class="doc-card-kicker">Cache &amp; queues</span>
+            <span class="doc-card-kicker">Cache &amp; queues · Native</span>
             <span class="doc-card-title">Redis →</span>
             <span class="doc-card-desc">Password-protected, <code>NetworkPolicy</code>-isolated <code>ephemeral</code> Redis pods (BullMQ, Streams, Pub/Sub) and shared <code>logical-db</code> leases.</span>
+          </a>
+          <a class="doc-card" href="vault.html">
+            <span class="doc-card-kicker">Secrets &amp; ESO</span>
+            <span class="doc-card-title">Vault &amp; OpenBao →</span>
+            <span class="doc-card-desc">Ephemeral OpenBao (Declarative Self-Init for KV, Transit, PKI &amp; Database), Vault OSS/Enterprise namespaces, Direct SDK, ESO <code>externalSecrets</code>, and <code>secretOverrides</code>.</span>
+          </a>
+          <a class="doc-card" href="minio.html">
+            <span class="doc-card-kicker">Object storage</span>
+            <span class="doc-card-title">MinIO &amp; S3 →</span>
+            <span class="doc-card-desc">Dedicated password-protected ephemeral MinIO pods with bucket init hooks, or isolated per-preview buckets on shared MinIO / AWS S3.</span>
+          </a>
+          <a class="doc-card" href="statefulsets.html">
+            <span class="doc-card-kicker">StatefulSets &amp; Generic</span>
+            <span class="doc-card-title">StatefulSets &amp; Ephemeral →</span>
+            <span class="doc-card-desc">Clone Kubernetes <code>StatefulSet</code> workloads with isolated PVCs &amp; headless Services, plus <code>ephemeralServices</code> blueprints for Kafka/Redpanda, MongoDB, MySQL, and OpenSearch.</span>
           </a>
         </div>
       </section>
@@ -124,20 +142,21 @@
         </ul>
       </section>
 
-      <!-- Custom & upcoming stateful services -->
+      <!-- Composable stateful primitives -->
       <section id="extensibility" class="docs-section">
-        <h2>Isolating other stateful dependencies today</h2>
+        <h2>Composable stateful primitives</h2>
         <p>
-          Need to isolate an additional stateful dependency (such as S3/MinIO buckets, Kafka topics, Vault namespaces, OpenSearch indexes, or another database engine) before a native Klados integration lands?
-          Combine locked <code>ServiceProfile</code> rules with Klados's built-in resource primitives:
+          Beyond native PostgreSQL and Redis controllers, Klados provides five orthogonal Kubernetes-native primitives so platform teams can isolate any stateful dependency cleanly inside a locked <code>ServiceProfile</code>:
         </p>
         <ul>
-          <li><strong><code>volumeOverrides</code> (<code>ephemeralPVC</code> / <code>emptyDir</code> / <code>subPath</code>):</strong> Give each preview its own isolated volume without modifying the baseline PVC.</li>
-          <li><strong><code>hooks.preProvision</code> &amp; <code>hooks.postTeardown</code>:</strong> Run a short-lived Job to provision an isolated bucket, tenant, topic, or schema, emit dynamic <code>KEY=VALUE</code> connection details to <code>$KLADOS_OUTPUT_FILE</code> (automatically injected into preview pods and init containers), and clean up the external resource on teardown.</li>
-          <li><strong><code>configMapOverrides</code>:</strong> Template preview-specific connection endpoints with <code>{{.PreviewName}}</code>, <code>{{.WorkloadName}}</code>, and <code>{{.HookOutput.&lt;KEY&gt;}}</code>.</li>
+          <li><strong><code>ephemeralServices</code>:</strong> Spin up any containerized dependency per preview (OpenBao, Vault, MinIO, Redpanda/Kafka, MongoDB, MySQL, OpenSearch) with <code>NetworkPolicy</code> isolation, persistent <code>generatedSecrets</code>, templated <code>configFiles</code>, readiness probes, and <code>injectEnv</code>.</li>
+          <li><strong><code>externalSecrets</code> (ESO):</strong> Provision a namespaced preview <code>SecretStore</code>, clone referenced or <code>autoDiscover</code>ed <code>ExternalSecret</code>s without mutating <code>remoteRef</code> keys, and rewire pod Secret references automatically.</li>
+          <li><strong><code>secretOverrides</code> &amp; <code>configMapOverrides</code>:</strong> Clone baseline (or ESO-synced preview) Kubernetes <code>Secret</code>s and <code>ConfigMap</code>s with templated overrides and rewire all pod volume, <code>envFrom</code>, and key references.</li>
+          <li><strong><code>volumeOverrides</code> &amp; <code>StatefulSet</code> cloning:</strong> Isolate <code>VolumeClaimTemplates</code>, headless Services, and persistent volumes via <code>ephemeralPVC</code> (including cross-service <code>sharedName</code>), <code>emptyDir</code>, or <code>subPath</code>.</li>
+          <li><strong><code>hooks.preProvision</code> &amp; <code>hooks.postTeardown</code>:</strong> Run short-lived Jobs with their own least-privilege <code>ServiceAccount</code> to provision external buckets, Vault/OpenBao namespaces, or topics, emit <code>KEY=VALUE</code> outputs via <code>$KLADOS_OUTPUT_FILE</code>, and clean up via finalizers.</li>
         </ul>
         <p>
-          See the <a href="reference.html#serviceprofile"><code>ServiceProfile</code> reference</a> for a full example of stateful hooks and volume overrides.
+          See the <a href="statefulsets.html">StatefulSets &amp; Ephemeral Services guide</a> and the <a href="reference.html#serviceprofile"><code>ServiceProfile</code> reference</a> for full examples.
         </p>
       </section>
 
