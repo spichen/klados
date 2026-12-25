@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -452,6 +453,15 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		pvcEnvs,
 	)
 
+	// 9d. Forget setup hooks of removed services so they run again if the service is added back (L12).
+	var currentPreHooks []previewv1alpha1.HookJobSpec
+	if resolved.Hooks != nil {
+		currentPreHooks = resolved.Hooks.PreProvision
+	}
+	if err := forgetRemovedPreProvisionHooks(ctx, r.Client, preview, currentPreHooks, resolved.ProfileHookNames); err != nil {
+		return ctrl.Result{}, fmt.Errorf("forget removed preProvision hooks: %w", err)
+	}
+
 	// 10. Run preProvision lifecycle hooks (X1, X3, X4, S9) and collect dynamic key/value outputs into preview Secret & ConfigMaps!
 	if resolved.Hooks != nil && len(resolved.Hooks.PreProvision) > 0 {
 		hooksDone, hookOutRes, newlyCompleted, hookMsg, hookErr := reconcileHooks(
@@ -562,7 +572,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 
 	// 12. Run stale postTeardown hooks for any removed services (L11) before pruning their PVCs,
 	// and prune stale workloads/services/ConfigMaps/PVCs/NetworkPolicies (L1).
-	staleTeardown := findStaleTeardownHooks(preview.Status.RegisteredTeardownHooks, currentPostHooks)
+	staleTeardown := findStaleTeardownHooks(preview.Status.RegisteredTeardownHooks, currentPostHooks, resolved.ProfileHookNames)
 	if len(staleTeardown) > 0 {
 		// Stop removed workloads/Services first while keeping their PVCs alive until postTeardown finishes.
 		if err := cleanupStaleWorkloads(ctx, r.Client, ns, preview.Name, artifacts, false); err != nil {
@@ -577,7 +587,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		for _, reg := range staleTeardown {
 			staleSpecs = append(staleSpecs, *reg.Hook.DeepCopy())
 			staleDropNames[reg.Hook.Name] = struct{}{}
-			staleDropKeys[hookCompletionKey("post", reg.Hook.Name, preview.Generation, reg.Hook.RunPolicy)] = struct{}{}
+			staleDropKeys[hookCompletionKeyForOrigin("post", reg.Hook.Name, preview.Generation, reg.Hook.RunPolicy, reg.FromProfile)] = struct{}{}
 			if reg.FromProfile {
 				staleProfNames["post:"+reg.Hook.Name] = struct{}{}
 			}
@@ -604,11 +614,14 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
 		}
 
-		// Stale postTeardown hooks succeeded: delete their Jobs, remove them from RegisteredTeardownHooks,
-		// and clear their completion keys so re-adding the service later can run teardown cleanly again.
-		deleteSpecificHookJobs(ctx, r.Client, preview, "post", staleSpecs)
+		// Stale postTeardown hooks succeeded: persist their removal from RegisteredTeardownHooks
+		// before deleting their Jobs so a status conflict cannot re-run completed teardown hooks.
 		preview.Status.RegisteredTeardownHooks = removeRegisteredTeardownHooks(preview.Status.RegisteredTeardownHooks, staleDropNames)
 		preview.Status.CompletedHooks = removeCompletedHookKeys(preview.Status.CompletedHooks, staleDropKeys)
+		if err := r.Status().Update(ctx, preview); err != nil {
+			return ctrl.Result{}, err
+		}
+		deleteSpecificHookJobs(ctx, r.Client, preview, "post", staleSpecs)
 	}
 
 	if err := cleanupStaleWorkloads(ctx, r.Client, ns, preview.Name, artifacts, true); err != nil {
@@ -790,6 +803,26 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 			_ = r.Status().Update(ctx, preview)
 			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
 		}
+		// Persist completed postTeardown hooks BEFORE cleanupHookJobs deletes their finished Jobs,
+		// so a subsequent Postgres/Redis requeue or finalizer conflict can never re-run teardown hooks.
+		if len(newlyCompleted) > 0 {
+			key := types.NamespacedName{Namespace: preview.Namespace, Name: preview.Name}
+			if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				latest := &previewv1alpha1.PreviewEnvironment{}
+				if err := r.Get(ctx, key, latest); err != nil {
+					return err
+				}
+				latest.Status.CompletedHooks = mergeUniqueStrings(latest.Status.CompletedHooks, newlyCompleted)
+				if err := r.Status().Update(ctx, latest); err != nil {
+					return err
+				}
+				preview.ResourceVersion = latest.ResourceVersion
+				preview.Status.CompletedHooks = latest.Status.CompletedHooks
+				return nil
+			}); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 	}
 
 	// 4. Delete hook Jobs, hook output Secret, preview PVCs, and shared preview Secret.
@@ -839,9 +872,22 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		}
 	}
 
-	// 7. Remove finalizer.
-	controllerutil.RemoveFinalizer(preview, FinalizerName)
-	if err := r.Update(ctx, preview); err != nil {
+	// 7. Remove finalizer (retrying on conflict in case a status update just advanced resourceVersion).
+	key := types.NamespacedName{Namespace: preview.Namespace, Name: preview.Name}
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		latest := &previewv1alpha1.PreviewEnvironment{}
+		if err := r.Get(ctx, key, latest); err != nil {
+			if apierrors.IsNotFound(err) {
+				return nil
+			}
+			return err
+		}
+		if !controllerutil.ContainsFinalizer(latest, FinalizerName) {
+			return nil
+		}
+		controllerutil.RemoveFinalizer(latest, FinalizerName)
+		return r.Update(ctx, latest)
+	}); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil

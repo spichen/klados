@@ -168,7 +168,7 @@
         </p>
         <ul>
           <li><strong>Volume ID lookup RBAC:</strong> Grant the hook's <code>ServiceAccount</code> read-only access to preview <code>PersistentVolumeClaim</code>s in <code>staging</code> and cluster-scoped <code>PersistentVolume</code>s so the <code>preProvision</code> hook can read the backing storage <code>volumeHandle</code> of <code>KLADOS_PVC_&lt;VOLUME&gt;</code>.</li>
-          <li><strong>Substrate API token:</strong> Hook Jobs cannot mount custom projected ServiceAccount token volumes, so have the teardown hook request a short-lived token for an account that Substrate authorizes (for example, via client credentials from a Kubernetes <code>Secret</code> in <code>envFrom</code>).</li>
+          <li><strong>Substrate API token:</strong> Set <code>tokenAudience</code> on the profile hook to the audience Substrate expects. Klados mounts a token for the hook's <code>serviceAccountName</code> at <code>/var/run/secrets/klados/token</code>. Authorize that ServiceAccount in Substrate.</li>
         </ul>
         <div class="terminal">
           <div class="terminal-bar">
@@ -258,10 +258,12 @@ spec:
           value: "http://core-api-$(PREVIEW_ID).staging.svc.cluster.local:8080"
         # Add the preview app address to Substrate's actor egress allowlist:
         - name: SUBSTRATE_ACTOR_EGRESS
-          value: "core-api-$(PREVIEW_ID).staging.svc.cluster.local:8080,api.staging.example.com:443"
+          value: "http://core-api-$(PREVIEW_ID).staging.svc.cluster.local:8080,https://api.staging.example.com"
       volumeOverrides:
         - name: agentic-session
           mode: ephemeralPVC
+          pvc:
+            accessModes: [ReadWriteMany] # core-api and the actors mount it from different nodes
       configMapOverrides:
         - name: substrate-setup
           data:
@@ -270,16 +272,24 @@ spec:
               sharedVolumes:
                 - name: agentic-session
                   volumeId: "{{.HookOutput.SESSION_VOLUME_ID}}"
-                  mountPath: /sessions
+                  volumeType: nfs.csi.k8s.io # the CSI driver behind your StorageClass
+                  accessMode: ACCESS_MODE_READ_WRITE_MANY
+                  deleteTrigger: DELETE_TRIGGER_MANUAL
               actorTemplate:
-                name: agent-runtime
-                sharedVolumeMounts:
-                  - name: agentic-session
-                    mountPath: /sessions
-                env:
-                  # Placeholder env var read by actors to reach the preview app:
-                  - name: CORE_BASE_URL
-                    value: "http://{{.WorkloadName}}.{{.BaseNamespace}}.svc.cluster.local:8080"
+                containers:
+                  - name: runtime
+                    env:
+                      # Placeholder env var read by actors to reach the preview app:
+                      - name: CORE_BASE_URL
+                        value: "http://{{.WorkloadName}}.{{.BaseNamespace}}.svc.cluster.local:8080"
+                    volumeMounts:
+                      - name: session
+                        mountPath: /sessions
+                volumes:
+                  - name: session
+                    external:
+                      sharedVolume:
+                        name: agentic-session
   hooks:
     # When core-api creates its own atespace, shared volumes, and base template at startup,
     # preProvision is only needed to resolve the backing volumeId of KLADOS_PVC_AGENTIC_SESSION.
@@ -300,23 +310,16 @@ spec:
       - name: substrate-down
         image: registry.example.com/org/substrate-cli:1
         serviceAccountName: klados-substrate-hook
+        # Mounts a token with this audience at /var/run/secrets/klados/token:
+        tokenAudience: api.ate-system.svc
         env:
           - name: SUBSTRATE_API_URL
-            value: "https://substrate.agent-substrate.svc.cluster.local"
-          - name: TOKEN_ENDPOINT
-            value: "https://auth.staging.example.com/oauth/token"
-        envFrom:
-          - secretRef:
-              name: substrate-hook-credentials
+            value: "https://api.ate-system.svc"
         command: ["sh", "-eu", "-c"]
         args:
           - |
             ATESPACE="preview-${PREVIEW_ID}"
-            TOKEN=$(curl -sfS -X POST "${TOKEN_ENDPOINT}" \
-              -d "grant_type=client_credentials" \
-              -d "client_id=${CLIENT_ID}" \
-              -d "client_secret=${CLIENT_SECRET}" \
-              -d "audience=${SUBSTRATE_API_URL}" | jq -r '.access_token')
+            TOKEN=$(cat /var/run/secrets/klados/token)
             substrate-cli --api "${SUBSTRATE_API_URL}" --token "${TOKEN}" --atespace "${ATESPACE}" delete-actors --all
             substrate-cli --api "${SUBSTRATE_API_URL}" --token "${TOKEN}" --atespace "${ATESPACE}" delete-templates --all
             substrate-cli --api "${SUBSTRATE_API_URL}" --token "${TOKEN}" --atespace "${ATESPACE}" delete-shared-volumes --all
@@ -365,8 +368,10 @@ klados up "pr-${PR_NUMBER}" -n staging \
         <h2>Operational gotchas</h2>
         <ul>
           <li><strong>Always use FQDNs across namespaces:</strong> Configure actor callbacks with <code>&lt;workload&gt;.&lt;baseNamespace&gt;.svc.cluster.local:&lt;port&gt;</code>.</li>
-          <li><strong>Actor egress policy AND <code>NetworkPolicy</code>:</strong> Substrate enforces a per-actor egress allowlist—add the preview app address to <code>SUBSTRATE_ACTOR_EGRESS</code> (and IAM destination grants if enforced) in addition to ensuring Kubernetes <code>NetworkPolicy</code> allows egress to <code>baseNamespace</code> (or pods labeled <code>app.kubernetes.io/managed-by: klados</code>).</li>
+          <li><strong>Actor egress policy AND <code>NetworkPolicy</code>:</strong> Substrate enforces a per-actor egress allowlist—add the preview app address, with its <code>http://</code>, <code>https://</code>, or <code>tls://</code> scheme, to <code>SUBSTRATE_ACTOR_EGRESS</code> (and IAM destination grants if enforced) in addition to ensuring Kubernetes <code>NetworkPolicy</code> allows egress to <code>baseNamespace</code> (or pods labeled <code>app.kubernetes.io/managed-by: klados</code>).</li>
           <li><strong>Sweeper safety via atespace:</strong> Isolating each preview into <code>SUBSTRATE_ATESPACE=preview-$(PREVIEW_ID)</code> keeps the cloned app's sweepers away from baseline actors as long as sweepers scope to their own atespace. Without a dedicated atespace and session volume, a clone can suspend baseline agent sessions or delete baseline templates and spec folders.</li>
+          <li><strong>Images passed in environment variables:</strong> The image registry allowlists check image fields, not variables such as <code>SUBSTRATE_ACTOR_IMAGE</code>. If callers aren't trusted to choose the actor image, restrict it in your app or in Substrate.</li>
+          <li><strong>Services that share the session volume:</strong> If other swapped services mount the same files, set the same <code>pvc.sharedName</code> on each service's <code>ephemeralPVC</code> override. Otherwise each service gets its own empty volume.</li>
           <li><strong>StorageClass binding mode:</strong> If your default <code>StorageClass</code> uses <code>WaitForFirstConsumer</code>, set <code>volumeOverrides[].pvc.storageClassName</code> to an <code>Immediate</code>-binding <code>StorageClass</code> so <code>resolve-volume-id</code> can read the bound PV's <code>volumeHandle</code> before workloads start.</li>
           <li><strong><code>idleSleepAfter</code> vs. direct callbacks:</strong> Only north-south requests through <code>klados-proxy</code> wake a sleeping preview. Direct ClusterIP callbacks from long-running actors bypass the proxy and fail if <code>core-api-&lt;preview&gt;</code> scaled to <code>0</code>—set <code>idleSleepAfter</code> above max session duration or omit it.</li>
           <li><strong>Service-removal teardown:</strong> Klados persists registered <code>postTeardown</code> hooks in <code>status.registeredTeardownHooks</code>, so <code>substrate-down</code> still runs even if <code>core</code> is removed from <code>spec.services</code> before deleting the preview.</li>

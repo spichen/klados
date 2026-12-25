@@ -329,22 +329,23 @@ func buildPreviewPodTemplate(
 			envs = rewriteEnvServiceURLs(envs, ns, swappedSvcHosts)
 		}
 		// Prepend PREVIEW_ID at index 0 so Kubernetes $(PREVIEW_ID) expansion works in any subsequent env var.
-		envs = prependEnvVar(envs, corev1.EnvVar{
-			Name:  "PREVIEW_ID",
-			Value: preview.Name,
-		})
-		for _, envName := range secretEnvNames {
-			secretKey := secretEnvMap[envName]
-			envs = upsertEnvVar(envs, corev1.EnvVar{
+		// Injected credentials follow it, so any override can reference them the same way.
+		for i := len(secretEnvNames) - 1; i >= 0; i-- {
+			envName := secretEnvNames[i]
+			envs = prependEnvVar(envs, corev1.EnvVar{
 				Name: envName,
 				ValueFrom: &corev1.EnvVarSource{
 					SecretKeyRef: &corev1.SecretKeySelector{
 						LocalObjectReference: corev1.LocalObjectReference{Name: preview.SecretName()},
-						Key:                  secretKey,
+						Key:                  secretEnvMap[envName],
 					},
 				},
 			})
 		}
+		envs = prependEnvVar(envs, corev1.EnvVar{
+			Name:  "PREVIEW_ID",
+			Value: preview.Name,
+		})
 		for _, ov := range preview.Spec.EnvOverrides {
 			envs = applyEnvOverride(envs, ov)
 		}
@@ -826,6 +827,7 @@ func reconcileNetworkPolicies(
 				Spec: *np.Spec.DeepCopy(),
 			}
 			desired.Spec.PodSelector = previewSel
+			allowOwnPreview(&desired.Spec, preview.Name)
 			if err := upsertNetworkPolicy(ctx, c, scheme, preview, desired); err != nil {
 				return err
 			}
@@ -922,6 +924,27 @@ func reconcileNetworkPolicies(
 	return nil
 }
 
+// allowOwnPreview lets a cloned policy's pods talk to the other pods of the same preview (swapped
+// services, private Postgres and Redis). Those pods do not carry the baseline labels its rules name.
+func allowOwnPreview(spec *networkingv1.NetworkPolicySpec, previewName string) {
+	peers := []networkingv1.NetworkPolicyPeer{{
+		PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"klados.io/environment": previewName}},
+	}}
+	// Kubernetes defaults an empty policyTypes to Ingress, plus Egress when egress rules are present.
+	ingress := len(spec.PolicyTypes) == 0
+	egress := len(spec.PolicyTypes) == 0 && len(spec.Egress) > 0
+	for _, t := range spec.PolicyTypes {
+		ingress = ingress || t == networkingv1.PolicyTypeIngress
+		egress = egress || t == networkingv1.PolicyTypeEgress
+	}
+	if ingress {
+		spec.Ingress = append(spec.Ingress, networkingv1.NetworkPolicyIngressRule{From: peers})
+	}
+	if egress {
+		spec.Egress = append(spec.Egress, networkingv1.NetworkPolicyEgressRule{To: peers})
+	}
+}
+
 func upsertNetworkPolicy(ctx context.Context, c client.Client, scheme *runtime.Scheme, preview *previewv1alpha1.PreviewEnvironment, desired *networkingv1.NetworkPolicy) error {
 	setOwnerRefIfSameNamespace(preview, desired, scheme)
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -947,6 +970,7 @@ func upsertNetworkPolicy(ctx context.Context, c client.Client, scheme *runtime.S
 // ConfigMaps, NetworkPolicies, and (when deletePVCs is true) PVCs that are no longer in the desired set.
 func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName string, artifacts *workloadReconcileArtifacts, deletePVCs bool) error {
 	matchLabels := client.MatchingLabels(previewEnvLabels(previewName))
+	preview := &previewv1alpha1.PreviewEnvironment{ObjectMeta: metav1.ObjectMeta{Name: previewName}}
 
 	deploys := &appsv1.DeploymentList{}
 	if err := c.List(ctx, deploys, client.InNamespace(ns), matchLabels); err != nil {
@@ -1016,7 +1040,7 @@ func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName
 			// Keep live PVCs created by active preview StatefulSet VolumeClaimTemplates.
 			if pvc.Labels["klados.io/component"] == "statefulset-pvc" {
 				if svcName := pvc.Labels["klados.io/service"]; svcName != "" {
-					if _, activeSts := artifacts.StatefulSets[svcName+"-"+previewName]; activeSts {
+					if _, activeSts := artifacts.StatefulSets[preview.WorkloadNameFor(svcName)]; activeSts {
 						continue
 					}
 				}
@@ -1456,7 +1480,7 @@ func applyVolumeOverride(
 		return nil
 
 	case previewv1alpha1.VolumeOverrideEphemeralPVC:
-		pvcName := safeResourceName("pvc", targetService, ov.Name, preview.Name)
+		pvcName := ephemeralPVCName(preview.Name, targetService, ov)
 		if err := reconcileEphemeralPVC(ctx, c, scheme, preview, targetService, pvcName, ov.PVC); err != nil {
 			return err
 		}
@@ -1516,6 +1540,110 @@ func setPodVolume(podSpec *corev1.PodSpec, idx int, name string, src corev1.Volu
 	}
 }
 
+func ephemeralPVCName(previewName, targetService string, ov previewv1alpha1.VolumeOverride) string {
+	if ov.PVC != nil {
+		if shared := strings.TrimSpace(ov.PVC.SharedName); shared != "" {
+			return safeResourceName("pvc-shared", shared, previewName)
+		}
+	}
+	return safeResourceName("pvc", targetService, ov.Name, previewName)
+}
+
+type normalizedPVCSpec struct {
+	service      string
+	sharedName   string
+	size         resource.Quantity
+	storageClass string
+	accessModes  []corev1.PersistentVolumeAccessMode
+}
+
+func normalizeEphemeralPVCSpec(cfg *previewv1alpha1.PVCVolumeOverride) (resource.Quantity, string, []corev1.PersistentVolumeAccessMode, error) {
+	sizeStr := "1Gi"
+	modes := []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
+	storageClass := ""
+	if cfg != nil {
+		if cfg.Size != "" {
+			sizeStr = cfg.Size
+		}
+		if len(cfg.AccessModes) > 0 {
+			modes = append([]corev1.PersistentVolumeAccessMode(nil), cfg.AccessModes...)
+		}
+		if cfg.StorageClassName != nil {
+			storageClass = *cfg.StorageClassName
+		}
+	}
+	qty, err := resource.ParseQuantity(sizeStr)
+	if err != nil {
+		return resource.Quantity{}, "", nil, fmt.Errorf("invalid ephemeral PVC size %q: %w", sizeStr, err)
+	}
+	// Deduplicate and sort access modes for order-independent equality comparison.
+	seen := make(map[corev1.PersistentVolumeAccessMode]struct{}, len(modes))
+	normModes := make([]corev1.PersistentVolumeAccessMode, 0, len(modes))
+	for _, m := range modes {
+		if _, ok := seen[m]; !ok {
+			seen[m] = struct{}{}
+			normModes = append(normModes, m)
+		}
+	}
+	sort.Slice(normModes, func(i, j int) bool { return normModes[i] < normModes[j] })
+	return qty, storageClass, normModes, nil
+}
+
+func sameAccessModes(a, b []corev1.PersistentVolumeAccessMode) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// validateSharedEphemeralPVCs ensures every volumeOverride sharing a pvc.sharedName specifies the
+// same size, storageClassName, and accessModes so service ordering cannot silently downgrade a
+// shared PVC (e.g., creating ReadWriteOnce when another service requires ReadWriteMany).
+func validateSharedEphemeralPVCs(preview *previewv1alpha1.PreviewEnvironment, services []previewv1alpha1.ServiceOverride) error {
+	seen := map[string]normalizedPVCSpec{}
+	for _, svc := range services {
+		for _, ov := range mergeVolumeOverrides(preview.Spec.VolumeOverrides, svc.VolumeOverrides) {
+			if ov.Mode != previewv1alpha1.VolumeOverrideEphemeralPVC || ov.PVC == nil {
+				continue
+			}
+			shared := strings.TrimSpace(ov.PVC.SharedName)
+			if shared == "" {
+				continue
+			}
+			pvcName := ephemeralPVCName(preview.Name, svc.TargetService, ov)
+			qty, sc, modes, err := normalizeEphemeralPVCSpec(ov.PVC)
+			if err != nil {
+				return err
+			}
+			if prev, exists := seen[pvcName]; exists {
+				if prev.size.Cmp(qty) != 0 || prev.storageClass != sc || !sameAccessModes(prev.accessModes, modes) {
+					return fmt.Errorf(
+						"shared ephemeralPVC %q (%s) has conflicting specs between service %q and service %q: size (%s vs %s), storageClass (%q vs %q), accessModes (%v vs %v)",
+						shared, pvcName, prev.service, svc.TargetService,
+						prev.size.String(), qty.String(),
+						prev.storageClass, sc,
+						prev.accessModes, modes,
+					)
+				}
+				continue
+			}
+			seen[pvcName] = normalizedPVCSpec{
+				service:      svc.TargetService,
+				sharedName:   shared,
+				size:         qty,
+				storageClass: sc,
+				accessModes:  modes,
+			}
+		}
+	}
+	return nil
+}
+
 // collectPreviewPVCEnvVars computes the deterministic KLADOS_PVC_<VOL>=<pvcName> env vars
 // for all ephemeralPVC volumeOverrides without creating or modifying cluster resources.
 func collectPreviewPVCEnvVars(preview *previewv1alpha1.PreviewEnvironment, services []previewv1alpha1.ServiceOverride) map[string]string {
@@ -1526,7 +1654,7 @@ func collectPreviewPVCEnvVars(preview *previewv1alpha1.PreviewEnvironment, servi
 			if ov.Mode != previewv1alpha1.VolumeOverrideEphemeralPVC {
 				continue
 			}
-			pvcName := safeResourceName("pvc", svc.TargetService, ov.Name, preview.Name)
+			pvcName := ephemeralPVCName(preview.Name, svc.TargetService, ov)
 			key := "KLADOS_PVC_" + strings.Trim(san.ReplaceAllString(strings.ToUpper(ov.Name), "_"), "_")
 			pvcEnvs[key] = pvcName
 		}
@@ -1544,12 +1672,15 @@ func preCreatePreviewPVCs(
 	preview *previewv1alpha1.PreviewEnvironment,
 	services []previewv1alpha1.ServiceOverride,
 ) (map[string]string, error) {
+	if err := validateSharedEphemeralPVCs(preview, services); err != nil {
+		return nil, err
+	}
 	for _, svc := range services {
 		for _, ov := range mergeVolumeOverrides(preview.Spec.VolumeOverrides, svc.VolumeOverrides) {
 			if ov.Mode != previewv1alpha1.VolumeOverrideEphemeralPVC {
 				continue
 			}
-			pvcName := safeResourceName("pvc", svc.TargetService, ov.Name, preview.Name)
+			pvcName := ephemeralPVCName(preview.Name, svc.TargetService, ov)
 			if err := reconcileEphemeralPVC(ctx, c, scheme, preview, svc.TargetService, pvcName, ov.PVC); err != nil {
 				return nil, err
 			}
@@ -1580,6 +1711,7 @@ func reconcileEphemeralPVC(
 	sizeStr := "1Gi"
 	accessModes := []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
 	var storageClass *string
+	isShared := false
 	if cfg != nil {
 		if cfg.Size != "" {
 			sizeStr = cfg.Size
@@ -1588,17 +1720,24 @@ func reconcileEphemeralPVC(
 			accessModes = append([]corev1.PersistentVolumeAccessMode(nil), cfg.AccessModes...)
 		}
 		storageClass = cfg.StorageClassName
+		isShared = strings.TrimSpace(cfg.SharedName) != ""
 	}
 	qty, parseErr := resource.ParseQuantity(sizeStr)
 	if parseErr != nil {
 		return fmt.Errorf("invalid ephemeral PVC size %q: %w", sizeStr, parseErr)
 	}
 
+	pvcLabels := previewManagedLabels(preview.Name, targetService)
+	if isShared {
+		pvcLabels = previewEnvLabels(preview.Name)
+		pvcLabels["klados.io/component"] = "shared-pvc"
+	}
+
 	pvc := &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      pvcName,
 			Namespace: ns,
-			Labels:    previewManagedLabels(preview.Name, targetService),
+			Labels:    pvcLabels,
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      accessModes,
@@ -1709,7 +1848,7 @@ func rewriteStringServiceURLs(input, ns string, swappedSvcHosts map[string]strin
 	for _, baseSvc := range names {
 		prevSvc := swappedSvcHosts[baseSvc]
 		quoted := regexp.QuoteMeta(baseSvc)
-		reFQDN := regexp.MustCompile(`(^|[/:@\s"'=])` + quoted + `(\.` + regexp.QuoteMeta(ns) + `\.svc(?:\.cluster\.local)?)(:|/|$|\?|\s|"|')`)
+		reFQDN := regexp.MustCompile(`(^|[/:@\s"'=])` + quoted + `(\.` + regexp.QuoteMeta(ns) + `\.svc(?:\.cluster\.local)?\.?)(:|/|$|\?|\s|"|')`)
 		reURL := regexp.MustCompile(`(://)` + quoted + `(:|/|$|\?|\s|"|')`)
 		// Run up to 2 passes so adjacent occurrences sharing a single delimiter (e.g. "api.ns.svc api.ns.svc") are all rewritten.
 		for pass := 0; pass < 2; pass++ {
