@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CI/CD Integration &amp; RBAC — Klados Documentation</title>
+  <meta name="description" content="Automate ephemeral Kubernetes preview environments in CI/CD with least-privilege RBAC, KladosPolicy guardrails, GitHub Actions, and GitLab CI." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <img class="brand-mark-svg" src="../favicon.svg" width="36" height="36" alt="" aria-hidden="true" />
+        <span>klados</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../index.html" class="nav-keep">Home</a>
+        <a href="index.html" class="nav-keep">Documentation</a>
+        <a href="ci.html" class="active">CI/CD</a>
+        <a href="../index.html#playground" class="btn btn-primary btn-sm">Live simulator</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container docs-layout docs-layout-wide">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <button id="docs-sidebar-toggle" class="docs-sidebar-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar-nav">
+        <span>Documentation menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+
+      <div id="docs-sidebar-nav" class="docs-sidebar-nav">
+        <div class="docs-search-wrap">
+          <input id="docs-search" class="docs-search" type="search" placeholder="Search all docs..." aria-label="Search all documentation" autocomplete="off" />
+          <span class="docs-search-kbd" aria-hidden="true">/</span>
+          <div id="docs-search-results" class="docs-search-results" role="region" aria-label="Search results"></div>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Getting started</div>
+          <a class="sidebar-link" href="index.html">Overview &amp; installation</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Core concepts</div>
+          <a class="sidebar-link" href="architecture.html">Architecture &amp; routing</a>
+          <a class="sidebar-link" href="state-isolation.html">PostgreSQL &amp; Redis</a>
+          <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">CI/CD integration</div>
+          <a class="sidebar-link active" href="ci.html">CI overview &amp; RBAC</a>
+          <a class="sidebar-link" href="ci-github.html">GitHub Actions</a>
+          <a class="sidebar-link" href="ci-gitlab.html">GitLab CI</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Reference</div>
+          <a class="sidebar-link" href="reference.html">CRDs &amp; CLI reference</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+        <a href="index.html">Docs</a>
+        <span aria-hidden="true">/</span>
+        <span>CI/CD integration</span>
+      </nav>
+
+      <h1>CI/CD integration</h1>
+      <p class="docs-lead">
+        Spin up isolated preview environments automatically on every pull request or merge request, post live preview URLs back to the PR, and tear everything down cleanly when the branch merges or closes.
+      </p>
+
+      <div class="doc-cards">
+        <a class="doc-card" href="ci-github.html">
+          <span class="doc-card-kicker">Provider guide</span>
+          <span class="doc-card-title">GitHub Actions →</span>
+          <span class="doc-card-desc">Complete PR workflows with GHCR builds, sticky PR comments, GitHub Environments, monorepo path filtering, and automatic teardown on close.</span>
+        </a>
+        <a class="doc-card" href="ci-gitlab.html">
+          <span class="doc-card-kicker">Provider guide</span>
+          <span class="doc-card-title">GitLab CI →</span>
+          <span class="doc-card-desc">Drop-in Nx monorepo template, standalone pipeline example, GitLab Dynamic Environments (<code>dotenv</code> <code>PREVIEW_URL</code>), and <code>on_stop</code> cleanup.</span>
+        </a>
+      </div>
+
+      <!-- Lifecycle -->
+      <section id="lifecycle" class="docs-section">
+        <h2>How Klados fits into CI</h2>
+        <ol class="step-list">
+          <li><strong>Build only what changed:</strong> Build and push container images tagged with the PR/MR identifier and commit SHA (for example, <code>pr-42-a1b2c3d</code>).</li>
+          <li><strong>Deploy with one CLI call:</strong> Run <code>klados up pr-42 -n staging --swap ... --wait --json</code>. The CLI creates or updates the <code>PreviewEnvironment</code> and waits until the new generation reaches <code>Ready</code>.</li>
+          <li><strong>Surface the live preview:</strong> Read <code>previewUrl</code> and <code>routingHeader</code> from the JSON output and publish them as a sticky PR/MR comment or native GitHub/GitLab Environment URL.</li>
+          <li><strong>Automatic teardown + TTL safety net:</strong> Run <code>klados down pr-42 -n staging --wait</code> when the PR/MR closes or merges. Even if a teardown job is skipped or fails, the operator's TTL reaper cleans up expired previews automatically.</li>
+        </ol>
+      </section>
+
+      <!-- Least-privilege RBAC -->
+      <section id="rbac" class="docs-section">
+        <h2>Least-privilege RBAC for CI (<code>klados-agent</code>)</h2>
+        <p>
+          Your CI pipeline does <strong>not</strong> need <code>cluster-admin</code> or access to cluster Secrets, Deployments, or databases. Klados ships with a namespace-scoped <code>klados-agent</code> <code>Role</code> that only allows managing <code>PreviewEnvironment</code> resources and reading preview pod logs:
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>klados-ci ServiceAccount + least-privilege RoleBinding</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: klados-ci
+  namespace: staging
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: klados-agent
+  namespace: staging
+rules:
+  - apiGroups: ["klados.io"]
+    resources: ["previewenvironments"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: klados-ci-agent
+  namespace: staging
+subjects:
+  - kind: ServiceAccount
+    name: klados-ci
+    namespace: staging
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: klados-agent</pre>
+        </div>
+
+        <h3>Generate a scoped <code>PREVIEW_KUBECONFIG</code></h3>
+        <p>
+          Create a dedicated kubeconfig for the <code>klados-ci</code> ServiceAccount (or use your cloud provider's OIDC/Workload Identity federation with EKS, GKE, or AKS) and store it base64-encoded as <code>PREVIEW_KUBECONFIG</code> in your CI secrets:
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>Build a scoped kubeconfig for CI</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>CLUSTER_SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+CLUSTER_CA=$(kubectl config view --minify --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')
+TOKEN=$(kubectl -n staging create token klados-ci --duration=720h)
+
+cat &lt;&lt;EOF | base64 | tr -d '\n'
+apiVersion: v1
+kind: Config
+clusters:
+  - name: preview-cluster
+    cluster:
+      server: ${CLUSTER_SERVER}
+      certificate-authority-data: ${CLUSTER_CA}
+contexts:
+  - name: klados-ci
+    context:
+      cluster: preview-cluster
+      namespace: staging
+      user: klados-ci
+current-context: klados-ci
+users:
+  - name: klados-ci
+    user:
+      token: ${TOKEN}
+EOF</pre>
+        </div>
+        <div class="callout callout-amber">
+          <strong>Prefer short-lived credentials where available:</strong> On AWS EKS, Google GKE, or Azure AKS, authenticate your GitHub Actions or GitLab CI job via OIDC (for example, <code>aws-actions/configure-aws-credentials</code> + <code>aws eks update-kubeconfig</code>) mapped to the <code>klados-agent</code> Role so there are no static tokens to rotate.
+        </div>
+      </section>
+
+      <!-- Policy guardrails -->
+      <section id="guardrails" class="docs-section">
+        <h2>Lock down CI with <code>KladosPolicy</code></h2>
+        <p>
+          Because preview pods inherit the baseline workload's <code>ServiceAccount</code> and environment configuration, always pair CI access with a <code>KladosPolicy</code> (or operator flags such as <code>--allowed-image-registries</code>) so pipelines can only deploy images from your trusted registry and stay within namespace quotas:
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>Recommended KladosPolicy for CI namespaces</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: klados.io/v1alpha1
+kind: KladosPolicy
+metadata:
+  name: ci-guardrails
+  namespace: staging
+spec:
+  allowedImageRegistries:
+    - ghcr.io/your-org/
+    - registry.gitlab.com/your-org/
+  blockCustomHooks: true
+  blockCustomVolumeOverrides: true
+  deniedServices:
+    - iam
+  allowedPostgresModes:
+    - ephemeral-schema
+    - pg18-reflink
+  maxPreviewsPerNamespace: 15
+  maxTtl: 72h</pre>
+        </div>
+      </section>
+
+      <!-- CLI image vs installer -->
+      <section id="cli-runtime" class="docs-section">
+        <h2>Running <code>klados</code> in CI runners</h2>
+        <p>
+          You can run <code>klados</code> in CI either with the official lightweight container image (which bundles <code>klados</code>, <code>jq</code>, <code>curl</code>, and <code>bash</code> on Alpine) or by downloading the static binary onto any Linux runner:
+        </p>
+        <div class="terminal" data-term-tabs>
+          <div class="terminal-bar">
+            <div class="terminal-left">
+              <div class="terminal-dots"><span></span><span></span><span></span></div>
+              <div class="term-tabs" role="tablist" aria-label="CI runner method">
+                <button type="button" class="term-tab active" data-term="image" role="tab">Container image</button>
+                <button type="button" class="term-tab" data-term="binary" role="tab">Shell installer</button>
+              </div>
+            </div>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+
+          <div class="term-panel active" data-term-panel="image">
+<pre># Published on every release — includes klados, jq, curl, and bash
+image: ghcr.io/spichen/klados-cli:latest</pre>
+          </div>
+
+          <div class="term-panel" data-term-panel="binary">
+<pre># Pin a release tag with --version vX.Y.Z for reproducible builds
+curl -fsSL https://klados.io/install.sh | sh -s -- --dir /usr/local/bin</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- JSON Output -->
+      <section id="json-output" class="docs-section">
+        <h2>Structured JSON output (<code>--wait --json</code>)</h2>
+        <p>
+          Passing <code>--wait --json</code> to <code>klados up</code> waits until the controller observes the updated generation and reaches <code>Ready</code>, then prints a single JSON object that CI scripts can parse with <code>jq</code>:
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>klados up --wait --json output</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>{
+  "name": "pr-42",
+  "namespace": "staging",
+  "observedGeneration": 2,
+  "phase": "Ready",
+  "previewUrl": "https://pr-42.preview.example.com",
+  "routingHeader": "baggage: klados-preview=a9f3c2e1",
+  "curlExample": "curl -H 'baggage: klados-preview=a9f3c2e1' https://pr-42.preview.example.com",
+  "postgresDatabase": "prev_pr_42",
+  "postgresCopyMethod": "schema",
+  "redisService": "redis-prev-pr-42",
+  "expiresAt": "2026-12-26T14:00:00Z"
+}</pre>
+        </div>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a class="doc-pager-link" href="zero-code.html">
+          <span class="doc-pager-label">← Previous</span>
+          <span class="doc-pager-title">Zero-code integration</span>
+        </a>
+        <a class="doc-pager-link doc-pager-next" href="ci-github.html">
+          <span class="doc-pager-label">Next →</span>
+          <span class="doc-pager-title">GitHub Actions</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="docs-toc-title">On this page</div>
+      <a class="docs-toc-link active" href="#lifecycle">CI preview lifecycle</a>
+      <a class="docs-toc-link" href="#rbac">Least-privilege RBAC</a>
+      <a class="docs-toc-link" href="#guardrails">KladosPolicy guardrails</a>
+      <a class="docs-toc-link" href="#cli-runtime">Running klados in CI</a>
+      <a class="docs-toc-link" href="#json-output">Structured JSON output</a>
+    </aside>
+  </div>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong>Klados</strong>: Ephemeral preview environment operator for Kubernetes</span>
+      <a href="../index.html">← Back to landing page</a>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

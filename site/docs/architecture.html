@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Architecture &amp; Routing — Klados Documentation</title>
+  <meta name="description" content="Klados architecture: klados-proxy, ServiceProfile, KladosPolicy, GAMMA service mesh routing, W3C baggage, safety guardrails, and comparison with mirrord." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <img class="brand-mark-svg" src="../favicon.svg" width="36" height="36" alt="" aria-hidden="true" />
+        <span>klados</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../index.html" class="nav-keep">Home</a>
+        <a href="index.html" class="active nav-keep">Documentation</a>
+        <a href="ci.html">CI/CD</a>
+        <a href="../index.html#playground" class="btn btn-primary btn-sm">Live simulator</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container docs-layout docs-layout-wide">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <button id="docs-sidebar-toggle" class="docs-sidebar-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar-nav">
+        <span>Documentation menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+
+      <div id="docs-sidebar-nav" class="docs-sidebar-nav">
+        <div class="docs-search-wrap">
+          <input id="docs-search" class="docs-search" type="search" placeholder="Search all docs..." aria-label="Search all documentation" autocomplete="off" />
+          <span class="docs-search-kbd" aria-hidden="true">/</span>
+          <div id="docs-search-results" class="docs-search-results" role="region" aria-label="Search results"></div>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Getting started</div>
+          <a class="sidebar-link" href="index.html">Overview &amp; installation</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Core concepts</div>
+          <a class="sidebar-link active" href="architecture.html">Architecture &amp; routing</a>
+          <a class="sidebar-link" href="state-isolation.html">PostgreSQL &amp; Redis</a>
+          <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">CI/CD integration</div>
+          <a class="sidebar-link" href="ci.html">CI overview &amp; RBAC</a>
+          <a class="sidebar-link" href="ci-github.html">GitHub Actions</a>
+          <a class="sidebar-link" href="ci-gitlab.html">GitLab CI</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Reference</div>
+          <a class="sidebar-link" href="reference.html">CRDs &amp; CLI reference</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+        <a href="index.html">Docs</a>
+        <span aria-hidden="true">/</span>
+        <span>Core concepts</span>
+        <span aria-hidden="true">/</span>
+        <span>Architecture &amp; routing</span>
+      </nav>
+
+      <h1>Architecture &amp; routing</h1>
+      <p class="docs-lead">
+        Understand how Klados routes north-south and east-west preview traffic using Gateway API primitives, enforces platform governance with CRDs, and isolates stateful dependencies without touching baseline pods.
+      </p>
+
+      <!-- Proxy, ServiceProfiles, and Policies -->
+      <section id="proxy-profiles" class="docs-section">
+        <h2><code>klados-proxy</code>, <code>ServiceProfile</code>, and <code>KladosPolicy</code></h2>
+        <ul>
+          <li>
+            <strong><code>klados-proxy</code> (<code>routing.mode: proxy</code>):</strong>
+            Terminates <code>*.preview.example.com</code>, optionally authenticates callers (<code>--auth-forward-url</code>, <code>--auth-bearer-token</code>, or <code>--auth-basic</code>), injects the preview's W3C <code>baggage</code> or header token (with <code>randomHeaderValue: true</code> by default), wakes sleeping previews on demand (<code>idleSleepAfter</code>), and forwards traffic through the baseline Gateway. External JWT, WAF, CORS, rate-limit <code>SecurityPolicy</code> rules, and single-origin <code>/api</code> routes apply identically to the baseline environment.
+          </li>
+          <li>
+            <strong><code>ServiceProfile</code> (<code>sp</code>):</strong>
+            Platform-owned blueprints that map logical apps (for example, <code>core</code> to <code>core-api</code> or one-to-many Nx deployments) with locked <code>volumeOverrides</code> (<code>emptyDir</code>, <code>ephemeralPVC</code>, or <code>subPath</code>), <code>configMapOverrides</code>, environment variables that turn off background sweeps, database and Redis defaults, <code>cloneable: false</code> guards, and stateful <code>preProvision</code> and <code>postTeardown</code> hooks that emit dynamic <code>KEY=VALUE</code> outputs through <code>$KLADOS_OUTPUT_FILE</code>.
+          </li>
+          <li>
+            <strong><code>KladosPolicy</code>, <code>KladosClusterPolicy</code>, and CEL <code>ValidatingAdmissionPolicy</code>:</strong>
+            Enforces <code>requireServiceProfile</code>, <code>blockCustomHooks</code>, <code>blockCustomVolumeOverrides</code>, image registry allowlists, <code>allowedPostgresModes</code>, <code>maxTtl</code>, namespace quotas, and same-namespace isolation at both admission and reconcile time.
+          </li>
+        </ul>
+      </section>
+
+      <!-- GAMMA Mesh Requirements -->
+      <section id="mesh-requirements" class="docs-section">
+        <h2>GAMMA service mesh and W3C <code>baggage</code></h2>
+        <p>
+          You need a GAMMA-compliant service mesh only if you enable <code>meshRouting: true</code> for east-west (service-to-service) multi-hop preview routing. If your cluster doesn't run a GAMMA mesh, set <code>routing.rewriteServiceUrls: true</code> to rewrite plain environment variables pointing at swapped baseline services directly to their preview <code>Service</code>.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th>Requires GAMMA mesh</th>
+                <th>Handled by</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>North-south ingress (<code>httpRouteRef</code>, header, subdomain, or proxy)</td>
+                <td><span class="pill pill-green">No</span></td>
+                <td>Any Gateway API controller (Envoy Gateway, Cilium, NGINX Gateway Fabric, Traefik, or Istio Ingress)</td>
+              </tr>
+              <tr>
+                <td>CloudNativePG PostgreSQL branching and ephemeral Redis</td>
+                <td><span class="pill pill-green">No</span></td>
+                <td>Klados and CloudNativePG</td>
+              </tr>
+              <tr>
+                <td>Background workers (<code>worker-service</code>)</td>
+                <td><span class="pill pill-green">No</span></td>
+                <td>Injected <code>DATABASE_URL</code> and <code>REDIS_URL</code> environment variables</td>
+              </tr>
+              <tr>
+                <td>Direct preview-to-preview calls (<code>routing.rewriteServiceUrls: true</code>)</td>
+                <td><span class="pill pill-green">No</span></td>
+                <td>Rewritten service URLs in preview pod environment variables</td>
+              </tr>
+              <tr>
+                <td>East-west multi-hop routing (<code>meshRouting: true</code>)</td>
+                <td><span class="pill pill-purple">Yes</span></td>
+                <td>A GAMMA-compliant service mesh and application header propagation</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout callout-amber">
+          <strong>Without a GAMMA mesh:</strong> Kubernetes accepts the GAMMA <code>HTTPRoute</code> resource when Gateway API CRDs are installed, but no proxy enforces it—internal calls from <code>api-pr-42</code> to <code>http://billing</code> route to the baseline <code>billing</code> service.
+        </div>
+
+        <h3>Supported GAMMA meshes</h3>
+        <ul>
+          <li><strong>Istio:</strong> Classic sidecar mode or sidecar-less Ambient mode with L7 Waypoint proxies.</li>
+          <li><strong>Cilium:</strong> eBPF-based and sidecar-less; handles CNI, north-south Gateway API, and east-west GAMMA in one stack.</li>
+          <li><strong>Linkerd:</strong> Version 2.14 or later with lightweight Rust proxy sidecars.</li>
+        </ul>
+
+        <h3>Generated GAMMA <code>HTTPRoute</code></h3>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>billing-service-mesh-pr-42 (reconciled by Klados)</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: billing-service-mesh-pr-42
+  namespace: app
+spec:
+  parentRefs:
+    - group: ""
+      kind: Service
+      name: billing-service
+      port: 80
+  rules:
+    - matches:
+        - headers:
+            - type: Exact
+              name: x-preview-id
+              value: pr-42
+      backendRefs:
+        - name: billing-service-pr-42
+          port: 80
+    - backendRefs:
+        - name: billing-service
+          port: 80</pre>
+        </div>
+        <p>
+          When <code>routing.useBaggage: true</code> is set, Klados matches the W3C <code>baggage</code> header with a Gateway API <code>RegularExpression</code> rule instead of an exact <code>x-preview-id</code> match.
+        </p>
+      </section>
+
+      <!-- Why Env Injection for DB and Redis -->
+      <section id="db-redis-why" class="docs-section">
+        <h2>Why PostgreSQL and Redis don't use GAMMA mesh routing</h2>
+        <p>
+          Klados isolates PostgreSQL and Redis with environment variable injection
+          (<code>DATABASE_URL</code> and <code>REDIS_URL</code>) rather than GAMMA mesh routing for three technical reasons:
+        </p>
+        <ol>
+          <li>
+            <strong>No HTTP headers in PostgreSQL or Redis wire protocols:</strong>
+            GAMMA <code>HTTPRoute</code> resources inspect HTTP L7 headers (such as <code>baggage</code> or <code>x-preview-id</code>). The PostgreSQL wire protocol and Redis RESP are raw TCP protocols without HTTP headers, so a mesh proxy at L4 (<code>TCPRoute</code>) can't inspect a SQL query or Redis command to determine its preview.
+          </li>
+          <li>
+            <strong>Persistent connection pools and background workers have no request context:</strong>
+            ORMs and Redis clients (<code>pg</code>, Prisma, TypeORM, and <code>ioredis</code>) hold long-lived TCP connection pools. Background consumers (BullMQ, Redis Streams <code>XREADGROUP</code>, and Pub/Sub <code>SUBSCRIBE</code>) run outside any inbound HTTP request, so no routing header exists on a queue poll.
+          </li>
+          <li>
+            <strong>Unchanged baseline services can't safely multiplex databases:</strong>
+            When <code>api-pr-42</code> calls an unchanged baseline service (such as <code>auth</code>), that baseline pod serves baseline traffic and all other previews at the same time, so its connection pool stays on the baseline database and Redis instance. If a preview needs an unchanged service to read and write the preview database and Redis, include it in <code>spec.services</code> with its baseline image and <code>meshRouting: true</code>.
+          </li>
+        </ol>
+      </section>
+
+      <!-- Safety & RBAC -->
+      <section id="safety" class="docs-section">
+        <h2>Safety, background sweeps, and RBAC scope</h2>
+        <p>
+          A cloned workload runs all background loops from the baseline image. If a service periodically reconciles a shared external system (such as object storage, Vault, IAM, or an external control plane) against its isolated preview database, it could treat live baseline resources as orphaned.
+        </p>
+        <ul>
+          <li><strong>Turn off background sweeps:</strong> Use <code>envOverrides</code> in a locked <code>ServiceProfile</code> (applied last so callers can't override them) to disable background sweepers in previews.</li>
+          <li><strong>Mark services non-cloneable:</strong> Annotate a baseline <code>Deployment</code> or <code>StatefulSet</code> with <code>klados.io/cloneable: "false"</code> (or set <code>cloneable: false</code> on its <code>ServiceProfile</code>) so Klados refuses to clone it.</li>
+          <li><strong>Same-namespace isolation:</strong> Cross-namespace references where <code>spec.baseNamespace</code> differs from <code>metadata.namespace</code> are denied by default (<code>--allow-cross-namespace=false</code>).</li>
+          <li><strong>Supported workload kinds:</strong> Klados clones <code>Deployment</code> and <code>StatefulSet</code> resources. Use <code>spec.hooks.preProvision</code> and <code>spec.hooks.postTeardown</code> for one-off tasks instead of cloning baseline <code>CronJob</code> or <code>Job</code> objects.</li>
+        </ul>
+      </section>
+
+      <!-- Comparison with mirrord -->
+      <section id="vs-mirrord" class="docs-section">
+        <h2>Comparison with mirrord preview environments</h2>
+        <p>
+          mirrord preview environments use the same approach for databases and Redis (dedicated ephemeral branches with connection overrides rather than mesh routing). The main difference is how HTTP traffic interception works:
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Layer</th>
+                <th>mirrord preview environments</th>
+                <th>Klados</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Shareable subdomains and auth or WAF parity</strong></td>
+                <td><code>mirrord-operator-share-ingress</code> injects W3C <code>baggage</code> and forwards to the baseline ingress.</td>
+                <td><code>klados-proxy</code> injects W3C <code>baggage</code> or a routing header and forwards through the baseline Gateway.</td>
+              </tr>
+              <tr>
+                <td><strong>PostgreSQL and databases</strong></td>
+                <td><code>db_branches</code> ephemeral database pods (<code>empty</code>, <code>schema</code>, or <code>all</code>), plus MySQL, MongoDB, and MSSQL.</td>
+                <td><code>ephemeral-schema</code> (<code>empty</code>, <code>schema</code>, or <code>data</code> with optional <code>seedTables</code>), <code>pg18-reflink</code> (least-privilege roles), and <code>snapshot-clone</code> (full CNPG spec and WAL volume).</td>
+              </tr>
+              <tr>
+                <td><strong>Redis and queues</strong></td>
+                <td>Ephemeral Redis branch and queue splitting for Kafka, SQS, and RabbitMQ.</td>
+                <td>Password-protected, <code>NetworkPolicy</code>-isolated ephemeral Redis (default) for BullMQ, Streams, and Pub/Sub, plus authenticated or TLS-enabled shared Redis.</td>
+              </tr>
+              <tr>
+                <td><strong>East-west routing</strong></td>
+                <td>Privileged <code>mirrord-agent</code> (<code>CAP_NET_ADMIN</code> and <code>CAP_SYS_PTRACE</code>) intercepts sockets on live baseline pods.</td>
+                <td>Cilium, Istio, or Linkerd GAMMA matching W3C <code>baggage</code> (or <code>rewriteServiceUrls</code> without a mesh). No privileged agents on baseline pods.</td>
+              </tr>
+              <tr>
+                <td><strong>Governance and idle cost</strong></td>
+                <td><code>MirrordPolicy</code> CRDs and idle scale-to-zero. Commercial license (mirrord for Teams or Enterprise).</td>
+                <td><code>KladosPolicy</code>, CEL admission, locked <code>ServiceProfile</code> blueprints, stateful hooks, and <code>idleSleepAfter</code>. Apache-2.0 open source.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a class="doc-pager-link" href="index.html">
+          <span class="doc-pager-label">← Previous</span>
+          <span class="doc-pager-title">Overview &amp; installation</span>
+        </a>
+        <a class="doc-pager-link doc-pager-next" href="state-isolation.html">
+          <span class="doc-pager-label">Next →</span>
+          <span class="doc-pager-title">PostgreSQL &amp; Redis</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="docs-toc-title">On this page</div>
+      <a class="docs-toc-link active" href="#proxy-profiles">Proxy, profiles &amp; policies</a>
+      <a class="docs-toc-link" href="#mesh-requirements">GAMMA mesh &amp; baggage</a>
+      <a class="docs-toc-link" href="#db-redis-why">Why env injection for DB</a>
+      <a class="docs-toc-link" href="#safety">Safety &amp; RBAC scope</a>
+      <a class="docs-toc-link" href="#vs-mirrord">Comparison with mirrord</a>
+    </aside>
+  </div>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong>Klados</strong>: Ephemeral preview environment operator for Kubernetes</span>
+      <a href="../index.html">← Back to landing page</a>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

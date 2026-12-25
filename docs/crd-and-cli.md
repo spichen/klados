@@ -1,4 +1,4 @@
-# CRD, CLI, and GitLab CI reference
+# CRD and CLI reference
 
 ## `PreviewEnvironment` CRD (`klados.io/v1alpha1`, shortName: `prev`)
 
@@ -177,11 +177,9 @@ klados version
 
 ---
 
-## GitLab CI and Nx monorepo integration
+## CI/CD integration
 
-For a ready-to-use GitLab CI template, see [deploy/gitlab/.gitlab-ci.preview.yml](../deploy/gitlab/.gitlab-ci.preview.yml):
+See the dedicated CI/CD guides:
 
-1. Runs `npx --yes nx show projects --affected --type=app --json | jq -r '.[]'` consistently across Nx versions.
-2. Uses the published `ghcr.io/spichen/klados-cli:latest` image (`klados` and `jq`) in the `deploy_preview` and `stop_preview` jobs.
-3. Supports `APP_DEPLOYMENTS_MAP` JSON for one-to-many Nx app-to-Deployment mappings, or delegates mapping to cluster-side `ServiceProfile` resources.
-4. Marks the manual `stop_preview` job with `allow_failure: true` so merge request pipelines don't block on it.
+- [GitHub Actions](ci-github.md) — Pull request workflows, GHCR builds, sticky PR comments, GitHub Environments, and monorepo path filtering.
+- [GitLab CI](ci-gitlab.md) — Nx monorepo template ([deploy/gitlab/.gitlab-ci.preview.yml](../deploy/gitlab/.gitlab-ci.preview.yml)), standalone pipelines, Dynamic Environments, and `on_stop` teardown.

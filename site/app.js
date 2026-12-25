@@ -331,34 +331,124 @@
   }
 
   /* ------------------------------------------------------------------------
-     5. Docs page search filter & active sidebar section tracking
+     5. Multi-page Docs: Cross-page search, On-page TOC, and mobile sidebar
      ------------------------------------------------------------------------ */
-  const searchInput = document.getElementById('docs-search');
-  if (searchInput) {
-    const sections = Array.from(document.querySelectorAll('.docs-section'));
-    const links = Array.from(document.querySelectorAll('.sidebar-link'));
+  const DOCS_INDEX = [
+    { title: 'Overview & installation', page: 'Getting started', href: 'index.html', keywords: 'install kubectl helm cli quickstart overview first preview' },
+    { title: 'Install klados-operator', page: 'Getting started', href: 'index.html#install', keywords: 'kubectl apply install.yaml helm oci ghcr klados-system crds' },
+    { title: 'Install the klados CLI', page: 'Getting started', href: 'index.html#install-cli', keywords: 'install.sh curl macos linux binary --operator' },
+    { title: 'Quickstart: first preview', page: 'Getting started', href: 'index.html#quickstart', keywords: 'klados up swap wait json down lifecycle' },
+    { title: 'Proxy, ServiceProfiles, and Policies', page: 'Architecture & routing', href: 'architecture.html#proxy-profiles', keywords: 'klados-proxy serviceprofile kladospolicy kladosclusterpolicy cel validatingadmissionpolicy hooks idleSleepAfter' },
+    { title: 'GAMMA service mesh and W3C baggage', page: 'Architecture & routing', href: 'architecture.html#mesh-requirements', keywords: 'gamma istio cilium linkerd httproute meshRouting baggage rewriteServiceUrls east-west' },
+    { title: 'Why PostgreSQL and Redis use env injection', page: 'Architecture & routing', href: 'architecture.html#db-redis-why', keywords: 'database_url redis_url wire protocol tcp connection pool bullmq background worker' },
+    { title: 'Safety, background sweeps & RBAC', page: 'Architecture & routing', href: 'architecture.html#safety', keywords: 'cloneable unsafe-to-clone background sweepers cronjob rbac same-namespace' },
+    { title: 'Comparison with mirrord', page: 'Architecture & routing', href: 'architecture.html#vs-mirrord', keywords: 'mirrord preview environments db_branches mirrord-agent license apache-2.0' },
+    { title: 'PostgreSQL branching modes', page: 'PostgreSQL & Redis', href: 'state-isolation.html#postgres', keywords: 'ephemeral-schema pg18-reflink snapshot-clone shared cnpg cloudnativepg barman rds' },
+    { title: 'ephemeral-schema mode', page: 'PostgreSQL & Redis', href: 'state-isolation.html#ephemeral-schema', keywords: 'copyMode empty schema data seedTables migrationTables prisma drizzle' },
+    { title: 'pg18-reflink & lock-free template', page: 'PostgreSQL & Redis', href: 'state-isolation.html#pg18-reflink', keywords: 'file_copy_method clone xfs btrfs zfs templateDatabase cronjob least-privilege role' },
+    { title: 'snapshot-clone & autoLatestSnapshot', page: 'PostgreSQL & Redis', href: 'state-isolation.html#snapshot-clone', keywords: 'volumesnapshot csi scheduledbackup recovery walStorage' },
+    { title: 'Redis isolation (ephemeral & logical-db)', page: 'PostgreSQL & Redis', href: 'state-isolation.html#redis', keywords: 'redis-prev ephemeral logical-db bullmq streams pubsub networkPolicy authSecretRef tls flushdb' },
+    { title: 'Custom DB & Redis environment variables', page: 'Zero-code integration', href: 'zero-code.html#custom-env', keywords: 'envVarName envVarNames splitEnv DB_HOST init containers migrations' },
+    { title: 'W3C baggage & OpenTelemetry propagation', page: 'Zero-code integration', href: 'zero-code.html#header-propagation', keywords: 'opentelemetry otel_propagators tracecontext baggage auto-instrumentation' },
+    { title: 'Node.js NODE_OPTIONS preload script', page: 'Zero-code integration', href: 'zero-code.html#node-preload', keywords: 'asynclocalstorage propagate.cjs node_options configmap http' },
+    { title: 'CI/CD overview & RBAC setup', page: 'CI/CD', href: 'ci.html', keywords: 'ci cd pipeline automation kubeconfig klados-agent role serviceaccount' },
+    { title: 'Least-privilege klados-agent RBAC', page: 'CI/CD', href: 'ci.html#rbac', keywords: 'serviceaccount role rolebinding kubeconfig preview_kubeconfig secret token' },
+    { title: 'CI policy guardrails', page: 'CI/CD', href: 'ci.html#guardrails', keywords: 'kladospolicy allowedImageRegistries maxPreviewsPerNamespace maxTtl requireServiceProfile' },
+    { title: 'Structured JSON output for CI', page: 'CI/CD', href: 'ci.html#json-output', keywords: 'json jq previewUrl routingHeader curlExample postgresDatabase redisService' },
+    { title: 'GitHub Actions integration', page: 'CI/CD · GitHub Actions', href: 'ci-github.html', keywords: 'github actions workflow pull_request ghcr comment environment teardown' },
+    { title: 'GitHub Actions complete PR workflow', page: 'CI/CD · GitHub Actions', href: 'ci-github.html#workflow', keywords: 'pull_request opened synchronize closed deploy-preview teardown-preview sticky comment' },
+    { title: 'GitHub Actions monorepo & multi-service', page: 'CI/CD · GitHub Actions', href: 'ci-github.html#monorepo', keywords: 'paths-filter matrix swap klados-proxy idleSleepAfter baggage' },
+    { title: 'GitHub Actions sticky PR comments & Environments', page: 'CI/CD · GitHub Actions', href: 'ci-github.html#pr-comment', keywords: 'github-script updateComment environment url concurrency' },
+    { title: 'GitLab CI integration', page: 'CI/CD · GitLab CI', href: 'ci-gitlab.html', keywords: 'gitlab ci merge_request_event environments on_stop auto_stop_in dotenv nx monorepo' },
+    { title: 'GitLab CI Nx monorepo template', page: 'CI/CD · GitLab CI', href: 'ci-gitlab.html#nx-template', keywords: 'gitlab-ci.preview.yml nx show projects affected app_deployments_map include' },
+    { title: 'GitLab CI standalone pipeline (non-Nx)', page: 'CI/CD · GitLab CI', href: 'ci-gitlab.html#standalone', keywords: 'single service gitlab-ci.yml docker build push deploy_preview stop_preview' },
+    { title: 'GitLab Dynamic Environments & auto teardown', page: 'CI/CD · GitLab CI', href: 'ci-gitlab.html#environments', keywords: 'dotenv preview_url on_stop auto_stop_in allow_failure git_strategy none' },
+    { title: 'PreviewEnvironment CRD reference', page: 'Reference', href: 'reference.html#previewenvironment', keywords: 'crd previewenvironment prev baseNamespace services routing postgres redis hooks ttl' },
+    { title: 'ServiceProfile CRD reference', page: 'Reference', href: 'reference.html#serviceprofile', keywords: 'serviceprofile sp lockOverrides volumeOverrides configMapOverrides preProvision postTeardown' },
+    { title: 'KladosPolicy & KladosClusterPolicy reference', page: 'Reference', href: 'reference.html#kladospolicy', keywords: 'kladospolicy kpol kcpol requireServiceProfile blockCustomHooks allowedPostgresModes' },
+    { title: 'klados CLI reference', page: 'Reference', href: 'reference.html#cli', keywords: 'klados up status renew list logs down version swap flags' }
+  ];
 
-    searchInput.addEventListener('input', () => {
-      const q = searchInput.value.trim().toLowerCase();
-      sections.forEach((sec) => {
-        const match = !q || sec.textContent.toLowerCase().includes(q);
-        sec.classList.toggle('hidden', !match);
-      });
+  const searchInput = document.getElementById('docs-search');
+  const searchResults = document.getElementById('docs-search-results');
+
+  if (searchInput && searchResults) {
+    function renderSearchResults(query) {
+      const q = query.trim().toLowerCase();
+      if (!q) {
+        searchResults.classList.remove('open');
+        searchResults.innerHTML = '';
+        return;
+      }
+      const tokens = q.split(/\s+/).filter(Boolean);
+      const matches = DOCS_INDEX.filter((item) => {
+        const haystack = `${item.title} ${item.page} ${item.keywords}`.toLowerCase();
+        return tokens.every((t) => haystack.includes(t));
+      }).slice(0, 8);
+
+      if (matches.length === 0) {
+        searchResults.innerHTML = '<div class="docs-search-empty">No matching docs found.</div>';
+      } else {
+        searchResults.innerHTML = matches
+          .map(
+            (m) =>
+              `<a class="docs-search-item" href="${m.href}">` +
+              `<span class="docs-search-item-title">${m.title}</span>` +
+              `<span class="docs-search-item-meta">${m.page}</span>` +
+              `</a>`
+          )
+          .join('');
+      }
+      searchResults.classList.add('open');
+    }
+
+    searchInput.addEventListener('input', () => renderSearchResults(searchInput.value));
+    searchInput.addEventListener('focus', () => {
+      if (searchInput.value.trim()) renderSearchResults(searchInput.value);
     });
 
-    if ('IntersectionObserver' in window) {
-      const observer = new IntersectionObserver(
-        (entries) => {
-          entries.forEach((entry) => {
-            if (entry.isIntersecting) {
-              const id = entry.target.getAttribute('id');
-              links.forEach((l) => l.classList.toggle('active', l.getAttribute('href') === '#' + id));
-            }
-          });
-        },
-        { rootMargin: '-20% 0px -70% 0px' }
-      );
-      sections.forEach((s) => observer.observe(s));
-    }
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.docs-search-wrap')) {
+        searchResults.classList.remove('open');
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === '/' && document.activeElement !== searchInput && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) {
+        e.preventDefault();
+        searchInput.focus();
+      } else if (e.key === 'Escape' && document.activeElement === searchInput) {
+        searchResults.classList.remove('open');
+        searchInput.blur();
+      }
+    });
+  }
+
+  // Mobile sidebar toggle
+  const sidebarToggle = document.getElementById('docs-sidebar-toggle');
+  const sidebarNav = document.getElementById('docs-sidebar-nav');
+  if (sidebarToggle && sidebarNav) {
+    sidebarToggle.addEventListener('click', () => {
+      const open = sidebarNav.classList.toggle('open');
+      sidebarToggle.setAttribute('aria-expanded', String(open));
+    });
+  }
+
+  // On-page Table of Contents scroll spy
+  const tocLinks = Array.from(document.querySelectorAll('.docs-toc-link'));
+  const docSections = Array.from(document.querySelectorAll('.docs-section[id]'));
+  if (tocLinks.length > 0 && docSections.length > 0 && 'IntersectionObserver' in window) {
+    const tocObserver = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            const id = entry.target.getAttribute('id');
+            tocLinks.forEach((l) => l.classList.toggle('active', l.getAttribute('href') === '#' + id));
+          }
+        });
+      },
+      { rootMargin: '-18% 0px -70% 0px' }
+    );
+    docSections.forEach((s) => tocObserver.observe(s));
   }
 })();

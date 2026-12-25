@@ -11,7 +11,8 @@
 
 <p align="center">
   <a href="https://klados.io">Website</a> ·
-  <a href="https://klados.io/docs.html">Documentation</a> ·
+  <a href="https://klados.io/docs/">Documentation</a> ·
+  <a href="https://klados.io/docs/ci.html">CI/CD</a> ·
   <a href="docs/architecture.md">Architecture</a> ·
   <a href="docs/crd-and-cli.md">CLI &amp; CRD Reference</a>
 </p>
@@ -61,14 +62,16 @@ klados up pr-42 -n staging \
 
 ## Documentation
 
-Full interactive docs and live simulator are available at **[klados.io/docs.html](https://klados.io/docs.html)**.
+Full multi-page docs and live simulator are available at **[klados.io/docs/](https://klados.io/docs/)**.
 
 In-repo Markdown guides:
 
 - [Architecture, `klados-proxy`, `ServiceProfile` & GAMMA Mesh](docs/architecture.md)
 - [PostgreSQL Branching & Redis Isolation](docs/postgres-and-redis.md)
 - [Zero-Code Service Integration](docs/zero-code-integration.md)
-- [CRDs, CLI & GitLab CI Reference](docs/crd-and-cli.md)
+- [GitHub Actions CI Integration](docs/ci-github.md)
+- [GitLab CI Integration](docs/ci-gitlab.md)
+- [CRDs & CLI Reference](docs/crd-and-cli.md)
 
 ## License
 

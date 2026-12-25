@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GitLab CI — Klados Documentation</title>
+  <meta name="description" content="Deploy ephemeral Kubernetes preview environments for merge requests with GitLab CI, Nx monorepo affected detection, Dynamic Environments, and on_stop automatic teardown." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <img class="brand-mark-svg" src="../favicon.svg" width="36" height="36" alt="" aria-hidden="true" />
+        <span>klados</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../index.html" class="nav-keep">Home</a>
+        <a href="index.html" class="nav-keep">Documentation</a>
+        <a href="ci.html" class="active">CI/CD</a>
+        <a href="../index.html#playground" class="btn btn-primary btn-sm">Live simulator</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container docs-layout docs-layout-wide">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <button id="docs-sidebar-toggle" class="docs-sidebar-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar-nav">
+        <span>Documentation menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+
+      <div id="docs-sidebar-nav" class="docs-sidebar-nav">
+        <div class="docs-search-wrap">
+          <input id="docs-search" class="docs-search" type="search" placeholder="Search all docs..." aria-label="Search all documentation" autocomplete="off" />
+          <span class="docs-search-kbd" aria-hidden="true">/</span>
+          <div id="docs-search-results" class="docs-search-results" role="region" aria-label="Search results"></div>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Getting started</div>
+          <a class="sidebar-link" href="index.html">Overview &amp; installation</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Core concepts</div>
+          <a class="sidebar-link" href="architecture.html">Architecture &amp; routing</a>
+          <a class="sidebar-link" href="state-isolation.html">PostgreSQL &amp; Redis</a>
+          <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">CI/CD integration</div>
+          <a class="sidebar-link" href="ci.html">CI overview &amp; RBAC</a>
+          <a class="sidebar-link" href="ci-github.html">GitHub Actions</a>
+          <a class="sidebar-link active" href="ci-gitlab.html">GitLab CI</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Reference</div>
+          <a class="sidebar-link" href="reference.html">CRDs &amp; CLI reference</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+        <a href="index.html">Docs</a>
+        <span aria-hidden="true">/</span>
+        <a href="ci.html">CI/CD integration</a>
+        <span aria-hidden="true">/</span>
+        <span>GitLab CI</span>
+      </nav>
+
+      <h1>GitLab CI</h1>
+      <p class="docs-lead">
+        Integrate Klados with GitLab Merge Request pipelines and Dynamic Environments—using either the built-in Nx monorepo template or a standalone single-service pipeline, with automatic <code>on_stop</code> and <code>auto_stop_in</code> cleanup.
+      </p>
+
+      <!-- Prerequisites -->
+      <section id="prerequisites" class="docs-section">
+        <h2>Prerequisites &amp; CI/CD variables</h2>
+        <p>Configure these variables in <strong>Settings → CI/CD → Variables</strong> (mark <code>PREVIEW_KUBECONFIG</code> as <strong>Masked</strong>):</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Variable</th>
+                <th>Required</th>
+                <th>Description</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>PREVIEW_KUBECONFIG</code></td>
+                <td><span class="pill pill-purple">Required</span></td>
+                <td>Base64-encoded kubeconfig bound to the least-privilege <code>klados-agent</code> Role (see <a href="ci.html#rbac">CI RBAC setup</a>).</td>
+              </tr>
+              <tr>
+                <td><code>BASE_DOMAIN</code> / <code>PROXY_DOMAIN</code></td>
+                <td><span class="pill pill-purple">Required</span></td>
+                <td>Wildcard domain for Gateway API subdomain routes (<code>staging.example.com</code>) or <code>klados-proxy</code> (<code>preview.example.com</code>).</td>
+              </tr>
+              <tr>
+                <td><code>PG_CLUSTER</code></td>
+                <td><span class="pill pill-green">Optional</span></td>
+                <td>CloudNativePG <code>Cluster</code> name in <code>PREVIEW_NAMESPACE</code> (for example, <code>staging-pg</code>).</td>
+              </tr>
+              <tr>
+                <td><code>APP_DEPLOYMENTS_MAP</code></td>
+                <td><span class="pill pill-green">Optional</span></td>
+                <td>JSON map translating Nx project names to one or more Kubernetes Deployments, routes, and mesh flags (not needed if using cluster-side <code>ServiceProfile</code> CRDs).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Nx Monorepo Template -->
+      <section id="nx-template" class="docs-section">
+        <h2>Nx monorepo template (drop-in)</h2>
+        <p>
+          Klados ships a production-ready GitLab CI template at <code>deploy/gitlab/.gitlab-ci.preview.yml</code> designed for Nx monorepos. Copy it into your repository (or reference it via GitLab <code>include:</code>) and override variables to match your cluster:
+        </p>
+
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>.gitlab-ci.yml (including the Klados Nx preview template)</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>include:
+  - local: 'deploy/gitlab/.gitlab-ci.preview.yml'
+
+variables:
+  PREVIEW_NAMESPACE: "staging"
+  BASE_DOMAIN: "staging.example.com"
+  PG_CLUSTER: "staging-pg"
+  PG_MODE: "pg18-reflink"              # or "ephemeral-schema" / "snapshot-clone"
+  PG_TEMPLATE_DB: "staging_template"
+  REDIS_MODE: "ephemeral"
+  PREVIEW_TTL: "24h"
+  # Optional one-to-many Nx app -&gt; Kubernetes Deployment mapping:
+  APP_DEPLOYMENTS_MAP: |
+    {
+      "core": [
+        {"deployment": "oi-apps-core", "route": "staging-gateway-route"}
+      ],
+      "monitoring": [
+        {"deployment": "monitoring-api", "route": "staging-gateway-route"},
+        {"deployment": "monitoring-worker"}
+      ]
+    }</pre>
+        </div>
+
+        <h3>What the Nx template does</h3>
+        <ol class="step-list">
+          <li><strong>Detects affected apps reliably:</strong> <code>build_affected_apps</code> runs <code>npx --yes nx show projects --affected --type=app --base="origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --json | jq -r '.[]'</code>, builds and pushes only those Docker images to <code>$CI_REGISTRY_IMAGE</code>, and exports <code>AFFECTED_APPS</code> via a <code>dotenv</code> artifact.</li>
+          <li><strong>Maps apps to workloads:</strong> <code>deploy_preview</code> runs in <code>ghcr.io/spichen/klados-cli:latest</code>, expands each affected Nx project using <code>APP_DEPLOYMENTS_MAP</code> (or falls back to <code>INGRESS_APPS</code> / <code>WORKER_APPS</code> / <code>ServiceProfile</code>), and runs a single <code>klados up mr-$CI_MERGE_REQUEST_IID --wait --json</code>.</li>
+          <li><strong>Publishes the live MR URL:</strong> Writes <code>PREVIEW_URL=...</code> to <code>deploy.env</code> (<code>artifacts.reports.dotenv</code>) so GitLab displays a clickable <strong>View app</strong> button directly on the Merge Request.</li>
+          <li><strong>Tears down automatically:</strong> Registers <code>on_stop: stop_preview</code> and <code>auto_stop_in: 24 hours</code> so GitLab runs <code>klados down</code> automatically when the MR is merged, closed, or expires.</li>
+        </ol>
+      </section>
+
+      <!-- Standalone Pipeline -->
+      <section id="standalone" class="docs-section">
+        <h2>Standalone pipeline (single service / non-Nx)</h2>
+        <p>
+          If your repository isn't an Nx monorepo, add these three jobs directly to your <code>.gitlab-ci.yml</code>. This example uses <code>klados-proxy</code>, W3C <code>baggage</code>, <code>ephemeral-schema</code> PostgreSQL, and <code>idleSleepAfter: 30m</code>:
+        </p>
+
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>.gitlab-ci.yml (standalone GitLab CI preview pipeline)</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>stages:
+  - build
+  - preview
+
+variables:
+  KLADOS_CLI_IMAGE: "ghcr.io/spichen/klados-cli:latest"
+  PREVIEW_NAME: "mr-${CI_MERGE_REQUEST_IID}"
+  PREVIEW_NAMESPACE: "staging"
+  TARGET_SERVICE: "api-service"
+  PROXY_DOMAIN: "preview.example.com"
+  PG_CLUSTER: "staging-pg"
+  PREVIEW_IMAGE: "${CI_REGISTRY_IMAGE}:${PREVIEW_NAME}-${CI_COMMIT_SHORT_SHA}"
+
+build_preview_image:
+  stage: build
+  image: docker:27
+  services:
+    - docker:27-dind
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
+  script:
+    - docker build -t "$PREVIEW_IMAGE" .
+    - docker push "$PREVIEW_IMAGE"
+
+deploy_preview:
+  stage: preview
+  image: "${KLADOS_CLI_IMAGE}"
+  needs: ["build_preview_image"]
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  environment:
+    name: preview/mr-$CI_MERGE_REQUEST_IID
+    url: $PREVIEW_URL
+    on_stop: stop_preview
+    auto_stop_in: 24 hours
+  before_script:
+    - mkdir -p ~/.kube
+    - echo "$PREVIEW_KUBECONFIG" | base64 -d &gt; ~/.kube/config
+    - chmod 600 ~/.kube/config
+  script:
+    - |
+      OUT=$(klados up "${PREVIEW_NAME}" \
+        --namespace "${PREVIEW_NAMESPACE}" \
+        --swap "${TARGET_SERVICE}=${PREVIEW_IMAGE}" \
+        --routing-mode proxy \
+        --proxy-domain "${PROXY_DOMAIN}" \
+        --baggage \
+        --random-header \
+        --pg-cluster "${PG_CLUSTER}" \
+        --pg-mode ephemeral-schema \
+        --pg-copy-mode schema \
+        --redis-mode ephemeral \
+        --idle-sleep-after 30m \
+        --ttl 24h \
+        --wait \
+        --json)
+      echo "${OUT}"
+      echo "PREVIEW_URL=$(echo "${OUT}" | jq -r '.previewUrl')" &gt; deploy.env
+  artifacts:
+    reports:
+      dotenv: deploy.env
+
+stop_preview:
+  stage: preview
+  image: "${KLADOS_CLI_IMAGE}"
+  allow_failure: true
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: manual
+  variables:
+    GIT_STRATEGY: none
+  environment:
+    name: preview/mr-$CI_MERGE_REQUEST_IID
+    action: stop
+  before_script:
+    - mkdir -p ~/.kube
+    - echo "$PREVIEW_KUBECONFIG" | base64 -d &gt; ~/.kube/config
+    - chmod 600 ~/.kube/config
+  script:
+    - klados down "${PREVIEW_NAME}" --namespace "${PREVIEW_NAMESPACE}" --wait</pre>
+        </div>
+      </section>
+
+      <!-- Dynamic Environments & Teardown tips -->
+      <section id="environments" class="docs-section">
+        <h2>Dynamic Environments &amp; teardown details</h2>
+        <ul>
+          <li>
+            <strong>Dynamic <code>PREVIEW_URL</code> via <code>dotenv</code>:</strong> Exporting <code>PREVIEW_URL</code> inside <code>artifacts.reports.dotenv: deploy.env</code> lets GitLab populate the environment's <code>url: $PREVIEW_URL</code> dynamically from <code>klados up --json</code>.
+          </li>
+          <li>
+            <strong>Why <code>allow_failure: true</code> on <code>stop_preview</code>:</strong> In GitLab CI, a manual job inside an MR pipeline defaults to blocking unless <code>allow_failure: true</code> is set. Setting it keeps MR pipelines green while allowing manual stop or automatic stop on merge.
+          </li>
+          <li>
+            <strong>Why <code>GIT_STRATEGY: none</code>:</strong> When an MR is merged and its source branch is deleted, GitLab still runs <code>stop_preview</code>. Setting <code>GIT_STRATEGY: none</code> ensures the teardown job succeeds even after the branch ref no longer exists.
+          </li>
+          <li>
+            <strong>Cluster-side <code>ServiceProfile</code> delegation:</strong> Instead of maintaining <code>APP_DEPLOYMENTS_MAP</code> JSON in GitLab variables, define <code>ServiceProfile</code> CRDs in Kubernetes so every MR pipeline simply passes <code>--swap &lt;app&gt;=&lt;image&gt;</code>.
+          </li>
+        </ul>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a class="doc-pager-link" href="ci-github.html">
+          <span class="doc-pager-label">← Previous</span>
+          <span class="doc-pager-title">GitHub Actions</span>
+        </a>
+        <a class="doc-pager-link doc-pager-next" href="reference.html">
+          <span class="doc-pager-label">Next →</span>
+          <span class="doc-pager-title">CRDs &amp; CLI reference</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="docs-toc-title">On this page</div>
+      <a class="docs-toc-link active" href="#prerequisites">Prerequisites &amp; variables</a>
+      <a class="docs-toc-link" href="#nx-template">Nx monorepo template</a>
+      <a class="docs-toc-link" href="#standalone">Standalone pipeline</a>
+      <a class="docs-toc-link" href="#environments">Dynamic Environments</a>
+    </aside>
+  </div>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong>Klados</strong>: Ephemeral preview environment operator for Kubernetes</span>
+      <a href="../index.html">← Back to landing page</a>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

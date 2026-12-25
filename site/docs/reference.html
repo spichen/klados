@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CRDs &amp; CLI Reference — Klados Documentation</title>
+  <meta name="description" content="Complete reference for Klados Kubernetes CRDs (PreviewEnvironment, ServiceProfile, KladosPolicy, KladosClusterPolicy) and the klados CLI." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <img class="brand-mark-svg" src="../favicon.svg" width="36" height="36" alt="" aria-hidden="true" />
+        <span>klados</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../index.html" class="nav-keep">Home</a>
+        <a href="index.html" class="active nav-keep">Documentation</a>
+        <a href="ci.html">CI/CD</a>
+        <a href="../index.html#playground" class="btn btn-primary btn-sm">Live simulator</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container docs-layout docs-layout-wide">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <button id="docs-sidebar-toggle" class="docs-sidebar-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar-nav">
+        <span>Documentation menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+
+      <div id="docs-sidebar-nav" class="docs-sidebar-nav">
+        <div class="docs-search-wrap">
+          <input id="docs-search" class="docs-search" type="search" placeholder="Search all docs..." aria-label="Search all documentation" autocomplete="off" />
+          <span class="docs-search-kbd" aria-hidden="true">/</span>
+          <div id="docs-search-results" class="docs-search-results" role="region" aria-label="Search results"></div>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Getting started</div>
+          <a class="sidebar-link" href="index.html">Overview &amp; installation</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Core concepts</div>
+          <a class="sidebar-link" href="architecture.html">Architecture &amp; routing</a>
+          <a class="sidebar-link" href="state-isolation.html">PostgreSQL &amp; Redis</a>
+          <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">CI/CD integration</div>
+          <a class="sidebar-link" href="ci.html">CI overview &amp; RBAC</a>
+          <a class="sidebar-link" href="ci-github.html">GitHub Actions</a>
+          <a class="sidebar-link" href="ci-gitlab.html">GitLab CI</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Reference</div>
+          <a class="sidebar-link active" href="reference.html">CRDs &amp; CLI reference</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+        <a href="index.html">Docs</a>
+        <span aria-hidden="true">/</span>
+        <span>Reference</span>
+        <span aria-hidden="true">/</span>
+        <span>CRDs &amp; CLI</span>
+      </nav>
+
+      <h1>CRDs &amp; CLI reference</h1>
+      <p class="docs-lead">
+        Complete specification for the <code>klados.io/v1alpha1</code> custom resources and the <code>klados</code> command-line interface.
+      </p>
+
+      <!-- PreviewEnvironment -->
+      <section id="previewenvironment" class="docs-section">
+        <h2><code>PreviewEnvironment</code> CRD (shortName: <code>prev</code>)</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Field</th>
+                <th>Type or values</th>
+                <th>Description</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>spec.baseNamespace</code></td>
+                <td><code>string</code> (required)</td>
+                <td>Namespace containing the baseline <code>Deployment</code>, <code>StatefulSet</code>, <code>Service</code>, and <code>HTTPRoute</code> resources.</td>
+              </tr>
+              <tr>
+                <td><code>spec.services[]</code></td>
+                <td><code>[]ServiceOverride</code></td>
+                <td>List of <code>Deployment</code>, <code>StatefulSet</code>, or <code>ServiceProfile</code> targets: <code>targetService</code>, <code>profileRef</code>, <code>workloadKind</code>, <code>serviceName</code>, <code>image</code>, <code>containers</code>, <code>updateInitContainers</code>, <code>httpRouteRef</code>, <code>meshRouting</code>, <code>envOverrides</code>, <code>volumeOverrides</code>, <code>configMapOverrides</code>, and <code>resources</code>.</td>
+              </tr>
+              <tr>
+                <td><code>spec.routing</code></td>
+                <td><code>RoutingSpec</code></td>
+                <td><code>mode</code> (<code>header</code>, <code>subdomain</code>, <code>both</code>, or <code>proxy</code>), <code>useBaggage</code>, <code>baggageKey</code>, <code>randomHeaderValue</code>, <code>proxyBaseDomain</code>, <code>unifiedSubdomain</code>, and <code>rewriteServiceUrls</code>.</td>
+              </tr>
+              <tr>
+                <td><code>spec.postgres</code></td>
+                <td><code>PostgresSpec</code></td>
+                <td><code>mode</code> (<code>ephemeral-schema</code>, <code>pg18-reflink</code>, <code>snapshot-clone</code>, or <code>shared</code>), <code>copyMode</code>, <code>databases[]</code>, <code>splitEnv</code>, <code>clusterRef</code>, <code>templateDatabase</code>, and <code>autoLatestSnapshot</code>.</td>
+              </tr>
+              <tr>
+                <td><code>spec.redis</code></td>
+                <td><code>RedisSpec</code></td>
+                <td><code>mode</code> (<code>ephemeral</code> by default, or <code>logical-db</code>), <code>auth</code>, <code>networkPolicy</code>, <code>authSecretRef</code>, <code>tls</code>, <code>envVarNames[]</code>, <code>resources</code>, and <code>maxMemory</code>.</td>
+              </tr>
+              <tr>
+                <td><code>spec.hooks</code></td>
+                <td><code>HooksSpec</code></td>
+                <td><code>preProvision[]</code> jobs (emit dynamic <code>KEY=VALUE</code> outputs through <code>$KLADOS_OUTPUT_FILE</code>) and <code>postTeardown[]</code> jobs.</td>
+              </tr>
+              <tr>
+                <td><code>spec.ttl</code> and <code>spec.idleSleepAfter</code></td>
+                <td><code>string</code> (<code>ttl</code> defaults to <code>24h</code>)</td>
+                <td><code>ttl</code> extends automatically on updates, renewals, or proxy activity; <code>idleSleepAfter</code> scales idle workloads to <code>0</code> replicas until <code>klados-proxy</code> wakes them.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>Example PreviewEnvironment manifest</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: klados.io/v1alpha1
+kind: PreviewEnvironment
+metadata:
+  name: pr-42
+  namespace: app
+spec:
+  baseNamespace: app
+  services:
+    - targetService: core
+      image: registry.example.com/org/core:pr-42-a1b2c3d
+    - targetService: background-worker
+      image: registry.example.com/org/worker:pr-42-a1b2c3d
+  routing:
+    mode: proxy
+    useBaggage: true
+    randomHeaderValue: true
+    proxyBaseDomain: preview.example.com
+  postgres:
+    mode: ephemeral-schema
+    copyMode: schema
+    clusterRef: main-pg
+  redis:
+    mode: ephemeral
+    auth: true
+    networkPolicy: true
+  idleSleepAfter: 30m
+  ttl: 24h</pre>
+        </div>
+      </section>
+
+      <!-- ServiceProfile -->
+      <section id="serviceprofile" class="docs-section">
+        <h2><code>ServiceProfile</code> CRD (shortName: <code>sp</code>)</h2>
+        <p>
+          Platform teams define how each logical application is isolated once in the baseline namespace. When a <code>PreviewEnvironment</code> references <code>targetService: core</code> (or <code>profileRef: core</code>), Klados expands it into the target workloads and enforces locked isolation rules:
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>Example ServiceProfile manifest</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: klados.io/v1alpha1
+kind: ServiceProfile
+metadata:
+  name: core
+  namespace: app
+spec:
+  cloneable: true
+  lockOverrides: true
+  allowedImageRegistries:
+    - registry.example.com/org/
+  workloads:
+    - targetService: api-service
+      httpRouteRef: app-gateway-route
+      meshRouting: true
+      envOverrides:
+        - name: DISABLE_GLOBAL_SWEEP
+          value: "true"
+      volumeOverrides:
+        - name: session-storage
+          mode: ephemeralPVC
+          pvc:
+            size: 5Gi
+  redis:
+    mode: ephemeral
+    envVarNames: ["JOBS_REDIS_URL"]</pre>
+        </div>
+      </section>
+
+      <!-- KladosPolicy -->
+      <section id="kladospolicy" class="docs-section">
+        <h2><code>KladosPolicy</code> &amp; <code>KladosClusterPolicy</code> (<code>kpol</code> / <code>kcpol</code>)</h2>
+        <p>
+          Declarative governance CRDs enforced with most-restrictive-wins semantics alongside the built-in Kubernetes CEL <code>ValidatingAdmissionPolicy</code>:
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>Example KladosPolicy manifest</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: klados.io/v1alpha1
+kind: KladosPolicy
+metadata:
+  name: preview-guardrails
+  namespace: app
+spec:
+  requireServiceProfile: true
+  blockCustomHooks: true
+  blockCustomVolumeOverrides: true
+  allowedImageRegistries:
+    - registry.example.com/org/
+  deniedServices:
+    - iam
+  allowedPostgresModes:
+    - ephemeral-schema
+    - pg18-reflink
+  maxPreviewsPerNamespace: 10
+  maxTtl: 72h</pre>
+        </div>
+      </section>
+
+      <!-- CLI Reference -->
+      <section id="cli" class="docs-section">
+        <h2><code>klados</code> CLI reference</h2>
+        <p>
+          Use repeatable <code>--swap</code> flags with <code>klados up</code> to deploy one or many changed services into a single preview:
+        </p>
+        <div class="callout">
+          <strong><code>--swap</code> syntax:</strong>
+          <code>&lt;service&gt;=&lt;image&gt;[,route=&lt;httpRouteRef&gt;][,mesh[=true|false]][,container=&lt;name&gt;][,subdomain=&lt;prefix&gt;][,kind=Deployment|StatefulSet][,svc=&lt;serviceName&gt;][,profile=&lt;serviceProfile&gt;]</code>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Flag</th>
+                <th>Description</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>--routing-mode</code></td>
+                <td>Routing mode: <code>header</code>, <code>subdomain</code>, <code>both</code>, or <code>proxy</code>.</td>
+              </tr>
+              <tr>
+                <td><code>--baggage</code>, <code>--baggage-key</code></td>
+                <td>Match and propagate routing context with W3C <code>baggage</code> (default key: <code>klados-preview</code>).</td>
+              </tr>
+              <tr>
+                <td><code>--random-header</code></td>
+                <td>Generate an unguessable random header/baggage token stored on the custom resource.</td>
+              </tr>
+              <tr>
+                <td><code>--proxy-domain</code>, <code>--base-domain</code></td>
+                <td>Wildcard domain served by <code>klados-proxy</code> (<code>proxy</code> mode) or Gateway API subdomain routes.</td>
+              </tr>
+              <tr>
+                <td><code>--rewrite-service-urls</code></td>
+                <td>Rewrite plain environment variables pointing at swapped baseline services (mesh-free alternative).</td>
+              </tr>
+              <tr>
+                <td><code>--pg-cluster</code>, <code>--pg-mode</code>, <code>--pg-copy-mode</code></td>
+                <td>PostgreSQL cluster reference, mode (<code>ephemeral-schema</code>, <code>pg18-reflink</code>, <code>snapshot-clone</code>, <code>shared</code>), and copy mode (<code>empty</code>, <code>schema</code>, <code>data</code>).</td>
+              </tr>
+              <tr>
+                <td><code>--pg-template-db</code>, <code>--pg-auto-snapshot</code></td>
+                <td>Lock-free template DB for <code>pg18-reflink</code> or automatic latest CSI snapshot for <code>snapshot-clone</code>.</td>
+              </tr>
+              <tr>
+                <td><code>--redis-mode</code>, <code>--redis-env-extra</code></td>
+                <td>Redis mode (<code>ephemeral</code> default or <code>logical-db</code>) and repeatable extra env var names.</td>
+              </tr>
+              <tr>
+                <td><code>--ttl</code>, <code>--idle-sleep-after</code></td>
+                <td>Preview expiry duration (default <code>24h</code>) and idle scale-to-zero threshold (e.g. <code>30m</code>).</td>
+              </tr>
+              <tr>
+                <td><code>--wait</code>, <code>--json</code></td>
+                <td>Wait until the current generation reaches <code>Ready</code> and emit structured JSON for CI or coding agents.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Common CLI commands</h3>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>klados up, status, renew, list, logs, and down</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre># Deploy with klados-proxy, W3C baggage, ephemeral-schema PostgreSQL, and idle sleep
+klados up pr-42 -n app \
+  --swap api-service=registry.example.com/org/api-service:pr-42 \
+  --swap web-app=registry.example.com/org/web-app:pr-42 \
+  --routing-mode proxy --proxy-domain preview.example.com \
+  --baggage --random-header \
+  --pg-cluster main-pg --pg-mode ephemeral-schema --pg-copy-mode schema \
+  --redis-mode ephemeral --idle-sleep-after 30m --wait --json
+
+# Deploy with pg18-reflink and GAMMA east-west mesh routing
+klados up pr-42 -n app \
+  --swap api-service=registry.example.com/org/api-service:pr-42,route=api-service-route \
+  --swap billing-service=registry.example.com/org/billing-service:pr-42,mesh=true \
+  --swap worker-service=registry.example.com/org/worker-service:pr-42 \
+  --base-domain example.com \
+  --pg-cluster main-pg --pg-mode pg18-reflink --pg-template-db app_template \
+  --redis-mode ephemeral --wait --json
+
+# Inspect, renew, stream logs, and tear down
+klados status pr-42 -n app --json
+klados renew pr-42 -n app --ttl 24h
+klados list -n app
+klados logs pr-42 -n app -s billing-service --tail 100 -f
+klados down pr-42 -n app --wait</pre>
+        </div>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a class="doc-pager-link" href="ci-gitlab.html">
+          <span class="doc-pager-label">← Previous</span>
+          <span class="doc-pager-title">GitLab CI</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="docs-toc-title">On this page</div>
+      <a class="docs-toc-link active" href="#previewenvironment">PreviewEnvironment</a>
+      <a class="docs-toc-link" href="#serviceprofile">ServiceProfile</a>
+      <a class="docs-toc-link" href="#kladospolicy">KladosPolicy</a>
+      <a class="docs-toc-link" href="#cli">klados CLI</a>
+    </aside>
+  </div>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong>Klados</strong>: Ephemeral preview environment operator for Kubernetes</span>
+      <a href="../index.html">← Back to landing page</a>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

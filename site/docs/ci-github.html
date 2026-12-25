@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GitHub Actions — Klados Documentation</title>
+  <meta name="description" content="Deploy ephemeral Kubernetes preview environments for pull requests with GitHub Actions, GHCR, sticky PR comments, GitHub Environments, and automatic teardown." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <img class="brand-mark-svg" src="../favicon.svg" width="36" height="36" alt="" aria-hidden="true" />
+        <span>klados</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../index.html" class="nav-keep">Home</a>
+        <a href="index.html" class="nav-keep">Documentation</a>
+        <a href="ci.html" class="active">CI/CD</a>
+        <a href="../index.html#playground" class="btn btn-primary btn-sm">Live simulator</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container docs-layout docs-layout-wide">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <button id="docs-sidebar-toggle" class="docs-sidebar-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar-nav">
+        <span>Documentation menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+
+      <div id="docs-sidebar-nav" class="docs-sidebar-nav">
+        <div class="docs-search-wrap">
+          <input id="docs-search" class="docs-search" type="search" placeholder="Search all docs..." aria-label="Search all documentation" autocomplete="off" />
+          <span class="docs-search-kbd" aria-hidden="true">/</span>
+          <div id="docs-search-results" class="docs-search-results" role="region" aria-label="Search results"></div>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Getting started</div>
+          <a class="sidebar-link" href="index.html">Overview &amp; installation</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Core concepts</div>
+          <a class="sidebar-link" href="architecture.html">Architecture &amp; routing</a>
+          <a class="sidebar-link" href="state-isolation.html">PostgreSQL &amp; Redis</a>
+          <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">CI/CD integration</div>
+          <a class="sidebar-link" href="ci.html">CI overview &amp; RBAC</a>
+          <a class="sidebar-link active" href="ci-github.html">GitHub Actions</a>
+          <a class="sidebar-link" href="ci-gitlab.html">GitLab CI</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Reference</div>
+          <a class="sidebar-link" href="reference.html">CRDs &amp; CLI reference</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+        <a href="index.html">Docs</a>
+        <span aria-hidden="true">/</span>
+        <a href="ci.html">CI/CD integration</a>
+        <span aria-hidden="true">/</span>
+        <span>GitHub Actions</span>
+      </nav>
+
+      <h1>GitHub Actions</h1>
+      <p class="docs-lead">
+        Deploy isolated preview environments on every pull request with GitHub Actions—complete with GitHub Container Registry (GHCR) builds, GitHub Environments integration, sticky PR comments, and automatic cleanup when a PR closes or merges.
+      </p>
+
+      <!-- Prerequisites -->
+      <section id="prerequisites" class="docs-section">
+        <h2>Prerequisites &amp; repository secrets</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Secret or setting</th>
+                <th>Description</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>PREVIEW_KUBECONFIG</code></td>
+                <td>Base64-encoded kubeconfig bound to the least-privilege <code>klados-agent</code> Role (see <a href="ci.html#rbac">CI RBAC setup</a>). Alternatively, authenticate via AWS/GCP/Azure OIDC.</td>
+              </tr>
+              <tr>
+                <td><code>GITHUB_TOKEN</code> permissions</td>
+                <td>Grant <code>contents: read</code>, <code>packages: write</code> (for GHCR push), and <code>pull-requests: write</code> (for sticky PR comments).</td>
+              </tr>
+              <tr>
+                <td>Cluster image pull access</td>
+                <td>Ensure your baseline namespace has an <code>imagePullSecret</code> for <code>ghcr.io</code> if the repository is private.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Complete Workflow -->
+      <section id="workflow" class="docs-section">
+        <h2>Complete pull request workflow</h2>
+        <p>
+          Save this workflow as <code>.github/workflows/preview.yml</code>. It handles both deployment (on <code>opened</code>, <code>synchronize</code>, and <code>reopened</code>) and cleanup (on <code>closed</code>), uses <code>concurrency</code> to cancel stale deploys on rapid pushes, publishes the preview URL to GitHub Environments, and updates a single sticky comment on the PR.
+        </p>
+
+        <div class="terminal" data-term-tabs>
+          <div class="terminal-bar">
+            <div class="terminal-left">
+              <div class="terminal-dots"><span></span><span></span><span></span></div>
+              <div class="term-tabs" role="tablist" aria-label="Routing mode example">
+                <button type="button" class="term-tab active" data-term="proxy" role="tab">klados-proxy (recommended)</button>
+                <button type="button" class="term-tab" data-term="gateway" role="tab">Direct Gateway API</button>
+              </div>
+            </div>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+
+          <div class="term-panel active" data-term-panel="proxy">
+<pre>name: Preview Environment
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+concurrency:
+  group: preview-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  PREVIEW_NAMESPACE: staging
+  TARGET_SERVICE: api-service
+  PROXY_DOMAIN: preview.example.com
+  PG_CLUSTER: staging-pg
+
+jobs:
+  deploy-preview:
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      pull-requests: write
+    environment:
+      name: preview/pr-${{ github.event.pull_request.number }}
+      url: ${{ steps.preview.outputs.url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push preview image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ghcr.io/${{ github.repository }}:pr-${{ github.event.pull_request.number }}-${{ github.sha }}
+
+      - name: Install klados CLI
+        run: curl -fsSL https://klados.io/install.sh | sh
+
+      - name: Configure kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.PREVIEW_KUBECONFIG }}" | base64 -d &gt; ~/.kube/config
+          chmod 600 ~/.kube/config
+
+      - name: Deploy preview and wait until Ready
+        id: preview
+        run: |
+          IMAGE="ghcr.io/${{ github.repository }}:pr-${{ github.event.pull_request.number }}-${{ github.sha }}"
+          OUT=$(klados up "pr-${{ github.event.pull_request.number }}" \
+            --namespace "${PREVIEW_NAMESPACE}" \
+            --swap "${TARGET_SERVICE}=${IMAGE}" \
+            --routing-mode proxy \
+            --proxy-domain "${PROXY_DOMAIN}" \
+            --baggage \
+            --random-header \
+            --pg-cluster "${PG_CLUSTER}" \
+            --pg-mode ephemeral-schema \
+            --pg-copy-mode schema \
+            --redis-mode ephemeral \
+            --idle-sleep-after 30m \
+            --ttl 24h \
+            --wait \
+            --json)
+          echo "${OUT}"
+          {
+            echo "url=$(echo "${OUT}" | jq -r '.previewUrl')"
+            echo "header=$(echo "${OUT}" | jq -r '.routingHeader')"
+            echo "pg=$(echo "${OUT}" | jq -r '.postgresDatabase // "-"')"
+            echo "redis=$(echo "${OUT}" | jq -r '.redisService // .redisDbIndex // "-"')"
+            echo "expires=$(echo "${OUT}" | jq -r '.expiresAt // "-"')"
+          } &gt;&gt; "$GITHUB_OUTPUT"
+
+      - name: Post or update sticky PR comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const marker = '&lt;!-- klados-preview --&gt;';
+            const body = [
+              marker,
+              `### Preview environment ready (\`pr-${context.issue.number}\`)`,
+              '',
+              `| Resource | Value |`,
+              `| --- | --- |`,
+              `| **URL** | ${{ steps.preview.outputs.url }} |`,
+              `| **Routing header** | \`${{ steps.preview.outputs.header }}\` |`,
+              `| **PostgreSQL** | \`${{ steps.preview.outputs.pg }}\` |`,
+              `| **Redis** | \`${{ steps.preview.outputs.redis }}\` |`,
+              `| **Expires** | \`${{ steps.preview.outputs.expires }}\` |`,
+            ].join('\n');
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find((c) =&gt; c.body &amp;&amp; c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+  teardown-preview:
+    if: github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install klados CLI
+        run: curl -fsSL https://klados.io/install.sh | sh
+
+      - name: Configure kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.PREVIEW_KUBECONFIG }}" | base64 -d &gt; ~/.kube/config
+          chmod 600 ~/.kube/config
+
+      - name: Tear down preview environment
+        run: |
+          klados down "pr-${{ github.event.pull_request.number }}" \
+            --namespace "${PREVIEW_NAMESPACE}" \
+            --wait</pre>
+          </div>
+
+          <div class="term-panel" data-term-panel="gateway">
+<pre>      - name: Deploy preview with Gateway API + pg18-reflink
+        id: preview
+        run: |
+          IMAGE="ghcr.io/${{ github.repository }}:pr-${{ github.event.pull_request.number }}-${{ github.sha }}"
+          OUT=$(klados up "pr-${{ github.event.pull_request.number }}" \
+            --namespace "${PREVIEW_NAMESPACE}" \
+            --swap "api-service=${IMAGE},route=api-service-route" \
+            --base-domain "staging.example.com" \
+            --pg-cluster "${PG_CLUSTER}" \
+            --pg-mode pg18-reflink \
+            --pg-template-db staging_template \
+            --redis-mode ephemeral \
+            --ttl 24h \
+            --wait \
+            --json)
+          echo "${OUT}"
+          echo "url=$(echo "${OUT}" | jq -r '.previewUrl')" &gt;&gt; "$GITHUB_OUTPUT"
+          echo "header=$(echo "${OUT}" | jq -r '.routingHeader')" &gt;&gt; "$GITHUB_OUTPUT"</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- Multi-service & Monorepo -->
+      <section id="monorepo" class="docs-section">
+        <h2>Multi-service &amp; monorepo pull requests</h2>
+        <p>
+          In a monorepo, use path filtering (for example, <code>dorny/paths-filter@v3</code> or <code>nx show projects --affected</code>) to build only the services modified by the PR and pass repeatable <code>--swap</code> flags to a single <code>klados up</code> invocation. Unchanged services automatically stay on the shared baseline:
+        </p>
+
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>Swapping only changed services in a GitHub Actions monorepo</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>      - name: Detect changed services
+        uses: dorny/paths-filter@v3
+        id: changes
+        with:
+          filters: |
+            api:
+              - 'services/api/**'
+              - 'packages/shared/**'
+            billing:
+              - 'services/billing/**'
+            web:
+              - 'apps/web/**'
+
+      - name: Build changed images and assemble --swap flags
+        id: build
+        run: |
+          SWAPS=""
+          TAG="pr-${{ github.event.pull_request.number }}-${{ github.sha }}"
+
+          if [ "${{ steps.changes.outputs.api }}" = "true" ]; then
+            IMG="ghcr.io/${{ github.repository }}/api:${TAG}"
+            docker build -f services/api/Dockerfile -t "${IMG}" .
+            docker push "${IMG}"
+            SWAPS="${SWAPS} --swap api-service=${IMG}"
+          fi
+
+          if [ "${{ steps.changes.outputs.billing }}" = "true" ]; then
+            IMG="ghcr.io/${{ github.repository }}/billing:${TAG}"
+            docker build -f services/billing/Dockerfile -t "${IMG}" .
+            docker push "${IMG}"
+            SWAPS="${SWAPS} --swap billing-service=${IMG},mesh=true"
+          fi
+
+          if [ "${{ steps.changes.outputs.web }}" = "true" ]; then
+            IMG="ghcr.io/${{ github.repository }}/web:${TAG}"
+            docker build -f apps/web/Dockerfile -t "${IMG}" .
+            docker push "${IMG}"
+            SWAPS="${SWAPS} --swap web-app=${IMG}"
+          fi
+
+          echo "swaps=${SWAPS}" &gt;&gt; "$GITHUB_OUTPUT"
+
+      - name: Deploy multi-service preview
+        if: steps.build.outputs.swaps != ''
+        run: |
+          # shellcheck disable=SC2086
+          klados up "pr-${{ github.event.pull_request.number }}" \
+            --namespace "${PREVIEW_NAMESPACE}" \
+            ${{ steps.build.outputs.swaps }} \
+            --routing-mode proxy \
+            --proxy-domain "${PROXY_DOMAIN}" \
+            --baggage --random-header \
+            --pg-cluster "${PG_CLUSTER}" --pg-mode ephemeral-schema \
+            --redis-mode ephemeral --idle-sleep-after 30m \
+            --wait --json</pre>
+        </div>
+
+        <div class="callout">
+          <strong>Using <code>ServiceProfile</code> in monorepos:</strong> If your platform team defines cluster-side <code>ServiceProfile</code> resources (such as <code>api</code>, <code>billing</code>, and <code>web</code>), CI only needs to pass <code>--swap &lt;profile&gt;=&lt;image&gt;</code>—route refs, mesh routing, volume overrides, and database bindings are resolved automatically in the cluster.
+        </div>
+      </section>
+
+      <!-- PR Comment & Environments & Security -->
+      <section id="pr-comment" class="docs-section">
+        <h2>Using the CLI container image &amp; security notes</h2>
+        <ul>
+          <li>
+            <strong>Alternative to <code>install.sh</code>:</strong> For the teardown job (or a separate deploy job after image builds), you can run directly inside <code>container: ghcr.io/spichen/klados-cli:latest</code>, which already ships <code>klados</code>, <code>jq</code>, and <code>curl</code>.
+          </li>
+          <li>
+            <strong>Fork pull requests:</strong> GitHub intentionally withholds repository secrets (like <code>PREVIEW_KUBECONFIG</code>) from <code>pull_request</code> workflows opened from forks. Keep previews triggered by <code>pull_request</code> rather than <code>pull_request_target</code> unless you explicitly review untrusted PRs before running.
+          </li>
+          <li>
+            <strong>Sticky comments + GitHub Environments:</strong> Combining the <code>&lt;!-- klados-preview --&gt;</code> comment marker with the job's <code>environment.url</code> gives reviewers both a clean single status table in the PR timeline and GitHub's native <strong>View deployment</strong> button.
+          </li>
+        </ul>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a class="doc-pager-link" href="ci.html">
+          <span class="doc-pager-label">← Previous</span>
+          <span class="doc-pager-title">CI overview &amp; RBAC</span>
+        </a>
+        <a class="doc-pager-link doc-pager-next" href="ci-gitlab.html">
+          <span class="doc-pager-label">Next →</span>
+          <span class="doc-pager-title">GitLab CI</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="docs-toc-title">On this page</div>
+      <a class="docs-toc-link active" href="#prerequisites">Prerequisites &amp; secrets</a>
+      <a class="docs-toc-link" href="#workflow">Complete PR workflow</a>
+      <a class="docs-toc-link" href="#monorepo">Multi-service &amp; monorepo</a>
+      <a class="docs-toc-link" href="#pr-comment">Container image &amp; security</a>
+    </aside>
+  </div>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong>Klados</strong>: Ephemeral preview environment operator for Kubernetes</span>
+      <a href="../index.html">← Back to landing page</a>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

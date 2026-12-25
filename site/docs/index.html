@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Getting Started — Klados Documentation</title>
+  <meta name="description" content="Install klados-operator and the klados CLI, and launch your first isolated multi-service preview environment on Kubernetes." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <img class="brand-mark-svg" src="../favicon.svg" width="36" height="36" alt="" aria-hidden="true" />
+        <span>klados</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../index.html" class="nav-keep">Home</a>
+        <a href="index.html" class="active nav-keep">Documentation</a>
+        <a href="ci.html">CI/CD</a>
+        <a href="../index.html#playground" class="btn btn-primary btn-sm">Live simulator</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container docs-layout docs-layout-wide">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <button id="docs-sidebar-toggle" class="docs-sidebar-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar-nav">
+        <span>Documentation menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+
+      <div id="docs-sidebar-nav" class="docs-sidebar-nav">
+        <div class="docs-search-wrap">
+          <input id="docs-search" class="docs-search" type="search" placeholder="Search all docs..." aria-label="Search all documentation" autocomplete="off" />
+          <span class="docs-search-kbd" aria-hidden="true">/</span>
+          <div id="docs-search-results" class="docs-search-results" role="region" aria-label="Search results"></div>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Getting started</div>
+          <a class="sidebar-link active" href="index.html">Overview &amp; installation</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Core concepts</div>
+          <a class="sidebar-link" href="architecture.html">Architecture &amp; routing</a>
+          <a class="sidebar-link" href="state-isolation.html">PostgreSQL &amp; Redis</a>
+          <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">CI/CD integration</div>
+          <a class="sidebar-link" href="ci.html">CI overview &amp; RBAC</a>
+          <a class="sidebar-link" href="ci-github.html">GitHub Actions</a>
+          <a class="sidebar-link" href="ci-gitlab.html">GitLab CI</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Reference</div>
+          <a class="sidebar-link" href="reference.html">CRDs &amp; CLI reference</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+        <a href="index.html">Docs</a>
+        <span aria-hidden="true">/</span>
+        <span>Getting started</span>
+      </nav>
+
+      <h1>Klados documentation</h1>
+      <p class="docs-lead">
+        Run multi-service ephemeral preview environments on Kubernetes with the Gateway API,
+        GAMMA service mesh routing, CloudNativePG PostgreSQL branching, and ephemeral Redis—without cloning your entire namespace.
+      </p>
+
+      <!-- Overview -->
+      <section id="overview" class="docs-section">
+        <h2>How Klados works</h2>
+        <p>
+          Klados is an open-source Kubernetes operator (<code>klados.io/v1alpha1</code>), share-ingress reverse proxy (<code>klados-proxy</code>), and CLI (<code>klados</code>) that creates isolated preview environments inside a shared baseline cluster.
+          Instead of duplicating an entire namespace for every pull request, Klados clones only the changed <code>Deployment</code>, <code>StatefulSet</code>, and <code>Service</code> resources, connects them to an isolated PostgreSQL branch and Redis instance, and routes preview traffic with standard Gateway API <code>HTTPRoute</code> resources.
+        </p>
+        <ul>
+          <li><strong>One preview resource per pull request:</strong> Swap one service or several together in <code>spec.services</code>.</li>
+          <li><strong>Unchanged services stay shared:</strong> When <code>billing</code> calls <code>auth</code> and <code>auth</code> isn't modified, traffic routes directly to the baseline <code>auth</code> service.</li>
+          <li><strong>No agents on live pods:</strong> Routing uses standard Gateway API and optional GAMMA mesh rules—no privileged socket interceptors on baseline workloads.</li>
+          <li><strong>Automatic cleanup:</strong> Finalizer teardown and the TTL reaper remove preview workloads, routes, PostgreSQL branches, and ephemeral Redis pods automatically.</li>
+        </ul>
+      </section>
+
+      <!-- Installation -->
+      <section id="install" class="docs-section">
+        <h2>Install <code>klados-operator</code></h2>
+        <p>
+          Install the operator in your cluster using either the single-file manifest or the OCI Helm chart. Both create the <code>klados-system</code> namespace, all four CRDs (<code>PreviewEnvironment</code>, <code>ServiceProfile</code>, <code>KladosPolicy</code>, and <code>KladosClusterPolicy</code>), least-privilege RBAC, and the controller <code>Deployment</code>.
+        </p>
+
+        <div class="terminal" data-term-tabs>
+          <div class="terminal-bar">
+            <div class="terminal-left">
+              <div class="terminal-dots"><span></span><span></span><span></span></div>
+              <div class="term-tabs" role="tablist" aria-label="Operator installation method">
+                <button type="button" class="term-tab active" data-term="kubectl" role="tab">kubectl (manifest)</button>
+                <button type="button" class="term-tab" data-term="helm" role="tab">Helm (OCI chart)</button>
+              </div>
+            </div>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+
+          <div class="term-panel active" data-term-panel="kubectl">
+<pre>kubectl apply -f https://klados.io/install.yaml</pre>
+          </div>
+
+          <div class="term-panel" data-term-panel="helm">
+<pre>helm install klados oci://ghcr.io/spichen/charts/klados \
+  --namespace klados-system --create-namespace</pre>
+          </div>
+        </div>
+
+        <p>
+          Use the Helm chart when you want to enable <code>klados-proxy</code>, configure policy flags (such as <code>--allowed-image-registries</code> or <code>--watch-namespace</code>), customize helper pod defaults, or install the CEL <code>ValidatingAdmissionPolicy</code>.
+        </p>
+      </section>
+
+      <!-- Install CLI -->
+      <section id="install-cli" class="docs-section">
+        <h2>Install the <code>klados</code> CLI</h2>
+        <p>
+          Install the <code>klados</code> binary on macOS or Linux. Pass <code>--operator</code> to deploy the operator at the same time, or use the published <code>ghcr.io/spichen/klados-cli:latest</code> container image in CI pipelines:
+        </p>
+        <div class="terminal" data-term-tabs>
+          <div class="terminal-bar">
+            <div class="terminal-left">
+              <div class="terminal-dots"><span></span><span></span><span></span></div>
+              <div class="term-tabs" role="tablist" aria-label="CLI installation method">
+                <button type="button" class="term-tab active" data-term="shell" role="tab">Shell installer</button>
+                <button type="button" class="term-tab" data-term="both" role="tab">CLI + Operator</button>
+                <button type="button" class="term-tab" data-term="docker" role="tab">Docker image (CI)</button>
+              </div>
+            </div>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+
+          <div class="term-panel active" data-term-panel="shell">
+<pre>curl -fsSL https://klados.io/install.sh | sh</pre>
+          </div>
+
+          <div class="term-panel" data-term-panel="both">
+<pre>curl -fsSL https://klados.io/install.sh | sh -s -- --operator</pre>
+          </div>
+
+          <div class="term-panel" data-term-panel="docker">
+<pre>docker run --rm -v ~/.kube:/root/.kube:ro ghcr.io/spichen/klados-cli:latest klados version</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- Quickstart -->
+      <section id="quickstart" class="docs-section">
+        <h2>Spin up your first preview</h2>
+        <p>
+          Use repeatable <code>--swap</code> flags to deploy every changed service into a single preview environment, wait for readiness, and tear it down when you're finished:
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>Create, inspect, and clean up a preview</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre># Deploy a preview with isolated PostgreSQL and ephemeral Redis
+klados up pr-42 -n staging \
+  --swap api-service=ghcr.io/org/api-service:pr-42 \
+  --swap web-app=ghcr.io/org/web-app:pr-42 \
+  --routing-mode proxy --proxy-domain preview.example.com \
+  --baggage --random-header \
+  --pg-cluster main-pg --pg-mode ephemeral-schema --pg-copy-mode schema \
+  --redis-mode ephemeral --idle-sleep-after 30m --wait
+
+# Inspect status, stream logs, or extend TTL
+klados status pr-42 -n staging
+klados logs pr-42 -n staging -s api-service --tail 100 -f
+klados renew pr-42 -n staging --ttl 24h
+
+# Tear down pods, routes, DB branch, and ephemeral Redis
+klados down pr-42 -n staging --wait</pre>
+        </div>
+      </section>
+
+      <!-- Explore next -->
+      <section id="explore" class="docs-section">
+        <h2>Explore the documentation</h2>
+        <div class="doc-cards">
+          <a class="doc-card" href="architecture.html">
+            <span class="doc-card-kicker">Core concepts</span>
+            <span class="doc-card-title">Architecture &amp; routing</span>
+            <span class="doc-card-desc">Learn how <code>klados-proxy</code>, <code>ServiceProfile</code>, <code>KladosPolicy</code>, and GAMMA mesh routing work.</span>
+          </a>
+          <a class="doc-card" href="state-isolation.html">
+            <span class="doc-card-kicker">State isolation</span>
+            <span class="doc-card-title">PostgreSQL &amp; Redis</span>
+            <span class="doc-card-desc">Compare <code>ephemeral-schema</code>, <code>pg18-reflink</code>, <code>snapshot-clone</code>, and ephemeral Redis pods.</span>
+          </a>
+          <a class="doc-card" href="ci.html">
+            <span class="doc-card-kicker">Automation</span>
+            <span class="doc-card-title">CI/CD: GitHub Actions &amp; GitLab CI</span>
+            <span class="doc-card-desc">Set up least-privilege RBAC and automated pull request / merge request previews with automatic cleanup.</span>
+          </a>
+          <a class="doc-card" href="reference.html">
+            <span class="doc-card-kicker">Reference</span>
+            <span class="doc-card-title">CRDs &amp; CLI reference</span>
+            <span class="doc-card-desc">Complete specification for all <code>klados.io/v1alpha1</code> CRDs and every <code>klados</code> CLI command.</span>
+          </a>
+        </div>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a class="doc-pager-link doc-pager-next" href="architecture.html">
+          <span class="doc-pager-label">Next →</span>
+          <span class="doc-pager-title">Architecture &amp; routing</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="docs-toc-title">On this page</div>
+      <a class="docs-toc-link active" href="#overview">How Klados works</a>
+      <a class="docs-toc-link" href="#install">Install operator</a>
+      <a class="docs-toc-link" href="#install-cli">Install CLI</a>
+      <a class="docs-toc-link" href="#quickstart">Spin up your first preview</a>
+      <a class="docs-toc-link" href="#explore">Explore the docs</a>
+    </aside>
+  </div>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong>Klados</strong>: Ephemeral preview environment operator for Kubernetes</span>
+      <a href="../index.html">← Back to landing page</a>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

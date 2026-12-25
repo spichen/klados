@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Zero-Code Integration — Klados Documentation</title>
+  <meta name="description" content="Adopt Klados without rewriting application code: custom database and Redis env vars, OpenTelemetry W3C baggage propagation, mesh-free URL rewriting, and Node.js preload." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <img class="brand-mark-svg" src="../favicon.svg" width="36" height="36" alt="" aria-hidden="true" />
+        <span>klados</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../index.html" class="nav-keep">Home</a>
+        <a href="index.html" class="active nav-keep">Documentation</a>
+        <a href="ci.html">CI/CD</a>
+        <a href="../index.html#playground" class="btn btn-primary btn-sm">Live simulator</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container docs-layout docs-layout-wide">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <button id="docs-sidebar-toggle" class="docs-sidebar-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar-nav">
+        <span>Documentation menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+
+      <div id="docs-sidebar-nav" class="docs-sidebar-nav">
+        <div class="docs-search-wrap">
+          <input id="docs-search" class="docs-search" type="search" placeholder="Search all docs..." aria-label="Search all documentation" autocomplete="off" />
+          <span class="docs-search-kbd" aria-hidden="true">/</span>
+          <div id="docs-search-results" class="docs-search-results" role="region" aria-label="Search results"></div>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Getting started</div>
+          <a class="sidebar-link" href="index.html">Overview &amp; installation</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Core concepts</div>
+          <a class="sidebar-link" href="architecture.html">Architecture &amp; routing</a>
+          <a class="sidebar-link" href="state-isolation.html">PostgreSQL &amp; Redis</a>
+          <a class="sidebar-link active" href="zero-code.html">Zero-code integration</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">CI/CD integration</div>
+          <a class="sidebar-link" href="ci.html">CI overview &amp; RBAC</a>
+          <a class="sidebar-link" href="ci-github.html">GitHub Actions</a>
+          <a class="sidebar-link" href="ci-gitlab.html">GitLab CI</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Reference</div>
+          <a class="sidebar-link" href="reference.html">CRDs &amp; CLI reference</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+        <a href="index.html">Docs</a>
+        <span aria-hidden="true">/</span>
+        <span>Core concepts</span>
+        <span aria-hidden="true">/</span>
+        <span>Zero-code integration</span>
+      </nav>
+
+      <h1>Zero-code service integration</h1>
+      <p class="docs-lead">
+        You don't need to modify application business logic to adopt Klados. Map directly to your existing database and Redis variables and propagate routing headers automatically.
+      </p>
+
+      <!-- Custom DB & Redis env vars -->
+      <section id="custom-env" class="docs-section">
+        <h2>Custom database and Redis environment variables</h2>
+        <p>
+          Services don't need to hardcode <code>DATABASE_URL</code> or <code>REDIS_URL</code>. Configure
+          <code>spec.postgres.envVarName</code>, <code>envVarNames</code>, <code>splitEnv</code> (<code>hostEnv</code>, <code>portEnv</code>, <code>userEnv</code>, <code>passwordEnv</code>, and <code>databaseEnv</code>), and <code>spec.redis.envVarName</code> or <code>envVarNames</code> in either <code>PreviewEnvironment</code> or a platform-owned <code>ServiceProfile</code>.
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>Custom and split connection variables</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>spec:
+  postgres:
+    mode: ephemeral-schema
+    copyMode: schema
+    databases:
+      - name: core
+        clusterRef: main-pg
+        templateDatabase: core
+        services: ["api-service"]
+        envVarName: DATABASE_URL
+        envVarNames: ["MIGRATION_DATABASE_URL"]
+        splitEnv:
+          hostEnv: DB_HOST
+          portEnv: DB_PORT
+          userEnv: DB_USER
+          passwordEnv: DB_PASSWORD
+          databaseEnv: DB_NAME
+  redis:
+    mode: ephemeral
+    envVarName: REDIS_URL
+    envVarNames:
+      - BULLMQ_REDIS_URL
+      - JOBS_REDIS_URL</pre>
+        </div>
+        <p>
+          All injected database, Redis, and hook-output environment variables also apply to init containers automatically, so schema migration init containers run against the preview database.
+        </p>
+      </section>
+
+      <!-- Header propagation -->
+      <section id="header-propagation" class="docs-section">
+        <h2>Propagating routing headers without code changes</h2>
+        <ul>
+          <li>
+            <strong>OpenTelemetry auto-instrumentation (recommended for polyglot stacks):</strong>
+            Enable <code>routing.useBaggage: true</code> (<code>--baggage</code>) and deploy the OpenTelemetry Kubernetes Operator (or <code>@opentelemetry/auto-instrumentations-node</code> with <code>OTEL_PROPAGATORS=tracecontext,baggage</code>). OpenTelemetry propagates W3C <code>baggage</code> across inbound and outbound HTTP and gRPC calls in Node.js, Java, Python, Go, and .NET with zero code changes.
+          </li>
+          <li>
+            <strong>Mesh-free service URL rewriting:</strong>
+            If you don't run a GAMMA mesh, set <code>routing.rewriteServiceUrls: true</code> (<code>--rewrite-service-urls</code>) so Klados rewrites plain environment variables and <code>configMapOverrides</code> values referencing swapped baseline services (for example, <code>http://billing:8080</code>) directly to their preview <code>Service</code> (<code>http://billing-pr-42:8080</code>).
+          </li>
+        </ul>
+      </section>
+
+      <!-- Node preload -->
+      <section id="node-preload" class="docs-section">
+        <h2>Node.js <code>NODE_OPTIONS</code> preload script</h2>
+        <p>
+          For Node.js services without OpenTelemetry, mount a short <code>AsyncLocalStorage</code> preload script from a <code>ConfigMap</code> and set
+          <code>NODE_OPTIONS="--require /etc/klados/propagate.cjs"</code> on your baseline <code>Deployment</code> resources (inherited automatically when Klados clones them):
+        </p>
+
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>/etc/klados/propagate.cjs (Node.js preload script)</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>const { AsyncLocalStorage } = require('node:async_hooks');
+const http = require('node:http');
+const https = require('node:https');
+
+const HEADER = (process.env.PREVIEW_HEADER || 'baggage').toLowerCase();
+const als = new AsyncLocalStorage();
+
+const origEmit = http.Server.prototype.emit;
+http.Server.prototype.emit = function (event, req, res) {
+  if (event === 'request' &amp;&amp; req?.headers?.[HEADER]) {
+    return als.run(String(req.headers[HEADER]), () =&gt; origEmit.call(this, event, req, res));
+  }
+  return origEmit.apply(this, arguments);
+};
+
+for (const mod of [http, https]) {
+  const origRequest = mod.request;
+  mod.request = function (...args) {
+    const val = als.getStore();
+    const req = origRequest.apply(this, args);
+    if (val &amp;&amp; !req.getHeader(HEADER)) req.setHeader(HEADER, val);
+    return req;
+  };
+}</pre>
+        </div>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a class="doc-pager-link" href="state-isolation.html">
+          <span class="doc-pager-label">← Previous</span>
+          <span class="doc-pager-title">PostgreSQL &amp; Redis</span>
+        </a>
+        <a class="doc-pager-link doc-pager-next" href="ci.html">
+          <span class="doc-pager-label">Next →</span>
+          <span class="doc-pager-title">CI overview &amp; RBAC</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="docs-toc-title">On this page</div>
+      <a class="docs-toc-link active" href="#custom-env">Custom DB &amp; Redis env</a>
+      <a class="docs-toc-link" href="#header-propagation">Header propagation</a>
+      <a class="docs-toc-link" href="#node-preload">Node.js preload script</a>
+    </aside>
+  </div>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong>Klados</strong>: Ephemeral preview environment operator for Kubernetes</span>
+      <a href="../index.html">← Back to landing page</a>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>
