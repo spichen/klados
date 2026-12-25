@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -613,11 +614,14 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
 		}
 
-		// Stale postTeardown hooks succeeded: delete their Jobs, remove them from RegisteredTeardownHooks,
-		// and clear their completion keys so re-adding the service later can run teardown cleanly again.
-		deleteSpecificHookJobs(ctx, r.Client, preview, "post", staleSpecs)
+		// Stale postTeardown hooks succeeded: persist their removal from RegisteredTeardownHooks
+		// before deleting their Jobs so a status conflict cannot re-run completed teardown hooks.
 		preview.Status.RegisteredTeardownHooks = removeRegisteredTeardownHooks(preview.Status.RegisteredTeardownHooks, staleDropNames)
 		preview.Status.CompletedHooks = removeCompletedHookKeys(preview.Status.CompletedHooks, staleDropKeys)
+		if err := r.Status().Update(ctx, preview); err != nil {
+			return ctrl.Result{}, err
+		}
+		deleteSpecificHookJobs(ctx, r.Client, preview, "post", staleSpecs)
 	}
 
 	if err := cleanupStaleWorkloads(ctx, r.Client, ns, preview.Name, artifacts, true); err != nil {
@@ -799,6 +803,26 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 			_ = r.Status().Update(ctx, preview)
 			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
 		}
+		// Persist completed postTeardown hooks BEFORE cleanupHookJobs deletes their finished Jobs,
+		// so a subsequent Postgres/Redis requeue or finalizer conflict can never re-run teardown hooks.
+		if len(newlyCompleted) > 0 {
+			key := types.NamespacedName{Namespace: preview.Namespace, Name: preview.Name}
+			if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				latest := &previewv1alpha1.PreviewEnvironment{}
+				if err := r.Get(ctx, key, latest); err != nil {
+					return err
+				}
+				latest.Status.CompletedHooks = mergeUniqueStrings(latest.Status.CompletedHooks, newlyCompleted)
+				if err := r.Status().Update(ctx, latest); err != nil {
+					return err
+				}
+				preview.ResourceVersion = latest.ResourceVersion
+				preview.Status.CompletedHooks = latest.Status.CompletedHooks
+				return nil
+			}); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 	}
 
 	// 4. Delete hook Jobs, hook output Secret, preview PVCs, and shared preview Secret.
@@ -848,9 +872,22 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		}
 	}
 
-	// 7. Remove finalizer.
-	controllerutil.RemoveFinalizer(preview, FinalizerName)
-	if err := r.Update(ctx, preview); err != nil {
+	// 7. Remove finalizer (retrying on conflict in case a status update just advanced resourceVersion).
+	key := types.NamespacedName{Namespace: preview.Namespace, Name: preview.Name}
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		latest := &previewv1alpha1.PreviewEnvironment{}
+		if err := r.Get(ctx, key, latest); err != nil {
+			if apierrors.IsNotFound(err) {
+				return nil
+			}
+			return err
+		}
+		if !controllerutil.ContainsFinalizer(latest, FinalizerName) {
+			return nil
+		}
+		controllerutil.RemoveFinalizer(latest, FinalizerName)
+		return r.Update(ctx, latest)
+	}); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
