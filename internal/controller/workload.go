@@ -944,8 +944,8 @@ func upsertNetworkPolicy(ctx context.Context, c client.Client, scheme *runtime.S
 }
 
 // cleanupStaleWorkloads deletes any preview-labeled Deployments, StatefulSets, Services,
-// ConfigMaps, PVCs, and NetworkPolicies that are no longer in the desired set.
-func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName string, artifacts *workloadReconcileArtifacts) error {
+// ConfigMaps, NetworkPolicies, and (when deletePVCs is true) PVCs that are no longer in the desired set.
+func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName string, artifacts *workloadReconcileArtifacts, deletePVCs bool) error {
 	matchLabels := client.MatchingLabels(previewEnvLabels(previewName))
 
 	deploys := &appsv1.DeploymentList{}
@@ -1006,23 +1006,25 @@ func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName
 		}
 	}
 
-	pvcs := &corev1.PersistentVolumeClaimList{}
-	if err := c.List(ctx, pvcs, client.InNamespace(ns), matchLabels); err != nil {
-		return fmt.Errorf("list preview PVCs: %w", err)
-	}
-	for i := range pvcs.Items {
-		pvc := &pvcs.Items[i]
-		// Keep live PVCs created by active preview StatefulSet VolumeClaimTemplates.
-		if pvc.Labels["klados.io/component"] == "statefulset-pvc" {
-			if svcName := pvc.Labels["klados.io/service"]; svcName != "" {
-				if _, activeSts := artifacts.StatefulSets[svcName+"-"+previewName]; activeSts {
-					continue
+	if deletePVCs {
+		pvcs := &corev1.PersistentVolumeClaimList{}
+		if err := c.List(ctx, pvcs, client.InNamespace(ns), matchLabels); err != nil {
+			return fmt.Errorf("list preview PVCs: %w", err)
+		}
+		for i := range pvcs.Items {
+			pvc := &pvcs.Items[i]
+			// Keep live PVCs created by active preview StatefulSet VolumeClaimTemplates.
+			if pvc.Labels["klados.io/component"] == "statefulset-pvc" {
+				if svcName := pvc.Labels["klados.io/service"]; svcName != "" {
+					if _, activeSts := artifacts.StatefulSets[svcName+"-"+previewName]; activeSts {
+						continue
+					}
 				}
 			}
-		}
-		if _, keep := artifacts.PVCs[pvc.Name]; !keep {
-			if err := c.Delete(ctx, pvc); err != nil && !apierrors.IsNotFound(err) {
-				return err
+			if _, keep := artifacts.PVCs[pvc.Name]; !keep {
+				if err := c.Delete(ctx, pvc); err != nil && !apierrors.IsNotFound(err) {
+					return err
+				}
 			}
 		}
 	}

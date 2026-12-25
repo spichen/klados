@@ -868,25 +868,35 @@ type ServiceStatus struct {
 	MeshRouteName string       `json:"meshRouteName,omitempty"`
 }
 
+// RegisteredTeardownHook records a postTeardown hook (along with whether it originated from a
+// ServiceProfile and its PVC env vars) in status so removing a service from spec.services or
+// deleting its ServiceProfile can never skip teardown cleanup (L11).
+type RegisteredTeardownHook struct {
+	FromProfile bool              `json:"fromProfile,omitempty"`
+	Hook        HookJobSpec       `json:"hook"`
+	PVCEnvVars  map[string]string `json:"pvcEnvVars,omitempty"`
+}
+
 // PreviewEnvironmentStatus defines the observed state of PreviewEnvironment.
 type PreviewEnvironmentStatus struct {
-	ObservedGeneration int64                    `json:"observedGeneration,omitempty"`
-	Phase              PreviewPhase             `json:"phase,omitempty"`
-	PreviewURL         string                   `json:"previewUrl,omitempty"`
-	RoutingHeader      string                   `json:"routingHeader,omitempty"`
-	PostgresDatabase   string                   `json:"postgresDatabase,omitempty"`
-	PostgresCopyMethod string                   `json:"postgresCopyMethod,omitempty"`
-	PostgresDatabases  []PostgresDatabaseStatus `json:"postgresDatabases,omitempty"`
-	RedisDbIndex       *int32                   `json:"redisDbIndex,omitempty"`
-	RedisService       string                   `json:"redisService,omitempty"`
-	LastDeployedAt     *metav1.Time             `json:"lastDeployedAt,omitempty"`
-	LastActiveAt       *metav1.Time             `json:"lastActiveAt,omitempty"`
-	Sleeping           bool                     `json:"sleeping,omitempty"`
-	HookOutputKeys     []string                 `json:"hookOutputKeys,omitempty"`
-	CompletedHooks     []string                 `json:"completedHooks,omitempty"`
-	ExpiresAt          string                   `json:"expiresAt,omitempty"`
-	Services           []ServiceStatus          `json:"services,omitempty"`
-	Conditions         []PreviewCondition       `json:"conditions,omitempty"`
+	ObservedGeneration      int64                    `json:"observedGeneration,omitempty"`
+	Phase                   PreviewPhase             `json:"phase,omitempty"`
+	PreviewURL              string                   `json:"previewUrl,omitempty"`
+	RoutingHeader           string                   `json:"routingHeader,omitempty"`
+	PostgresDatabase        string                   `json:"postgresDatabase,omitempty"`
+	PostgresCopyMethod      string                   `json:"postgresCopyMethod,omitempty"`
+	PostgresDatabases       []PostgresDatabaseStatus `json:"postgresDatabases,omitempty"`
+	RedisDbIndex            *int32                   `json:"redisDbIndex,omitempty"`
+	RedisService            string                   `json:"redisService,omitempty"`
+	LastDeployedAt          *metav1.Time             `json:"lastDeployedAt,omitempty"`
+	LastActiveAt            *metav1.Time             `json:"lastActiveAt,omitempty"`
+	Sleeping                bool                     `json:"sleeping,omitempty"`
+	HookOutputKeys          []string                 `json:"hookOutputKeys,omitempty"`
+	CompletedHooks          []string                 `json:"completedHooks,omitempty"`
+	RegisteredTeardownHooks []RegisteredTeardownHook `json:"registeredTeardownHooks,omitempty"`
+	ExpiresAt               string                   `json:"expiresAt,omitempty"`
+	Services                []ServiceStatus          `json:"services,omitempty"`
+	Conditions              []PreviewCondition       `json:"conditions,omitempty"`
 }
 
 // PreviewEnvironment is the Schema for the previewenvironments API.

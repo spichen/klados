@@ -983,3 +983,154 @@ func TestGap_S9_ProfileHooksIgnoreCallerEnvOverridesAndProtectBuiltInVars(t *tes
 		t.Fatalf("CRITICAL (S9): expected UnsafeEnvVarName for redis.envVarNames=[BASH_ENV], got reason=%q err=%v", reason, err)
 	}
 }
+
+// TestGap_L11_RemovingServiceOrDeletingProfileStillRunsPostTeardownHook verifies L11:
+//  1. Removing a service from spec.services triggers its registered profile postTeardown hook
+//     immediately (with profile-secrets + KLADOS_PVC_*, keeping its PVC alive until cleanup finishes).
+//  2. Removing a service (or deleting its ServiceProfile) and deleting the preview STILL runs its
+//     registered postTeardown hook during reconcileDelete.
+func TestGap_L11_RemovingServiceOrDeletingProfileStillRunsPostTeardownHook(t *testing.T) {
+	ctx := context.Background()
+	scheme := buildTestScheme(t)
+	replicas := int32(1)
+
+	mkDeploy := func(name string) *appsv1.Deployment {
+		return &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "staging"},
+			Spec: appsv1.DeploymentSpec{
+				Replicas: &replicas,
+				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": name}},
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": name}},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: name, Image: "ghcr.io/myorg/" + name + ":staging"}}},
+				},
+			},
+		}
+	}
+
+	coreProfile := &previewv1alpha1.ServiceProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: "core", Namespace: "staging"},
+		Spec: previewv1alpha1.ServiceProfileSpec{
+			Workloads: []previewv1alpha1.ServiceProfileWorkload{
+				{
+					TargetService: "core",
+					VolumeOverrides: []previewv1alpha1.VolumeOverride{
+						{Name: "agentic-session", Mode: previewv1alpha1.VolumeOverrideEphemeralPVC, PVC: &previewv1alpha1.PVCVolumeOverride{Size: "1Gi"}},
+					},
+				},
+			},
+			Hooks: &previewv1alpha1.HooksSpec{
+				PostTeardown: []previewv1alpha1.HookJobSpec{
+					{Name: "substrate-down", Image: "ghcr.io/myorg/substrate-cli:1", ServiceAccountName: "substrate-hook"},
+				},
+			},
+		},
+	}
+
+	preview := &previewv1alpha1.PreviewEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: "mr-l11", Namespace: "staging", Generation: 1},
+		Spec: previewv1alpha1.PreviewEnvironmentSpec{
+			BaseNamespace: "staging",
+			Services: []previewv1alpha1.ServiceOverride{
+				{ProfileRef: "core", Image: "ghcr.io/myorg/core:mr-l11"},
+				{TargetService: "web", Image: "ghcr.io/myorg/web:mr-l11"},
+			},
+		},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&previewv1alpha1.PreviewEnvironment{}, &appsv1.Deployment{}, &batchv1.Job{}).
+		WithObjects(mkDeploy("core"), mkDeploy("web"), coreProfile, preview).
+		Build()
+	r := &PreviewEnvironmentReconciler{Client: c, Scheme: scheme}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "staging", Name: "mr-l11"}}
+
+	_, _ = r.Reconcile(ctx, req) // finalizer
+	_, _ = r.Reconcile(ctx, req) // creates core + web + PVC and registers substrate-down in status
+
+	got := &previewv1alpha1.PreviewEnvironment{}
+	_ = c.Get(ctx, req.NamespacedName, got)
+	if len(got.Status.RegisteredTeardownHooks) != 1 || got.Status.RegisteredTeardownHooks[0].Hook.Name != "substrate-down" || !got.Status.RegisteredTeardownHooks[0].FromProfile {
+		t.Fatalf("expected substrate-down registered in status.registeredTeardownHooks (L11), got %+v", got.Status.RegisteredTeardownHooks)
+	}
+	pvcName := safeResourceName("pvc", "core", "agentic-session", "mr-l11")
+	if got.Status.RegisteredTeardownHooks[0].PVCEnvVars["KLADOS_PVC_AGENTIC_SESSION"] != pvcName {
+		t.Fatalf("expected KLADOS_PVC_AGENTIC_SESSION saved on RegisteredTeardownHook, got %+v", got.Status.RegisteredTeardownHooks[0].PVCEnvVars)
+	}
+
+	// Case 1: Remove "core" from spec.services (leaving only "web") -> substrate-down MUST run immediately!
+	got.Spec.Services = []previewv1alpha1.ServiceOverride{{TargetService: "web", Image: "ghcr.io/myorg/web:mr-l11"}}
+	got.Generation = 2
+	_ = c.Update(ctx, got)
+
+	res, err := r.Reconcile(ctx, req)
+	if err != nil || res.RequeueAfter == 0 {
+		t.Fatalf("expected requeue while stale postTeardown hook runs (L11), res=%+v err=%v", res, err)
+	}
+
+	// Removed core Deployment is deleted, but core's PVC stays alive until substrate-down completes!
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "core-mr-l11"}, &appsv1.Deployment{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected stale core Deployment deleted before teardown hook")
+	}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: pvcName}, &corev1.PersistentVolumeClaim{}); err != nil {
+		t.Fatalf("expected core PVC preserved while stale postTeardown hook runs: %v", err)
+	}
+
+	staleJob := &batchv1.Job{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-hook-post-mr-l11-substrate-down"}, staleJob); err != nil {
+		t.Fatalf("CRITICAL (L11): expected substrate-down postTeardown hook Job when core was removed: %v", err)
+	}
+	if len(staleJob.Spec.Template.Spec.Containers[0].EnvFrom) == 0 ||
+		staleJob.Spec.Template.Spec.Containers[0].EnvFrom[0].SecretRef.Name != profileHookSecretName("mr-l11") {
+		t.Fatalf("expected profile hook secret isolation on stale teardown hook, got %+v", staleJob.Spec.Template.Spec.Containers[0].EnvFrom)
+	}
+	foundPVCEnv := false
+	for _, e := range staleJob.Spec.Template.Spec.Containers[0].Env {
+		if e.Name == "KLADOS_PVC_AGENTIC_SESSION" && e.Value == pvcName {
+			foundPVCEnv = true
+		}
+	}
+	if !foundPVCEnv {
+		t.Fatalf("expected KLADOS_PVC_AGENTIC_SESSION=%s passed to stale teardown hook, got %+v", pvcName, staleJob.Spec.Template.Spec.Containers[0].Env)
+	}
+
+	// Mark substrate-down succeeded -> PVC is now deleted and RegisteredTeardownHooks is cleared!
+	staleJob.Status.Succeeded = 1
+	_ = c.Status().Update(ctx, staleJob)
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatalf("reconcile after stale teardown hook succeeded: %v", err)
+	}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: pvcName}, &corev1.PersistentVolumeClaim{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected stale core PVC deleted after substrate-down completed, err=%v", err)
+	}
+	_ = c.Get(ctx, req.NamespacedName, got)
+	if len(got.Status.RegisteredTeardownHooks) != 0 {
+		t.Fatalf("expected RegisteredTeardownHooks cleared after stale hook completed, got %+v", got.Status.RegisteredTeardownHooks)
+	}
+
+	// Case 2: Re-add core, delete ServiceProfile/core, remove core AND immediately delete the preview ->
+	// reconcileDelete MUST STILL run substrate-down from Status.RegisteredTeardownHooks!
+	got.Spec.Services = []previewv1alpha1.ServiceOverride{
+		{ProfileRef: "core", Image: "ghcr.io/myorg/core:mr-l11"},
+		{TargetService: "web", Image: "ghcr.io/myorg/web:mr-l11"},
+	}
+	got.Generation = 3
+	_ = c.Update(ctx, got)
+	_, _ = r.Reconcile(ctx, req) // re-registers substrate-down
+
+	_ = c.Delete(ctx, coreProfile) // ServiceProfile itself is deleted!
+	_ = c.Get(ctx, req.NamespacedName, got)
+	got.Spec.Services = []previewv1alpha1.ServiceOverride{{TargetService: "web", Image: "ghcr.io/myorg/web:mr-l11"}}
+	_ = c.Update(ctx, got)
+	_ = c.Delete(ctx, got)
+
+	resDel, delErr := r.Reconcile(ctx, req)
+	if delErr != nil || resDel.RequeueAfter == 0 {
+		t.Fatalf("expected reconcileDelete to run registered substrate-down hook even after core+profile removed (L11), res=%+v err=%v", resDel, delErr)
+	}
+	delJob := &batchv1.Job{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "staging", Name: "prev-hook-post-mr-l11-substrate-down"}, delJob); err != nil {
+		t.Fatalf("CRITICAL (L11): expected substrate-down Job during reconcileDelete even when core & ServiceProfile were removed: %v", err)
+	}
+}

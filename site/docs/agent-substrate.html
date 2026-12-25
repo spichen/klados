@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Agent Substrate — Klados Documentation</title>
-  <meta name="description" content="Route and isolate in-cluster Agent Substrate Actors and ActorTemplates per preview environment with Klados without cloning the Substrate control plane." />
+  <meta name="description" content="Isolate Agent Substrate previews per atespace, session volume, and egress policy with Klados without cloning the Substrate control plane." />
   <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -96,17 +96,17 @@
 
       <h1>Agent Substrate integration</h1>
       <p class="docs-lead">
-        Route and isolate an in-cluster <strong>Agent Substrate</strong> deployed in its own namespace without cloning the Substrate control plane—including pull requests that only modify an <code>Actor</code> or <code>ActorTemplate</code>.
+        Route and isolate previews against a shared <strong>Agent Substrate</strong> control plane—giving each preview its own <strong>atespace</strong>, session volume, actor egress allowlist, and teardown hook without cloning Substrate itself.
       </p>
 
       <!-- Do you need to clone Substrate? -->
       <section id="no-full-clone" class="docs-section">
         <h2>Do you need to clone Agent Substrate?</h2>
         <p>
-          <strong>No.</strong> Keep the shared Agent Substrate control plane running in its dedicated namespace (for example, <code>agent-substrate</code>) and isolate only <strong>per-preview <code>ActorTemplate</code> and <code>Actor</code> resources</strong> scoped with <code>PREVIEW_ID</code>.
+          <strong>No.</strong> Keep the shared Agent Substrate control plane running and isolate each preview in its own <strong>atespace</strong> (for example, <code>SUBSTRATE_ATESPACE: "preview-$(PREVIEW_ID)"</code>).
         </p>
         <p>
-          Even when a PR modifies an <code>Actor</code> container image or <code>ActorTemplate</code> manifest, cloning the Substrate operator itself is unnecessary and risks dual-reconciliation fights over CRDs, webhook conflicts, and cross-namespace RBAC complexity.
+          Actors, templates, shared volumes, and atespaces live behind Substrate's API and database—not as Kubernetes CRDs. A dedicated atespace isolates each preview's actors, templates, volumes, and reconciliation loops without cloning the Substrate control plane. <em>(For apps that use fixed, statically named actors in a shared space instead of creating them dynamically per atespace, preview-scoped naming with <code>PREVIEW_ID</code> remains an option.)</em>
         </p>
       </section>
 
@@ -114,7 +114,7 @@
       <section id="routing-model" class="docs-section">
         <h2>Three-leg routing model</h2>
         <p>
-          Spawned Actor pods and sandboxes execute <strong>out-of-band</strong> (outside the user's inbound HTTP request), so they do not automatically carry <code>baggage</code> or <code>x-preview-id</code> headers. Klados handles each traffic leg cleanly:
+          Spawned actor sandboxes execute <strong>out-of-band</strong> (outside the user's inbound HTTP request), so they do not automatically carry <code>baggage</code> or <code>x-preview-id</code> headers. Klados routes each leg explicitly:
         </p>
 
         <div class="table-wrap">
@@ -134,27 +134,27 @@
               </tr>
               <tr>
                 <td><strong>2. Preview app → Shared Substrate</strong><br />(Outbound)</td>
-                <td>Preview-scoped names via <code>configMapOverrides</code> &amp; <code>{{.HookOutput.*}}</code></td>
-                <td>The preview app explicitly targets <code>&lt;template&gt;-&lt;preview&gt;</code> and <code>&lt;actor&gt;-&lt;preview&gt;</code> on the shared Substrate control plane—no Gateway or GAMMA route needed into the substrate namespace.</td>
+                <td>Per-preview atespace (<code>SUBSTRATE_ATESPACE=preview-$(PREVIEW_ID)</code>) + <code>setup.yaml</code></td>
+                <td>The cloned app creates its own atespace, shared volumes, and base template at startup via Substrate's API—no Gateway or GAMMA route is needed into Substrate.</td>
               </tr>
               <tr>
-                <td><strong>3. Spawned Actor pods → Preview app</strong><br />(In-cluster callbacks)</td>
-                <td>Direct ClusterIP FQDN:<br /><code>http://&lt;workload&gt;.&lt;baseNs&gt;.svc.cluster.local:&lt;port&gt;</code></td>
-                <td>Works for HTTP, WebSockets, gRPC, and raw TCP without requiring header propagation inside agent sandboxes. Enable <code>routing.rewriteServiceUrls: true</code> if setup files also reference other swapped services.</td>
+                <td><strong>3. Spawned actor sandboxes → Preview app</strong><br />(In-cluster callbacks)</td>
+                <td>Direct ClusterIP FQDN in container env + <code>SUBSTRATE_ACTOR_EGRESS</code></td>
+                <td>Works for HTTP, WebSockets, gRPC, and raw TCP without header propagation inside agent sandboxes. Adding the preview FQDN to <code>SUBSTRATE_ACTOR_EGRESS</code> allows actor outbound connections.</td>
               </tr>
             </tbody>
           </table>
         </div>
       </section>
 
-      <!-- Actor / ActorTemplate-only PRs -->
+      <!-- Runtime-only PRs -->
       <section id="actor-only-prs" class="docs-section">
-        <h2>Handling <code>Actor</code> / <code>ActorTemplate</code>-only PRs</h2>
+        <h2>Handling runtime-only PRs</h2>
         <p>
-          When a pull request changes only an <code>Actor</code> image or <code>ActorTemplate</code> spec (with no changes to the calling service, such as <code>core-api</code>), baseline <code>core-api</code> is shared by all traffic and still points at the baseline <code>ActorTemplate</code>.
+          When a pull request changes only the agent runtime image (with no changes to <code>core-api</code>), swapping a separate <code>agent-runtime</code> Deployment does not test the PR's runtime—actors use the image configured via <code>SUBSTRATE_ACTOR_IMAGE</code> on <code>core-api</code>, while baseline <code>core-api</code> still points at the baseline runtime and baseline atespace.
         </p>
         <div class="callout">
-          <strong>Zero app-code changes with baseline-image inheritance:</strong> Pass <code>--swap core</code> (omitting <code>=&lt;image&gt;</code>) or omit <code>image</code> in <code>spec.services[]</code>. Klados clones <code>core-api</code> using its <strong>current baseline container image</strong>, runs <code>preProvision</code> hooks to create <code>&lt;template&gt;-pr-42</code> and <code>&lt;actor&gt;-pr-42</code>, and injects their names into the cloned <code>core-api-pr-42</code> pod—leaving baseline traffic untouched without CI looking up the deployed tag.
+          <strong>Zero app-code changes with baseline-image inheritance:</strong> Pass <code>--swap core</code> (omitting <code>=&lt;image&gt;</code>) and set <code>--env SUBSTRATE_ACTOR_IMAGE=&lt;image@sha256:...&gt;</code>. Klados clones <code>core-api</code> using its <strong>current baseline container image</strong>, isolates it into <code>SUBSTRATE_ATESPACE=preview-pr-42</code> with its own session volume, and launches actors with the PR's runtime digest—without CI looking up <code>core-api</code>'s deployed tag.
         </div>
       </section>
 
@@ -162,10 +162,14 @@
       <section id="configuration" class="docs-section">
         <h2>Complete configuration</h2>
 
-        <h3>1. Hook RBAC in the Agent Substrate namespace</h3>
+        <h3>1. Hook RBAC (PVC/PV lookup) and Substrate API auth</h3>
         <p>
-          Create a dedicated <code>ServiceAccount</code> in <code>baseNamespace</code> (<code>staging</code>) with least-privilege RBAC on <code>actors</code> and <code>actortemplates</code> in <code>agent-substrate</code>:
+          Because actors and templates live behind Substrate's API rather than as Kubernetes CRDs, hook Jobs do <strong>not</strong> need Kubernetes RBAC for Substrate resources. Instead:
         </p>
+        <ul>
+          <li><strong>Volume ID lookup RBAC:</strong> Grant the hook's <code>ServiceAccount</code> read-only access to preview <code>PersistentVolumeClaim</code>s in <code>staging</code> and cluster-scoped <code>PersistentVolume</code>s so the <code>preProvision</code> hook can read the backing storage <code>volumeHandle</code> of <code>KLADOS_PVC_&lt;VOLUME&gt;</code>.</li>
+          <li><strong>Substrate API token:</strong> Hook Jobs cannot mount custom projected ServiceAccount token volumes, so have the teardown hook request a short-lived token for an account that Substrate authorizes (for example, via client credentials from a Kubernetes <code>Secret</code> in <code>envFrom</code>).</li>
+        </ul>
         <div class="terminal">
           <div class="terminal-bar">
             <span>substrate-hook-rbac.yaml</span>
@@ -180,18 +184,18 @@ metadata:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: klados-substrate-preview-actors
-  namespace: agent-substrate
+  name: klados-read-preview-pvc
+  namespace: staging
 rules:
-  - apiGroups: ["substrate.example.io"] # replace with your Substrate API group
-    resources: ["actors", "actortemplates"]
-    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: klados-substrate-preview-actors
-  namespace: agent-substrate
+  name: klados-read-preview-pvc
+  namespace: staging
 subjects:
   - kind: ServiceAccount
     name: klados-substrate-hook
@@ -199,13 +203,35 @@ subjects:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: klados-substrate-preview-actors</pre>
+  name: klados-read-preview-pvc
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: klados-read-pv-volume-id
+rules:
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: klados-read-pv-volume-id
+subjects:
+  - kind: ServiceAccount
+    name: klados-substrate-hook
+    namespace: staging
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: klados-read-pv-volume-id</pre>
         </div>
 
         <h3>2. Platform-owned <code>ServiceProfile</code></h3>
-        <p>
-          Lock volume isolation, sweeper flags, templated <code>substrate-setup</code> config, and <code>preProvision</code> / <code>postTeardown</code> hooks once in <code>staging</code>:
-        </p>
+        <div class="callout">
+          <strong>Session volume &amp; whole-file <code>setup.yaml</code>:</strong> An <code>ephemeralPVC</code> alone only gives the cloned app a new PVC—actors would still mount the baseline volume unless <code>sharedVolumes[].volumeId</code> in <code>setup.yaml</code> uses <code>{{.HookOutput.SESSION_VOLUME_ID}}</code>. Because <code>configMapOverrides</code> replaces the entire <code>setup.yaml</code> key, supply the full <code>setup.yaml</code> file (both <code>sharedVolumes</code> and <code>actorTemplate</code>).
+        </div>
         <div class="terminal">
           <div class="terminal-bar">
             <span>serviceprofile-core.yaml</span>
@@ -225,43 +251,76 @@ spec:
       httpRouteRef: staging-route
       meshRouting: true
       envOverrides:
-        - name: SUBSTRATE_NAMESPACE
+        - name: SUBSTRATE_ATESPACE
           value: "preview-$(PREVIEW_ID)"
-        - name: DISABLE_GLOBAL_SWEEP
-          value: "true"
+        # Placeholder — replace with the callback URL env var your app reads:
+        - name: CORE_BASE_URL
+          value: "http://core-api-$(PREVIEW_ID).staging.svc.cluster.local:8080"
+        # Add the preview app address to Substrate's actor egress allowlist:
+        - name: SUBSTRATE_ACTOR_EGRESS
+          value: "core-api-$(PREVIEW_ID).staging.svc.cluster.local:8080,api.staging.example.com:443"
       volumeOverrides:
         - name: agentic-session
           mode: ephemeralPVC
       configMapOverrides:
         - name: substrate-setup
           data:
+            # Must contain the full setup.yaml file:
             setup.yaml: |
-              actor_template: {{.HookOutput.ACTOR_TEMPLATE_NAME}}
-              actor_name: {{.HookOutput.ACTOR_NAME}}
-              core_url: http://{{.WorkloadName}}.{{.BaseNamespace}}.svc.cluster.local:8080
+              sharedVolumes:
+                - name: agentic-session
+                  volumeId: "{{.HookOutput.SESSION_VOLUME_ID}}"
+                  mountPath: /sessions
+              actorTemplate:
+                name: agent-runtime
+                sharedVolumeMounts:
+                  - name: agentic-session
+                    mountPath: /sessions
+                env:
+                  # Placeholder env var read by actors to reach the preview app:
+                  - name: CORE_BASE_URL
+                    value: "http://{{.WorkloadName}}.{{.BaseNamespace}}.svc.cluster.local:8080"
   hooks:
+    # When core-api creates its own atespace, shared volumes, and base template at startup,
+    # preProvision is only needed to resolve the backing volumeId of KLADOS_PVC_AGENTIC_SESSION.
     preProvision:
-      - name: actor-up
-        image: registry.example.com/org/substrate-cli:1
+      - name: resolve-volume-id
+        image: registry.example.com/org/k8s-tools:1
         serviceAccountName: klados-substrate-hook
-        env:
-          - name: TARGET_SUBSTRATE_NAMESPACE
-            value: agent-substrate
-        # Hook receives PREVIEW_ID, BASE_NAMESPACE, and KLADOS_PVC_AGENTIC_SESSION
-        # (profile hooks ignore caller --env overrides for security; derive the PR Actor tag
-        # deterministically from PREVIEW_ID, e.g. registry.example.com/org/agent-actor:${PREVIEW_ID}).
-        # Creates &lt;template&gt;-${PREVIEW_ID} &amp; &lt;actor&gt;-${PREVIEW_ID} with callback FQDN:
-        #   http://core-api-${PREVIEW_ID}.${BASE_NAMESPACE}.svc.cluster.local:8080
-        # and writes outputs to $KLADOS_OUTPUT_FILE:
-        #   ACTOR_TEMPLATE_NAME=agent-template-${PREVIEW_ID}
-        #   ACTOR_NAME=agent-actor-${PREVIEW_ID}
+        command: ["sh", "-eu", "-c"]
+        args:
+          - |
+            PV_NAME=$(kubectl -n "${BASE_NAMESPACE}" get pvc "${KLADOS_PVC_AGENTIC_SESSION}" -o jsonpath='{.spec.volumeName}')
+            VOL_ID=$(kubectl get pv "${PV_NAME}" -o jsonpath='{.spec.csi.volumeHandle}')
+            mkdir -p "$(dirname "${KLADOS_OUTPUT_FILE}")"
+            echo "SESSION_VOLUME_ID=${VOL_ID}" &gt; "${KLADOS_OUTPUT_FILE}"
+    # Tears down preview actors, templates, shared volumes, and the atespace via Substrate's API.
+    # Persisted in status.registeredTeardownHooks so cleanup still runs if core is removed early.
     postTeardown:
-      - name: actor-down
+      - name: substrate-down
         image: registry.example.com/org/substrate-cli:1
         serviceAccountName: klados-substrate-hook
         env:
-          - name: TARGET_SUBSTRATE_NAMESPACE
-            value: agent-substrate</pre>
+          - name: SUBSTRATE_API_URL
+            value: "https://substrate.agent-substrate.svc.cluster.local"
+          - name: TOKEN_ENDPOINT
+            value: "https://auth.staging.example.com/oauth/token"
+        envFrom:
+          - secretRef:
+              name: substrate-hook-credentials
+        command: ["sh", "-eu", "-c"]
+        args:
+          - |
+            ATESPACE="preview-${PREVIEW_ID}"
+            TOKEN=$(curl -sfS -X POST "${TOKEN_ENDPOINT}" \
+              -d "grant_type=client_credentials" \
+              -d "client_id=${CLIENT_ID}" \
+              -d "client_secret=${CLIENT_SECRET}" \
+              -d "audience=${SUBSTRATE_API_URL}" | jq -r '.access_token')
+            substrate-cli --api "${SUBSTRATE_API_URL}" --token "${TOKEN}" --atespace "${ATESPACE}" delete-actors --all
+            substrate-cli --api "${SUBSTRATE_API_URL}" --token "${TOKEN}" --atespace "${ATESPACE}" delete-templates --all
+            substrate-cli --api "${SUBSTRATE_API_URL}" --token "${TOKEN}" --atespace "${ATESPACE}" delete-shared-volumes --all
+            substrate-cli --api "${SUBSTRATE_API_URL}" --token "${TOKEN}" delete-atespace "${ATESPACE}"</pre>
         </div>
 
         <h3>3. Deploy from CI</h3>
@@ -270,18 +329,18 @@ spec:
             <div class="terminal-left">
               <div class="terminal-dots"><span></span><span></span><span></span></div>
               <div class="term-tabs" role="tablist" aria-label="Agent Substrate preview deployment">
-                <button type="button" class="term-tab active" data-term="actor-only" role="tab">Actor / Template-only PR</button>
-                <button type="button" class="term-tab" data-term="combined" role="tab">Core + Actor PR</button>
+                <button type="button" class="term-tab active" data-term="actor-only" role="tab">Runtime-only PR</button>
+                <button type="button" class="term-tab" data-term="combined" role="tab">Core + Runtime PR</button>
               </div>
             </div>
             <button class="copy-btn" type="button">Copy</button>
           </div>
 
           <div class="term-panel active" data-term-panel="actor-only">
-<pre># CI pushes registry.example.com/org/agent-actor:pr-${PR_NUMBER}, then clones
-# core-api using its baseline image and runs the profile's actor-up hook
+<pre># Inherits core-api's baseline image and pins the PR's actor runtime image by digest
 klados up "pr-${PR_NUMBER}" -n staging \
   --swap core \
+  --env "SUBSTRATE_ACTOR_IMAGE=registry.example.com/org/agent-runtime@${RUNTIME_DIGEST}" \
   --routing-mode proxy \
   --proxy-domain preview.staging.example.com \
   --baggage \
@@ -289,9 +348,10 @@ klados up "pr-${PR_NUMBER}" -n staging \
           </div>
 
           <div class="term-panel" data-term-panel="combined">
-<pre># Swaps core-api with the PR image AND runs the profile's actor-up hook
+<pre># Swaps core-api with the PR image AND pins the PR's actor runtime image by digest
 klados up "pr-${PR_NUMBER}" -n staging \
   --swap "core=registry.example.com/org/core:pr-${PR_NUMBER}" \
+  --env "SUBSTRATE_ACTOR_IMAGE=registry.example.com/org/agent-runtime@${RUNTIME_DIGEST}" \
   --routing-mode proxy \
   --proxy-domain preview.staging.example.com \
   --baggage \
@@ -304,10 +364,12 @@ klados up "pr-${PR_NUMBER}" -n staging \
       <section id="gotchas" class="docs-section">
         <h2>Operational gotchas</h2>
         <ul>
-          <li><strong>Always use FQDNs across namespaces:</strong> Actor pods live in <code>agent-substrate</code> while <code>core-api-&lt;preview&gt;</code> lives in <code>staging</code>—always inject <code>&lt;workload&gt;.&lt;baseNamespace&gt;.svc.cluster.local</code>.</li>
-          <li><strong>Substrate namespace <code>NetworkPolicy</code>:</strong> Klados clones <code>NetworkPolicy</code> resources inside <code>baseNamespace</code> automatically, but never modifies policies in <code>agent-substrate</code>. Allow egress from Actor pods to <code>baseNamespace</code> (or pods labeled <code>app.kubernetes.io/managed-by: klados</code>).</li>
-          <li><strong><code>idleSleepAfter</code> vs. direct callbacks:</strong> Only north-south requests through <code>klados-proxy</code> wake a sleeping preview. Direct ClusterIP callbacks from long-running Actor pods bypass the proxy and fail if <code>core-api-&lt;preview&gt;</code> scaled to <code>0</code>—set <code>idleSleepAfter</code> above max agent duration or omit it.</li>
-          <li><strong>Disable global sweepers:</strong> Lock <code>envOverrides</code> (such as <code>DISABLE_GLOBAL_SWEEP=true</code>) in the <code>ServiceProfile</code> so cloned preview pods never reconcile or delete baseline actors or sessions.</li>
+          <li><strong>Always use FQDNs across namespaces:</strong> Configure actor callbacks with <code>&lt;workload&gt;.&lt;baseNamespace&gt;.svc.cluster.local:&lt;port&gt;</code>.</li>
+          <li><strong>Actor egress policy AND <code>NetworkPolicy</code>:</strong> Substrate enforces a per-actor egress allowlist—add the preview app address to <code>SUBSTRATE_ACTOR_EGRESS</code> (and IAM destination grants if enforced) in addition to ensuring Kubernetes <code>NetworkPolicy</code> allows egress to <code>baseNamespace</code> (or pods labeled <code>app.kubernetes.io/managed-by: klados</code>).</li>
+          <li><strong>Sweeper safety via atespace:</strong> Isolating each preview into <code>SUBSTRATE_ATESPACE=preview-$(PREVIEW_ID)</code> keeps the cloned app's sweepers away from baseline actors as long as sweepers scope to their own atespace. Without a dedicated atespace and session volume, a clone can suspend baseline agent sessions or delete baseline templates and spec folders.</li>
+          <li><strong>StorageClass binding mode:</strong> If your default <code>StorageClass</code> uses <code>WaitForFirstConsumer</code>, set <code>volumeOverrides[].pvc.storageClassName</code> to an <code>Immediate</code>-binding <code>StorageClass</code> so <code>resolve-volume-id</code> can read the bound PV's <code>volumeHandle</code> before workloads start.</li>
+          <li><strong><code>idleSleepAfter</code> vs. direct callbacks:</strong> Only north-south requests through <code>klados-proxy</code> wake a sleeping preview. Direct ClusterIP callbacks from long-running actors bypass the proxy and fail if <code>core-api-&lt;preview&gt;</code> scaled to <code>0</code>—set <code>idleSleepAfter</code> above max session duration or omit it.</li>
+          <li><strong>Service-removal teardown:</strong> Klados persists registered <code>postTeardown</code> hooks in <code>status.registeredTeardownHooks</code>, so <code>substrate-down</code> still runs even if <code>core</code> is removed from <code>spec.services</code> before deleting the preview.</li>
         </ul>
       </section>
 
@@ -327,7 +389,7 @@ klados up "pr-${PR_NUMBER}" -n staging \
       <div class="docs-toc-title">On this page</div>
       <a class="docs-toc-link active" href="#no-full-clone">Shared Substrate</a>
       <a class="docs-toc-link" href="#routing-model">Three-leg routing</a>
-      <a class="docs-toc-link" href="#actor-only-prs">Actor-only PRs</a>
+      <a class="docs-toc-link" href="#actor-only-prs">Runtime-only PRs</a>
       <a class="docs-toc-link" href="#configuration">Complete config</a>
       <a class="docs-toc-link" href="#gotchas">Operational gotchas</a>
     </aside>

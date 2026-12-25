@@ -47,6 +47,175 @@ func hookCompletionKey(phase, hookName string, generation int64, runPolicy strin
 	return fmt.Sprintf("%s:%s", phase, hookName)
 }
 
+// mergeRegisteredTeardownHooks records all currently active postTeardown hooks in status while
+// preserving previously registered hooks whose services were removed until their teardown completes (L11).
+func mergeRegisteredTeardownHooks(
+	existing []previewv1alpha1.RegisteredTeardownHook,
+	current []previewv1alpha1.HookJobSpec,
+	profileHookNames map[string]struct{},
+	pvcEnvs map[string]string,
+) []previewv1alpha1.RegisteredTeardownHook {
+	if len(existing) == 0 && len(current) == 0 {
+		return nil
+	}
+	curByName := make(map[string]previewv1alpha1.HookJobSpec, len(current))
+	for _, h := range current {
+		curByName[h.Name] = h
+	}
+
+	copyPVCEnvs := func(src map[string]string) map[string]string {
+		if len(src) == 0 {
+			return nil
+		}
+		cp := make(map[string]string, len(src))
+		for k, v := range src {
+			cp[k] = v
+		}
+		return cp
+	}
+
+	out := make([]previewv1alpha1.RegisteredTeardownHook, 0, len(existing)+len(current))
+	seen := make(map[string]struct{}, len(existing)+len(current))
+	for _, reg := range existing {
+		seen[reg.Hook.Name] = struct{}{}
+		if cur, stillActive := curByName[reg.Hook.Name]; stillActive {
+			_, isProf := profileHookNames["post:"+cur.Name]
+			mergedPVCs := copyPVCEnvs(reg.PVCEnvVars)
+			if len(pvcEnvs) > 0 {
+				if mergedPVCs == nil {
+					mergedPVCs = make(map[string]string, len(pvcEnvs))
+				}
+				for k, v := range pvcEnvs {
+					mergedPVCs[k] = v
+				}
+			}
+			out = append(out, previewv1alpha1.RegisteredTeardownHook{
+				FromProfile: reg.FromProfile || isProf,
+				Hook:        *cur.DeepCopy(),
+				PVCEnvVars:  mergedPVCs,
+			})
+		} else {
+			out = append(out, *reg.DeepCopy())
+		}
+	}
+	for _, cur := range current {
+		if _, ok := seen[cur.Name]; ok {
+			continue
+		}
+		_, isProf := profileHookNames["post:"+cur.Name]
+		out = append(out, previewv1alpha1.RegisteredTeardownHook{
+			FromProfile: isProf,
+			Hook:        *cur.DeepCopy(),
+			PVCEnvVars:  copyPVCEnvs(pvcEnvs),
+		})
+	}
+	return out
+}
+
+// findStaleTeardownHooks returns registered postTeardown hooks whose service/hook is no longer
+// present in the preview's active resolved postTeardown hooks (L11).
+func findStaleTeardownHooks(
+	registered []previewv1alpha1.RegisteredTeardownHook,
+	current []previewv1alpha1.HookJobSpec,
+) []previewv1alpha1.RegisteredTeardownHook {
+	if len(registered) == 0 {
+		return nil
+	}
+	curNames := make(map[string]struct{}, len(current))
+	for _, h := range current {
+		curNames[h.Name] = struct{}{}
+	}
+	var stale []previewv1alpha1.RegisteredTeardownHook
+	for _, reg := range registered {
+		if _, active := curNames[reg.Hook.Name]; !active {
+			stale = append(stale, *reg.DeepCopy())
+		}
+	}
+	return stale
+}
+
+func removeRegisteredTeardownHooks(
+	registered []previewv1alpha1.RegisteredTeardownHook,
+	removeNames map[string]struct{},
+) []previewv1alpha1.RegisteredTeardownHook {
+	if len(registered) == 0 {
+		return nil
+	}
+	out := make([]previewv1alpha1.RegisteredTeardownHook, 0, len(registered))
+	for _, reg := range registered {
+		if _, drop := removeNames[reg.Hook.Name]; !drop {
+			out = append(out, reg)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func removeCompletedHookKeys(completed []string, dropKeys map[string]struct{}) []string {
+	if len(completed) == 0 || len(dropKeys) == 0 {
+		return completed
+	}
+	out := make([]string, 0, len(completed))
+	for _, k := range completed {
+		if _, drop := dropKeys[k]; !drop {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// combineDeleteTeardownHooks merges currently resolved postTeardown hooks with any previously
+// registered hooks from Status.RegisteredTeardownHooks so full preview deletion never skips
+// cleanup for services removed earlier or whose ServiceProfile was deleted (L11).
+func combineDeleteTeardownHooks(
+	registered []previewv1alpha1.RegisteredTeardownHook,
+	current []previewv1alpha1.HookJobSpec,
+	profileHookNames map[string]struct{},
+	currentPVCEnvs map[string]string,
+) ([]previewv1alpha1.HookJobSpec, map[string]struct{}, map[string]string) {
+	profNames := make(map[string]struct{}, len(profileHookNames)+len(registered))
+	for k := range profileHookNames {
+		profNames[k] = struct{}{}
+	}
+	pvcEnvs := make(map[string]string, len(currentPVCEnvs))
+	for _, reg := range registered {
+		for k, v := range reg.PVCEnvVars {
+			pvcEnvs[k] = v
+		}
+	}
+	for k, v := range currentPVCEnvs {
+		pvcEnvs[k] = v
+	}
+
+	var hooks []previewv1alpha1.HookJobSpec
+	seen := make(map[string]struct{}, len(current)+len(registered))
+	for _, h := range current {
+		hooks = append(hooks, *h.DeepCopy())
+		seen[h.Name] = struct{}{}
+	}
+	for _, reg := range registered {
+		if reg.FromProfile {
+			profNames["post:"+reg.Hook.Name] = struct{}{}
+		}
+		if _, ok := seen[reg.Hook.Name]; !ok {
+			hooks = append(hooks, *reg.Hook.DeepCopy())
+			seen[reg.Hook.Name] = struct{}{}
+		}
+	}
+	return hooks, profNames, pvcEnvs
+}
+
+func deleteSpecificHookJobs(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment, phase string, hooks []previewv1alpha1.HookJobSpec) {
+	ns := preview.Spec.BaseNamespace
+	bg := metav1.DeletePropagationBackground
+	for _, h := range hooks {
+		jobName := hookJobName(phase, preview.Name, h.Name, preview.Generation, h.RunPolicy)
+		_ = c.Delete(ctx, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: jobName}}, &client.DeleteOptions{PropagationPolicy: &bg})
+	}
+}
+
 // isReservedHookEnv identifies Klados-managed hook environment variables that neither
 // callers nor hook definitions may overwrite or remove (S9).
 func isReservedHookEnv(name string) bool {

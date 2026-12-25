@@ -718,6 +718,20 @@ spec:
                   type: array
                   items:
                     type: string
+                registeredTeardownHooks:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      fromProfile:
+                        type: boolean
+                      hook:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                      pvcEnvVars:
+                        type: object
+                        additionalProperties:
+                          type: string
                 expiresAt:
                   type: string
                 services:

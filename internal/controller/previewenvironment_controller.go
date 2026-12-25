@@ -439,6 +439,19 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return r.failPreview(ctx, preview, "WorkloadError", pvcErr.Error())
 	}
 
+	// 9c. Persist active postTeardown hooks in status so removing a service or deleting its ServiceProfile
+	// can never skip teardown cleanup (L11).
+	var currentPostHooks []previewv1alpha1.HookJobSpec
+	if resolved.Hooks != nil {
+		currentPostHooks = resolved.Hooks.PostTeardown
+	}
+	preview.Status.RegisteredTeardownHooks = mergeRegisteredTeardownHooks(
+		preview.Status.RegisteredTeardownHooks,
+		currentPostHooks,
+		resolved.ProfileHookNames,
+		pvcEnvs,
+	)
+
 	// 10. Run preProvision lifecycle hooks (X1, X3, X4, S9) and collect dynamic key/value outputs into preview Secret & ConfigMaps!
 	if resolved.Hooks != nil && len(resolved.Hooks.PreProvision) > 0 {
 		hooksDone, hookOutRes, newlyCompleted, hookMsg, hookErr := reconcileHooks(
@@ -488,7 +501,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
 		}
 		setCondition(preview, "HooksReady", "True", "Completed", hookMsg)
-	} else {
+	} else if len(preview.Status.RegisteredTeardownHooks) == 0 {
 		preview.Status.HookOutputKeys = nil
 	}
 
@@ -547,8 +560,58 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 	}
 
-	// 12. Prune stale workloads/services/ConfigMaps/PVCs/NetworkPolicies from removed services (L1).
-	if err := cleanupStaleWorkloads(ctx, r.Client, ns, preview.Name, artifacts); err != nil {
+	// 12. Run stale postTeardown hooks for any removed services (L11) before pruning their PVCs,
+	// and prune stale workloads/services/ConfigMaps/PVCs/NetworkPolicies (L1).
+	staleTeardown := findStaleTeardownHooks(preview.Status.RegisteredTeardownHooks, currentPostHooks)
+	if len(staleTeardown) > 0 {
+		// Stop removed workloads/Services first while keeping their PVCs alive until postTeardown finishes.
+		if err := cleanupStaleWorkloads(ctx, r.Client, ns, preview.Name, artifacts, false); err != nil {
+			return ctrl.Result{}, fmt.Errorf("cleanup stale workloads before teardown hooks: %w", err)
+		}
+
+		staleSpecs := make([]previewv1alpha1.HookJobSpec, 0, len(staleTeardown))
+		staleProfNames := make(map[string]struct{}, len(staleTeardown))
+		stalePVCEnvs := make(map[string]string)
+		staleDropNames := make(map[string]struct{}, len(staleTeardown))
+		staleDropKeys := make(map[string]struct{}, len(staleTeardown))
+		for _, reg := range staleTeardown {
+			staleSpecs = append(staleSpecs, *reg.Hook.DeepCopy())
+			staleDropNames[reg.Hook.Name] = struct{}{}
+			staleDropKeys[hookCompletionKey("post", reg.Hook.Name, preview.Generation, reg.Hook.RunPolicy)] = struct{}{}
+			if reg.FromProfile {
+				staleProfNames["post:"+reg.Hook.Name] = struct{}{}
+			}
+			for k, v := range reg.PVCEnvVars {
+				stalePVCEnvs[k] = v
+			}
+		}
+
+		staleDone, _, newlyCompleted, hookMsg, hookErr := reconcileHooks(
+			ctx, r.Client, r.Scheme, r.PodDefaults, preview, "post",
+			staleSpecs, true, preview.Status.CompletedHooks, stalePVCEnvs, staleProfNames,
+		)
+		if len(newlyCompleted) > 0 {
+			preview.Status.CompletedHooks = mergeUniqueStrings(preview.Status.CompletedHooks, newlyCompleted)
+		}
+		if hookErr != nil {
+			setCondition(preview, "HooksReady", "False", "StaleTeardownFailed", hookErr.Error())
+			return r.failPreview(ctx, preview, "HookError", hookErr.Error())
+		}
+		if !staleDone {
+			setCondition(preview, "HooksReady", "False", "TeardownRunning", hookMsg)
+			preview.Status.ObservedGeneration = preview.Generation
+			_ = r.Status().Update(ctx, preview)
+			return ctrl.Result{RequeueAfter: requeueProvisioning}, nil
+		}
+
+		// Stale postTeardown hooks succeeded: delete their Jobs, remove them from RegisteredTeardownHooks,
+		// and clear their completion keys so re-adding the service later can run teardown cleanly again.
+		deleteSpecificHookJobs(ctx, r.Client, preview, "post", staleSpecs)
+		preview.Status.RegisteredTeardownHooks = removeRegisteredTeardownHooks(preview.Status.RegisteredTeardownHooks, staleDropNames)
+		preview.Status.CompletedHooks = removeCompletedHookKeys(preview.Status.CompletedHooks, staleDropKeys)
+	}
+
+	if err := cleanupStaleWorkloads(ctx, r.Client, ns, preview.Name, artifacts, true); err != nil {
 		return ctrl.Result{}, fmt.Errorf("cleanup stale workloads: %w", err)
 	}
 
@@ -693,16 +756,27 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		return ctrl.Result{}, fmt.Errorf("cleanup workloads: %w", err)
 	}
 
-	// 3. Run postTeardown hooks (X1, X3, X4, S9) while preview PVCs, Secret (with dynamic preProvision outputs), DB, and Redis still exist.
-	if effectiveHooks != nil && len(effectiveHooks.PostTeardown) > 0 {
-		teardownPVCEnvs := collectPreviewPVCEnvVars(preview, effectiveServices)
-		var profileHookNames map[string]struct{}
-		if resolved != nil {
-			profileHookNames = resolved.ProfileHookNames
-		}
+	// 3. Run postTeardown hooks (X1, X3, X4, S9, L11) — combining currently active hooks with any
+	// previously registered hooks from Status.RegisteredTeardownHooks so removed services or deleted
+	// ServiceProfiles can never skip cleanup.
+	var currentDeleteHooks []previewv1alpha1.HookJobSpec
+	if effectiveHooks != nil {
+		currentDeleteHooks = effectiveHooks.PostTeardown
+	}
+	var resolvedProfNames map[string]struct{}
+	if resolved != nil {
+		resolvedProfNames = resolved.ProfileHookNames
+	}
+	deleteHooks, deleteProfNames, teardownPVCEnvs := combineDeleteTeardownHooks(
+		preview.Status.RegisteredTeardownHooks,
+		currentDeleteHooks,
+		resolvedProfNames,
+		collectPreviewPVCEnvVars(preview, effectiveServices),
+	)
+	if len(deleteHooks) > 0 {
 		hooksDone, _, newlyCompleted, hookMsg, hookErr := reconcileHooks(
 			ctx, r.Client, r.Scheme, r.PodDefaults, preview, "post",
-			effectiveHooks.PostTeardown, true, preview.Status.CompletedHooks, teardownPVCEnvs, profileHookNames,
+			deleteHooks, true, preview.Status.CompletedHooks, teardownPVCEnvs, deleteProfNames,
 		)
 		if len(newlyCompleted) > 0 {
 			preview.Status.CompletedHooks = mergeUniqueStrings(preview.Status.CompletedHooks, newlyCompleted)

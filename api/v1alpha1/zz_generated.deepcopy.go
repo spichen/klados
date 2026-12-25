@@ -506,6 +506,13 @@ func (in *PreviewEnvironmentStatus) DeepCopyInto(out *PreviewEnvironmentStatus) 
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.RegisteredTeardownHooks != nil {
+		in, out := &in.RegisteredTeardownHooks, &out.RegisteredTeardownHooks
+		*out = make([]RegisteredTeardownHook, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
 	if in.Services != nil {
 		in, out := &in.Services, &out.Services
 		*out = make([]ServiceStatus, len(*in))
@@ -518,6 +525,29 @@ func (in *PreviewEnvironmentStatus) DeepCopyInto(out *PreviewEnvironmentStatus) 
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *RegisteredTeardownHook) DeepCopyInto(out *RegisteredTeardownHook) {
+	*out = *in
+	in.Hook.DeepCopyInto(&out.Hook)
+	if in.PVCEnvVars != nil {
+		in, out := &in.PVCEnvVars, &out.PVCEnvVars
+		*out = make(map[string]string, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
+}
+
+// DeepCopy creates a new RegisteredTeardownHook.
+func (in *RegisteredTeardownHook) DeepCopy() *RegisteredTeardownHook {
+	if in == nil {
+		return nil
+	}
+	out := new(RegisteredTeardownHook)
+	in.DeepCopyInto(out)
+	return out
 }
 
 // DeepCopy creates a new PreviewEnvironmentStatus.
