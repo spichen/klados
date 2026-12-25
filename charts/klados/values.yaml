@@ -81,6 +81,34 @@ proxy:
       cpu: 250m
       memory: 128Mi
 
+# Optional klados-substrate-router: sends the credential and authorization calls of Agent Substrate's
+# shared egress gateway to the preview copy of the backend that serves them. The model keys of every
+# actor on that gateway pass through it, so enable it only in non-production clusters.
+substrateRouter:
+  enabled: false
+  replicaCount: 2
+  image:
+    repository: ghcr.io/spichen/klados-substrate-router
+    # Overrides the image tag whose default is the chart appVersion.
+    tag: ""
+    pullPolicy: IfNotPresent
+  # Namespace of the PreviewEnvironments, the shared backend and its preview copies.
+  namespace: ""
+  # Service of the shared backend. Previews that swap it as targetService get their own actors' calls.
+  backendService: ""
+  backendPort: 50051
+  # SPIFFE ID of the egress gateway, the only caller the router accepts.
+  gatewayIdentity: "spiffe://cluster.local/ns/ate-system/sa/atenet-egress"
+  # A preview's atespace is this prefix followed by the preview name.
+  atespacePrefix: "preview-"
+  resources:
+    requests:
+      cpu: 25m
+      memory: 32Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi
+
 serviceAccount:
   create: true
   name: ""

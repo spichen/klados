@@ -1,0 +1,149 @@
+{{- if .Values.substrateRouter.enabled }}
+{{- $name := printf "%s-substrate-router" (include "klados.name" . | trunc 46 | trimSuffix "-") }}
+{{- $previewNamespace := required "substrateRouter.namespace is required" .Values.substrateRouter.namespace }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "klados.substrateRouterSelectorLabels" . | nindent 4 }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- if .Values.rbac.create }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $previewNamespace }}
+  labels:
+    {{- include "klados.substrateRouterSelectorLabels" . | nindent 4 }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+rules:
+  - apiGroups: ["klados.io"]
+    resources: ["previewenvironments"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $previewNamespace }}
+  labels:
+    {{- include "klados.substrateRouterSelectorLabels" . | nindent 4 }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "klados.substrateRouterSelectorLabels" . | nindent 4 }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  replicas: {{ .Values.substrateRouter.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "klados.substrateRouterSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "klados.substrateRouterSelectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: substrate-router
+          image: "{{ .Values.substrateRouter.image.repository }}:{{ .Values.substrateRouter.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.substrateRouter.image.pullPolicy }}
+          args:
+            - --listen-addr=:50051
+            - --health-addr=:8081
+            - --namespace={{ $previewNamespace }}
+            - --backend-service={{ required "substrateRouter.backendService is required" .Values.substrateRouter.backendService }}
+            - --backend-port={{ .Values.substrateRouter.backendPort }}
+            - --gateway-identity={{ .Values.substrateRouter.gatewayIdentity }}
+            - --atespace-prefix={{ .Values.substrateRouter.atespacePrefix }}
+            - --server-cred-bundle=/run/servicedns/credential-bundle.pem
+            - --server-ca-file=/run/servicedns/trust-bundle.pem
+            - --client-cred-bundle=/run/podidentity/credential-bundle.pem
+            - --client-ca-file=/run/podidentity/trust-bundle.pem
+          ports:
+            - containerPort: 50051
+              name: grpc
+              protocol: TCP
+            - containerPort: 8081
+              name: health
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+          resources:
+            {{- toYaml .Values.substrateRouter.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: servicedns
+              mountPath: /run/servicedns
+              readOnly: true
+            - name: podidentity
+              mountPath: /run/podidentity
+              readOnly: true
+      volumes:
+        {{- range $signer := list "servicedns" "podidentity" }}
+        - name: {{ $signer }}
+          projected:
+            sources:
+              - podCertificate:
+                  signerName: {{ $signer }}.podcert.ate.dev/identity
+                  keyType: ECDSAP256
+                  credentialBundlePath: credential-bundle.pem
+              - clusterTrustBundle:
+                  signerName: {{ $signer }}.podcert.ate.dev/identity
+                  labelSelector:
+                    matchLabels:
+                      podcert.ate.dev/canarying: live
+                  path: trust-bundle.pem
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "klados.substrateRouterSelectorLabels" . | nindent 4 }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "klados.substrateRouterSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: grpc
+      port: 50051
+      targetPort: grpc
+{{- end }}

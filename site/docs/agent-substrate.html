@@ -147,6 +147,24 @@
         </div>
       </section>
 
+      <!-- Egress gateway backend -->
+      <section id="egress-backend" class="docs-section">
+        <h2>Previewing the service behind the egress gateway</h2>
+        <p>Substrate's shared egress gateway calls one fixed service for credentials (<code>FetchSecret</code>) and, if you use it, external authorization (Envoy's <code>Check</code>). <code>klados-substrate-router</code> sits between them, reads the actor's atespace from each call, and forwards the call to the preview's copy when the preview swaps that service. All other calls go to the shared service.</p>
+        <p><strong>Non-production only:</strong> every credential the gateway fetches from this service passes through the router.</p>
+<pre>substrateRouter:
+  enabled: true
+  namespace: staging
+  backendService: secrets
+  backendPort: 50051</pre>
+        <ul>
+          <li>Point the gateway at <code>klados-substrate-router.&lt;release namespace&gt;.svc:50051</code> (<code>credentialProvider.extraProviders</code> in the Substrate chart).</li>
+          <li>At the same time, configure the shared service to accept <code>spiffe://cluster.local/ns/&lt;release namespace&gt;/sa/klados-substrate-router</code> as its client instead of the gateway. Preview copies inherit this setting.</li>
+          <li>A preview's atespace must be <code>preview-</code> (<code>substrateRouter.atespacePrefix</code>) followed by the preview name.</li>
+          <li>Calls from a preview whose copy isn't ready or is asleep are refused. They never fall back to the shared service.</li>
+        </ul>
+      </section>
+
       <!-- Runtime-only PRs -->
       <section id="actor-only-prs" class="docs-section">
         <h2>Handling runtime-only PRs</h2>
@@ -389,6 +407,7 @@ klados up "pr-${PR_NUMBER}" -n staging \
       <div class="docs-toc-title">On this page</div>
       <a class="docs-toc-link active" href="#no-full-clone">Shared Substrate</a>
       <a class="docs-toc-link" href="#routing-model">Three-leg routing</a>
+      <a class="docs-toc-link" href="#egress-backend">Egress gateway backend</a>
       <a class="docs-toc-link" href="#actor-only-prs">Runtime-only PRs</a>
       <a class="docs-toc-link" href="#configuration">Complete config</a>
       <a class="docs-toc-link" href="#gotchas">Operational gotchas</a>

@@ -23,6 +23,12 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: operator
 {{- end -}}
 
+{{- define "klados.substrateRouterSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "klados.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: substrate-router
+{{- end -}}
+
 {{- define "klados.serviceAccountName" -}}
 {{- if .Values.serviceAccount.create -}}
 {{- default (include "klados.fullname" .) .Values.serviceAccount.name -}}

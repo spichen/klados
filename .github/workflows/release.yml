@@ -160,6 +160,7 @@ jobs:
           go build -o /tmp/klados-operator ./cmd/manager
           go build -o /tmp/klados ./cmd/klados
           go build -o /tmp/klados-proxy ./cmd/proxy
+          go build -o /tmp/klados-substrate-router ./cmd/substrate-router
 
       - name: Lint and template Helm chart
         run: |
@@ -170,6 +171,10 @@ jobs:
             --set proxy.proxyBaseDomain=preview.staging.example.com \
             --set proxy.upstreamURL=http://gateway.staging.svc \
             --set admissionPolicy.enabled=true >/dev/null
+          helm template klados charts/klados \
+            --set substrateRouter.enabled=true \
+            --set substrateRouter.namespace=staging \
+            --set substrateRouter.backendService=secrets >/dev/null
 
   docker:
     name: Build & push ${{ matrix.name }} image
@@ -191,6 +196,10 @@ jobs:
             dockerfile: Dockerfile.proxy
             image_suffix: "-proxy"
             description: "Klados share-ingress reverse proxy and scale-to-zero waker"
+          - name: substrate-router
+            dockerfile: Dockerfile.substrate-router
+            image_suffix: "-substrate-router"
+            description: "Klados router for Agent Substrate egress gateway credential and authorization calls"
     steps:
       - uses: actions/checkout@v4
 
@@ -373,6 +382,7 @@ jobs:
             - Operator: `ghcr.io/${{ needs.prepare.outputs.repo_lower }}:${{ needs.prepare.outputs.tag }}`
             - CLI: `ghcr.io/${{ needs.prepare.outputs.repo_lower }}-cli:${{ needs.prepare.outputs.tag }}`
             - Proxy: `ghcr.io/${{ needs.prepare.outputs.repo_lower }}-proxy:${{ needs.prepare.outputs.tag }}`
+            - Substrate router: `ghcr.io/${{ needs.prepare.outputs.repo_lower }}-substrate-router:${{ needs.prepare.outputs.tag }}`
           files: |
             dist/klados_*.tar.gz
             dist/klados_*.zip

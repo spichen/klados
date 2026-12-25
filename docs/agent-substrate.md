@@ -36,6 +36,40 @@ flowchart LR
 
 ---
 
+## Previewing the service behind the egress gateway
+
+Substrate's shared egress gateway calls one fixed service for credentials (`FetchSecret`) and, if you use it, external authorization (Envoy's `Check`). A preview copy of that service gets no calls, and header routing can't help: only the protobuf message names the actor.
+
+`klados-substrate-router` sits between the gateway and that service. It reads the actor's atespace from each call and forwards the call to the preview's copy when the preview swaps the service. All other calls go to the shared service.
+
+> [!WARNING]
+> Every credential the gateway fetches from this service passes through the router. Use it only in non-production clusters.
+
+1. Install the router. `backendService` is the service that previews swap as `targetService`:
+
+   ```yaml
+   substrateRouter:
+     enabled: true
+     namespace: staging
+     backendService: secrets
+     backendPort: 50051
+   ```
+
+   The certificates come from Substrate's `servicedns` and `podidentity` pod certificate signers, so the cluster needs Kubernetes pod certificates enabled, as Substrate does.
+2. Point the gateway at `klados-substrate-router.<release namespace>.svc:50051`. In the Substrate chart, this is the provider's `address` in `credentialProvider.extraProviders`.
+3. Configure the shared service to accept `spiffe://cluster.local/ns/<release namespace>/sa/klados-substrate-router` as its client instead of the gateway. Preview copies inherit this setting. If a `NetworkPolicy` protects the service, allow the router's pods too.
+
+Do steps 2 and 3 together: the service rejects calls from whichever client it isn't configured for.
+
+The router and its rules:
+
+- It accepts only the client certificate set in `substrateRouter.gatewayIdentity`, and forwards only those two methods.
+- A preview's atespace must be `substrateRouter.atespacePrefix` (default `preview-`) followed by the preview name. Don't use that prefix for other atespaces.
+- It refuses a call that names no actor, and a call from a preview whose copy isn't ready or is asleep. These calls never fall back to the shared service.
+- The preview must swap the service, and its copy must be able to read the credentials it serves. The router doesn't isolate the credential store.
+
+---
+
 ## Handling runtime-only PRs (no app code changes)
 
 When a PR changes **only** the agent runtime image (with zero changes to `core-api`):
