@@ -3,7 +3,9 @@ package proxy
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -18,7 +20,12 @@ import (
 	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
 )
 
-const AnnotationLastActiveAt = "klados.io/last-active-at"
+const (
+	AnnotationLastActiveAt = "klados.io/last-active-at"
+	maxLastTouchedEntries  = 1024
+)
+
+var errAmbiguousSubdomain = errors.New("ambiguous preview subdomain across multiple namespaces")
 
 // Config configures the klados-proxy share-ingress reverse proxy.
 type Config struct {
@@ -44,14 +51,14 @@ type Config struct {
 	// ActivityTouchInterval throttles klados.io/last-active-at annotation updates per preview. Defaults to 1m.
 	ActivityTouchInterval time.Duration
 
-	// AuthBearerToken requires "Authorization: Bearer <token>" on all proxied requests when non-empty (S3).
+	// AuthBearerToken requires "Authorization: Bearer <token>" on all proxied requests when non-empty.
 	AuthBearerToken string
 
-	// AuthBasic requires HTTP Basic Auth matching "username:password" on all proxied requests when non-empty (S3).
+	// AuthBasic requires HTTP Basic Auth matching "username:password" on all proxied requests when non-empty.
 	AuthBasic string
 
 	// AuthForwardURL forwards request credentials (Cookie/Authorization/X-Forwarded-*) to an external
-	// auth service (e.g. oauth2-proxy /oauth2/auth); only 2xx responses are allowed through (S3).
+	// auth service (e.g. oauth2-proxy /oauth2/auth); only 2xx responses are allowed through.
 	AuthForwardURL string
 
 	// AuthClient optionally overrides the HTTP client used for AuthForwardURL checks.
@@ -125,27 +132,20 @@ func NewHandler(c client.Client, cfg Config) (*Handler, error) {
 		lastTouched: map[string]time.Time{},
 	}
 
-	rp := httputil.NewSingleHostReverseProxy(u)
+	targetHost := cfg.UpstreamHost
+	if targetHost == "" {
+		targetHost = u.Host
+	}
+	rp := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(u)
+			pr.SetXForwarded()
+			pr.Out.Host = targetHost
+			pr.Out.Header.Set("X-Forwarded-Host", pr.In.Host)
+		},
+	}
 	if cfg.Transport != nil {
 		rp.Transport = cfg.Transport
-	}
-	origDirector := rp.Director
-	rp.Director = func(req *http.Request) {
-		origHost := req.Host
-		origProto := "http"
-		if req.TLS != nil {
-			origProto = "https"
-		} else if xf := req.Header.Get("X-Forwarded-Proto"); xf != "" {
-			origProto = xf
-		}
-		origDirector(req)
-		targetHost := cfg.UpstreamHost
-		if targetHost == "" {
-			targetHost = u.Host
-		}
-		req.Host = targetHost
-		req.Header.Set("X-Forwarded-Host", origHost)
-		req.Header.Set("X-Forwarded-Proto", origProto)
 	}
 	h.proxy = rp
 	return h, nil
@@ -166,7 +166,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Authenticate before preview lookup/wake-up so unauthenticated callers cannot enumerate or wake previews (S3).
+	// Authenticate before preview lookup/wake-up so unauthenticated callers cannot enumerate or wake previews.
 	if !h.authenticate(w, r) {
 		return
 	}
@@ -179,6 +179,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	preview, err := h.findPreview(r.Context(), subdomain)
 	if err != nil {
+		if errors.Is(err, errAmbiguousSubdomain) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
 		http.Error(w, fmt.Sprintf("lookup preview: %v", err), http.StatusBadGateway)
 		return
 	}
@@ -187,23 +191,31 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Touch last-active-at (and wake if sleeping!).
+	// Touch last-active-at (and wake if sleeping). Also hold concurrent requests while an
+	// idle-sleep-enabled preview is mid-wake in Provisioning so they don't hit 0 ready endpoints.
 	needsWake := preview.Status.Sleeping || preview.Status.Phase == previewv1alpha1.PhaseSleeping
+	needsWait := needsWake || (preview.Spec.IdleSleepAfter != "" && preview.Status.Phase == previewv1alpha1.PhaseProvisioning)
 	if err := h.touchActivity(r.Context(), preview, needsWake); err != nil && needsWake {
 		http.Error(w, fmt.Sprintf("failed to wake sleeping preview %q: %v", preview.Name, err), http.StatusServiceUnavailable)
 		return
 	}
 
-	if needsWake {
+	if needsWait {
 		if err := h.waitUntilReady(r.Context(), types.NamespacedName{Namespace: preview.Namespace, Name: preview.Name}); err != nil {
 			http.Error(w, fmt.Sprintf("preview %q is waking up; timed out waiting for Ready: %v", preview.Name, err), http.StatusServiceUnavailable)
 			return
 		}
 	}
 
-	// Inject the preview routing header or append W3C baggage member (preserving existing baggage!).
-	injectRoutingHeader(r.Header, preview)
-	h.proxy.ServeHTTP(w, r)
+	// Clone request headers before mutating so we never mutate the caller's original map in place.
+	outReq := r.Clone(r.Context())
+	// Strip proxy-consumed Authorization credentials so proxy secrets are never leaked upstream.
+	if h.Cfg.AuthBearerToken != "" || h.Cfg.AuthBasic != "" {
+		outReq.Header.Del("Authorization")
+	}
+	// Inject the preview routing header or append W3C baggage member (preserving existing baggage).
+	injectRoutingHeader(outReq.Header, preview)
+	h.proxy.ServeHTTP(w, outReq)
 }
 
 func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) bool {
@@ -236,8 +248,8 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) bool {
 			http.Error(w, "auth check misconfigured", http.StatusBadGateway)
 			return false
 		}
-		if cookie := r.Header.Get("Cookie"); cookie != "" {
-			authReq.Header.Set("Cookie", cookie)
+		if cookies := r.Header.Values("Cookie"); len(cookies) > 0 {
+			authReq.Header.Set("Cookie", strings.Join(cookies, "; "))
 		}
 		if authz := r.Header.Get("Authorization"); authz != "" {
 			authReq.Header.Set("Authorization", authz)
@@ -245,8 +257,6 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) bool {
 		proto := "http"
 		if r.TLS != nil {
 			proto = "https"
-		} else if xf := r.Header.Get("X-Forwarded-Proto"); xf != "" {
-			proto = xf
 		}
 		authReq.Header.Set("X-Forwarded-Method", r.Method)
 		authReq.Header.Set("X-Forwarded-Proto", proto)
@@ -258,7 +268,10 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) bool {
 			http.Error(w, fmt.Sprintf("auth forward request failed: %v", err), http.StatusBadGateway)
 			return false
 		}
-		defer resp.Body.Close()
+		defer func() {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+			_ = resp.Body.Close()
+		}()
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			for _, hdrName := range []string{"Location", "WWW-Authenticate", "Set-Cookie"} {
@@ -304,6 +317,7 @@ func (h *Handler) findPreview(ctx context.Context, subdomain string) (*previewv1
 	if err := h.Client.List(ctx, list, opts...); err != nil {
 		return nil, err
 	}
+	var matched *previewv1alpha1.PreviewEnvironment
 	for i := range list.Items {
 		p := &list.Items[i]
 		if !p.DeletionTimestamp.IsZero() {
@@ -314,10 +328,14 @@ func (h *Handler) findPreview(ctx context.Context, subdomain string) (*previewv1
 			prefix = p.Spec.Routing.SubdomainPrefix
 		}
 		if strings.EqualFold(prefix, subdomain) {
-			return p, nil
+			if matched != nil {
+				return nil, fmt.Errorf("%w: %q matches both %s/%s and %s/%s (configure --watch-namespace or unique subdomainPrefix)",
+					errAmbiguousSubdomain, subdomain, matched.Namespace, matched.Name, p.Namespace, p.Name)
+			}
+			matched = p
 		}
 	}
-	return nil, nil
+	return matched, nil
 }
 
 func (h *Handler) touchActivity(ctx context.Context, preview *previewv1alpha1.PreviewEnvironment, force bool) error {
@@ -326,26 +344,44 @@ func (h *Handler) touchActivity(ctx context.Context, preview *previewv1alpha1.Pr
 	if !force {
 		h.mu.Lock()
 		last := h.lastTouched[keyStr]
+		h.mu.Unlock()
 		if !last.IsZero() && now.Sub(last) < h.Cfg.ActivityTouchInterval {
-			h.mu.Unlock()
 			return nil
 		}
-		h.lastTouched[keyStr] = now
-		h.mu.Unlock()
 	}
 
 	nn := types.NamespacedName{Namespace: preview.Namespace, Name: preview.Name}
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		latest := &previewv1alpha1.PreviewEnvironment{}
 		if err := h.Client.Get(ctx, nn, latest); err != nil {
 			return err
 		}
+		base := latest.DeepCopy()
 		if latest.Annotations == nil {
 			latest.Annotations = map[string]string{}
 		}
 		latest.Annotations[AnnotationLastActiveAt] = now.UTC().Format(time.RFC3339)
-		return h.Client.Update(ctx, latest)
+		return h.Client.Patch(ctx, latest, client.MergeFrom(base))
 	})
+	if err != nil {
+		return err
+	}
+
+	h.mu.Lock()
+	if len(h.lastTouched) >= maxLastTouchedEntries {
+		cutoff := now.Add(-2 * h.Cfg.ActivityTouchInterval)
+		for k, ts := range h.lastTouched {
+			if ts.Before(cutoff) {
+				delete(h.lastTouched, k)
+			}
+		}
+		if len(h.lastTouched) >= maxLastTouchedEntries {
+			clear(h.lastTouched)
+		}
+	}
+	h.lastTouched[keyStr] = now
+	h.mu.Unlock()
+	return nil
 }
 
 func (h *Handler) waitUntilReady(ctx context.Context, key types.NamespacedName) error {
@@ -373,16 +409,49 @@ func (h *Handler) waitUntilReady(ctx context.Context, key types.NamespacedName) 
 	}
 }
 
-// injectRoutingHeader sets either the W3C baggage member or the exact custom header on the upstream request.
-// Any pre-existing preview header/baggage member of the same key is replaced so callers cannot spoof another preview.
+// injectRoutingHeader strips any spoofed preview routing headers (across both custom-header and
+// W3C baggage modes) and injects only the resolved preview's routing token.
 func injectRoutingHeader(hdr http.Header, preview *previewv1alpha1.PreviewEnvironment) {
 	val := preview.EffectiveHeaderValue()
+	existingBaggage := strings.Join(hdr.Values("baggage"), ",")
+
+	// Always strip any client-spoofed default/configured preview header before injecting.
+	hdr.Del("x-preview-id")
+	hdr.Del(preview.EffectiveHeaderName())
+
 	if preview.EffectiveUseBaggage() {
 		baggageKey := preview.EffectiveBaggageKey()
-		hdr.Set("baggage", upsertBaggageMember(hdr.Get("baggage"), baggageKey, val))
+		hdr.Set("baggage", upsertBaggageMember(existingBaggage, baggageKey, val))
 		return
 	}
+
+	// In custom-header mode, also strip any client-spoofed klados baggage member while keeping other OTel entries.
+	if strings.TrimSpace(existingBaggage) != "" {
+		cleaned := removeBaggageMember(existingBaggage, preview.EffectiveBaggageKey())
+		if cleaned == "" {
+			hdr.Del("baggage")
+		} else {
+			hdr.Set("baggage", cleaned)
+		}
+	}
 	hdr.Set(preview.EffectiveHeaderName(), val)
+}
+
+func removeBaggageMember(existing, key string) string {
+	parts := strings.Split(existing, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		eq := strings.Index(trimmed, "=")
+		if eq > 0 && strings.TrimSpace(trimmed[:eq]) == key {
+			continue
+		}
+		out = append(out, trimmed)
+	}
+	return strings.Join(out, ",")
 }
 
 // upsertBaggageMember inserts or replaces key=val inside a comma-separated W3C baggage header value.

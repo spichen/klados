@@ -240,13 +240,18 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	globalSecretEnvs := map[string]string{}
 	perSvcSecretEnvs := make(map[string]map[string]string, len(services))
 
-	// 7. Tear down stale/removed/mode-changed Postgres databases (L7) and provision desired Postgres DBs.
+	// 7. Tear down stale/removed/mode-changed Postgres databases and provision desired Postgres DBs.
+	pgOpts := postgres.Options{
+		Scheme:      r.Scheme,
+		PodDefaults: r.PodDefaults,
+		Now:         r.Now,
+	}
 	var desiredPGDBs []previewv1alpha1.PostgresDatabaseSpec
 	if effectivePreview.Spec.Postgres.IsEnabled() {
 		desiredPGDBs = effectivePreview.Spec.Postgres.EffectiveDatabases()
 	}
 	if len(preview.Status.PostgresDatabases) > 0 {
-		staleDone, staleErr := postgres.TeardownStaleDatabases(ctx, r.Client, effectivePreview, preview.Status.PostgresDatabases, desiredPGDBs)
+		staleDone, staleErr := postgres.TeardownStaleDatabasesWithOptions(ctx, r.Client, effectivePreview, preview.Status.PostgresDatabases, desiredPGDBs, pgOpts)
 		if staleErr != nil {
 			setCondition(preview, "PostgresReady", "False", "TeardownFailed", staleErr.Error())
 			return r.failPreview(ctx, preview, "PostgresError", staleErr.Error())
@@ -260,11 +265,6 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	}
 
 	if effectivePreview.Spec.Postgres.IsEnabled() {
-		pgOpts := postgres.Options{
-			Scheme:      r.Scheme,
-			PodDefaults: r.PodDefaults,
-			Now:         r.Now,
-		}
 		pgResults, pgErr := postgres.ProvisionAll(ctx, r.Client, effectivePreview, pgOpts)
 		if pgErr != nil {
 			if apierrors.IsConflict(pgErr) {
@@ -604,8 +604,12 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 
 	if prevPhase != previewv1alpha1.PhaseReady {
 		previewPhaseTransitionsTotal.WithLabelValues(preview.Namespace, string(previewv1alpha1.PhaseReady)).Inc()
-		if !preview.CreationTimestamp.IsZero() {
-			provisionDurationSeconds.Observe(r.now().Sub(preview.CreationTimestamp.Time).Seconds())
+		startTime := preview.CreationTimestamp.Time
+		if preview.Status.LastDeployedAt != nil && !preview.Status.LastDeployedAt.IsZero() {
+			startTime = preview.Status.LastDeployedAt.Time
+		}
+		if !startTime.IsZero() {
+			provisionDurationSeconds.Observe(r.now().Sub(startTime).Seconds())
 		}
 		r.recordEvent(preview, corev1.EventTypeNormal, "Ready", fmt.Sprintf("PreviewEnvironment ready at %s", preview.Status.PreviewURL))
 	}
@@ -681,11 +685,16 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		return ctrl.Result{}, fmt.Errorf("cleanup preview secret and pvcs: %w", err)
 	}
 
-	// 5. Clean up Postgres (both current spec DBs and any previously recorded Status.PostgresDatabases not in spec - L7).
+	// 5. Clean up Postgres (both current spec DBs and any previously recorded Status.PostgresDatabases not in spec).
+	pgOpts := postgres.Options{
+		Scheme:      r.Scheme,
+		PodDefaults: r.PodDefaults,
+		Now:         r.Now,
+	}
 	var teardownDesiredDBs []previewv1alpha1.PostgresDatabaseSpec
 	if effectivePreview.Spec.Postgres.IsEnabled() {
 		teardownDesiredDBs = effectivePreview.Spec.Postgres.EffectiveDatabases()
-		done, err := postgres.TeardownAll(ctx, r.Client, effectivePreview)
+		done, err := postgres.TeardownAllWithOptions(ctx, r.Client, effectivePreview, pgOpts)
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("cleanup postgres: %w", err)
 		}
@@ -694,7 +703,7 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 		}
 	}
 	if len(preview.Status.PostgresDatabases) > 0 {
-		done, err := postgres.TeardownStaleDatabases(ctx, r.Client, effectivePreview, preview.Status.PostgresDatabases, teardownDesiredDBs)
+		done, err := postgres.TeardownStaleDatabasesWithOptions(ctx, r.Client, effectivePreview, preview.Status.PostgresDatabases, teardownDesiredDBs, pgOpts)
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("cleanup stale postgres: %w", err)
 		}
@@ -727,13 +736,17 @@ func (r *PreviewEnvironmentReconciler) reconcileDelete(ctx context.Context, prev
 
 func (r *PreviewEnvironmentReconciler) failPreview(ctx context.Context, preview *previewv1alpha1.PreviewEnvironment, reason, message string) (ctrl.Result, error) {
 	reconcileErrorsTotal.WithLabelValues(reason).Inc()
-	previewPhaseTransitionsTotal.WithLabelValues(preview.Namespace, string(previewv1alpha1.PhaseFailed)).Inc()
+	if preview.Status.Phase != previewv1alpha1.PhaseFailed {
+		previewPhaseTransitionsTotal.WithLabelValues(preview.Namespace, string(previewv1alpha1.PhaseFailed)).Inc()
+	}
 	r.recordEvent(preview, corev1.EventTypeWarning, reason, message)
 
 	preview.Status.Phase = previewv1alpha1.PhaseFailed
 	preview.Status.ObservedGeneration = preview.Generation
 	setCondition(preview, "Ready", "False", reason, message)
-	_ = r.Status().Update(ctx, preview)
+	if err := r.Status().Update(ctx, preview); err != nil && apierrors.IsConflict(err) {
+		return ctrl.Result{}, err
+	}
 	return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
 }
 
@@ -823,11 +836,23 @@ func (r *PreviewEnvironmentReconciler) mapBaselineWorkloadToPreviews(ctx context
 		if p.Spec.BaseNamespace != obj.GetNamespace() {
 			continue
 		}
+		matched := false
 		for _, svc := range p.EffectiveServices() {
 			if svc.TargetService == obj.GetName() {
-				reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: p.Namespace, Name: p.Name}})
+				matched = true
 				break
 			}
+		}
+		if !matched {
+			for _, st := range p.Status.Services {
+				if st.TargetService == obj.GetName() {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
+			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: p.Namespace, Name: p.Name}})
 		}
 	}
 	return reqs
@@ -850,11 +875,23 @@ func (r *PreviewEnvironmentReconciler) mapBaselineRouteToPreviews(ctx context.Co
 		if p.Spec.BaseNamespace != obj.GetNamespace() {
 			continue
 		}
+		matched := false
 		for _, svc := range p.EffectiveServices() {
 			if effectiveHTTPRouteRef(p, svc) == obj.GetName() {
-				reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: p.Namespace, Name: p.Name}})
+				matched = true
 				break
 			}
+		}
+		if !matched && p.Spec.Routing != nil {
+			for _, extraRef := range p.Spec.Routing.ExtraHTTPRouteRefs {
+				if extraRef == obj.GetName() {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
+			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: p.Namespace, Name: p.Name}})
 		}
 	}
 	return reqs
@@ -870,17 +907,16 @@ func (r *PreviewEnvironmentReconciler) mapPreviewPodToPreview(ctx context.Contex
 
 func (r *PreviewEnvironmentReconciler) mapNamespacePolicyOrProfileToPreviews(ctx context.Context, obj client.Object) []reconcile.Request {
 	list := &previewv1alpha1.PreviewEnvironmentList{}
-	var opts []client.ListOption
-	if obj.GetNamespace() != "" {
-		opts = append(opts, client.InNamespace(obj.GetNamespace()))
-	}
-	if err := r.List(ctx, list, opts...); err != nil {
+	if err := r.List(ctx, list); err != nil {
 		return nil
 	}
+	ns := obj.GetNamespace()
 	reqs := make([]reconcile.Request, 0, len(list.Items))
 	for i := range list.Items {
 		p := &list.Items[i]
-		reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: p.Namespace, Name: p.Name}})
+		if ns == "" || p.Namespace == ns || p.Spec.BaseNamespace == ns {
+			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: p.Namespace, Name: p.Name}})
+		}
 	}
 	return reqs
 }

@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -13,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -22,7 +25,7 @@ import (
 	"github.com/spichen/klados/internal/version"
 )
 
-func main() {
+func run(ctx context.Context, args []string, getConfig func() (*rest.Config, error)) error {
 	var (
 		listenAddr      string
 		proxyBaseDomain string
@@ -35,22 +38,28 @@ func main() {
 		authForwardURL  string
 	)
 
-	flag.StringVar(&listenAddr, "listen-addr", ":8080", "Address for klados-proxy to listen on.")
-	flag.StringVar(&proxyBaseDomain, "proxy-base-domain", os.Getenv("KLADOS_PROXY_BASE_DOMAIN"), "Wildcard preview domain (e.g. preview.staging.example.com).")
-	flag.StringVar(&upstreamURL, "upstream-url", os.Getenv("KLADOS_UPSTREAM_URL"), "Upstream staging Gateway URL (e.g. http://cilium-gateway-staging.staging.svc).")
-	flag.StringVar(&upstreamHost, "upstream-host", os.Getenv("KLADOS_UPSTREAM_HOST"), "Host header sent to the upstream staging Gateway (e.g. staging.example.com).")
-	flag.StringVar(&watchNamespace, "watch-namespace", os.Getenv("KLADOS_WATCH_NAMESPACE"), "Optional single namespace to watch for PreviewEnvironments.")
-	flag.DurationVar(&wakeTimeout, "wake-timeout", 60*time.Second, "Maximum time to hold a request while waking a sleeping preview.")
-	flag.StringVar(&authBearerToken, "auth-bearer-token", os.Getenv("KLADOS_PROXY_AUTH_BEARER_TOKEN"), "Optional bearer token required on all proxied requests (S3).")
-	flag.StringVar(&authBasic, "auth-basic", os.Getenv("KLADOS_PROXY_AUTH_BASIC"), "Optional HTTP Basic Auth (user:pass) required on all proxied requests (S3).")
-	flag.StringVar(&authForwardURL, "auth-forward-url", os.Getenv("KLADOS_PROXY_AUTH_FORWARD_URL"), "Optional forward-auth endpoint URL (e.g. oauth2-proxy /oauth2/auth) checked before proxying (S3).")
-	flag.Parse()
+	fs := flag.NewFlagSet("klados-proxy", flag.ContinueOnError)
+	fs.StringVar(&listenAddr, "listen-addr", ":8080", "Address for klados-proxy to listen on.")
+	fs.StringVar(&proxyBaseDomain, "proxy-base-domain", os.Getenv("KLADOS_PROXY_BASE_DOMAIN"), "Wildcard preview domain (e.g. preview.staging.example.com).")
+	fs.StringVar(&upstreamURL, "upstream-url", os.Getenv("KLADOS_UPSTREAM_URL"), "Upstream staging Gateway URL (e.g. http://cilium-gateway-staging.staging.svc).")
+	fs.StringVar(&upstreamHost, "upstream-host", os.Getenv("KLADOS_UPSTREAM_HOST"), "Host header sent to the upstream staging Gateway (e.g. staging.example.com).")
+	fs.StringVar(&watchNamespace, "watch-namespace", os.Getenv("KLADOS_WATCH_NAMESPACE"), "Optional single namespace to watch for PreviewEnvironments.")
+	fs.DurationVar(&wakeTimeout, "wake-timeout", 60*time.Second, "Maximum time to hold a request while waking a sleeping preview.")
+	fs.StringVar(&authBearerToken, "auth-bearer-token", os.Getenv("KLADOS_PROXY_AUTH_BEARER_TOKEN"), "Optional bearer token required on all proxied requests (S3).")
+	fs.StringVar(&authBasic, "auth-basic", os.Getenv("KLADOS_PROXY_AUTH_BASIC"), "Optional HTTP Basic Auth (user:pass) required on all proxied requests (S3).")
+	fs.StringVar(&authForwardURL, "auth-forward-url", os.Getenv("KLADOS_PROXY_AUTH_FORWARD_URL"), "Optional forward-auth endpoint URL (e.g. oauth2-proxy /oauth2/auth) checked before proxying (S3).")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(previewv1alpha1.AddToScheme(scheme))
 
-	cfg := ctrl.GetConfigOrDie()
+	cfg, err := getConfig()
+	if err != nil {
+		return fmt.Errorf("load kubernetes config: %w", err)
+	}
 
 	// Use an informer-backed watch cache so PreviewEnvironment lookups run in memory at 0 API-server QPS.
 	cacheOpts := cache.Options{Scheme: scheme}
@@ -61,28 +70,27 @@ func main() {
 	}
 	k8sCache, err := cache.New(cfg, cacheOpts)
 	if err != nil {
-		log.Fatalf("create kubernetes watch cache: %v", err)
+		return fmt.Errorf("create kubernetes watch cache: %w", err)
 	}
-	cacheCtx, cancelCache := context.WithCancel(context.Background())
+	cacheCtx, cancelCache := context.WithCancel(ctx)
 	defer cancelCache()
+	cacheErrCh := make(chan error, 1)
 	go func() {
-		if startErr := k8sCache.Start(cacheCtx); startErr != nil {
-			log.Fatalf("watch cache exited: %v", startErr)
-		}
+		cacheErrCh <- k8sCache.Start(cacheCtx)
 	}()
 	syncCtx, cancelSync := context.WithTimeout(cacheCtx, 30*time.Second)
-	if !k8sCache.WaitForCacheSync(syncCtx) {
-		cancelSync()
-		log.Fatalf("timed out waiting for PreviewEnvironment watch cache sync")
-	}
+	synced := k8sCache.WaitForCacheSync(syncCtx)
 	cancelSync()
+	if !synced {
+		return fmt.Errorf("timed out waiting for PreviewEnvironment watch cache sync")
+	}
 
 	k8sClient, err := client.New(cfg, client.Options{
 		Scheme: scheme,
 		Cache:  &client.CacheOptions{Reader: k8sCache},
 	})
 	if err != nil {
-		log.Fatalf("create kubernetes client: %v", err)
+		return fmt.Errorf("create kubernetes client: %w", err)
 	}
 
 	handler, err := proxy.NewHandler(k8sClient, proxy.Config{
@@ -96,30 +104,51 @@ func main() {
 		AuthForwardURL:  authForwardURL,
 	})
 	if err != nil {
-		log.Fatalf("initialize klados-proxy: %v", err)
+		return fmt.Errorf("initialize klados-proxy: %w", err)
 	}
 	if authBearerToken == "" && authBasic == "" && authForwardURL == "" {
 		log.Printf("WARNING: klados-proxy started without built-in authentication (--auth-bearer-token, --auth-basic, or --auth-forward-url); ensure an upstream SSO/AuthPolicy protects *.%s", proxyBaseDomain)
 	}
 
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", listenAddr, err)
+	}
+
 	srv := &http.Server{
-		Addr:              listenAddr,
 		Handler:           handler,
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
+	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("starting klados-proxy %s on %s (*.%s -> %s host=%s)", version.String(), listenAddr, proxyBaseDomain, upstreamURL, upstreamHost)
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("klados-proxy listen error: %v", err)
+		log.Printf("starting klados-proxy %s on %s (*.%s -> %s host=%s)", version.String(), ln.Addr().String(), proxyBaseDomain, upstreamURL, upstreamHost)
+		if serveErr := srv.Serve(ln); serveErr != nil && serveErr != http.ErrServerClosed {
+			errCh <- serveErr
+			return
 		}
+		errCh <- nil
 	}()
 
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	<-sigCh
+	select {
+	case <-ctx.Done():
+		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+		cancelCache()
+		<-cacheErrCh
+		return <-errCh
+	case serveErr := <-errCh:
+		cancelCache()
+		<-cacheErrCh
+		return serveErr
+	}
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	_ = srv.Shutdown(ctx)
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Args[1:], ctrl.GetConfig); err != nil {
+		log.Fatalf("%v", err)
+	}
 }

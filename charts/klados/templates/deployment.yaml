@@ -46,6 +46,9 @@ spec:
             {{- if .Values.policy.allowCrossNamespace }}
             - --allow-cross-namespace=true
             {{- end }}
+            {{- if .Values.policy.blockCallerSecretRefs }}
+            - --block-caller-secret-refs=true
+            {{- end }}
             {{- if gt (int .Values.policy.maxPreviewsPerNamespace) 0 }}
             - --max-previews-per-namespace={{ .Values.policy.maxPreviewsPerNamespace }}
             {{- end }}

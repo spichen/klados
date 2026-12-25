@@ -74,6 +74,31 @@ resolve_install_dir() {
   fi
 }
 
+verify_checksum() {
+  ARCHIVE_PATH="$1"
+  ARCHIVE_NAME="$2"
+  CHECKSUMS_URL="$3"
+
+  if ! curl -fsSL "$CHECKSUMS_URL" -o "${TMP_DIR}/checksums.txt" 2>/dev/null; then
+    err "Could not download checksums from ${CHECKSUMS_URL}; refusing to install unverified binary"
+  fi
+  EXPECTED="$(awk -v f="$ARCHIVE_NAME" '$2 == f || $2 == ("*" f) { print $1; exit }' "${TMP_DIR}/checksums.txt")"
+  [ -n "$EXPECTED" ] || err "Checksum for ${ARCHIVE_NAME} not found in checksums.txt"
+
+  if command -v sha256sum >/dev/null 2>&1; then
+    ACTUAL="$(sha256sum "$ARCHIVE_PATH" | awk '{ print $1 }')"
+  elif command -v shasum >/dev/null 2>&1; then
+    ACTUAL="$(shasum -a 256 "$ARCHIVE_PATH" | awk '{ print $1 }')"
+  else
+    err "Neither sha256sum nor shasum is installed; cannot verify archive checksum"
+  fi
+
+  if [ "$ACTUAL" != "$EXPECTED" ]; then
+    err "SHA-256 checksum mismatch for ${ARCHIVE_NAME} (expected ${EXPECTED}, got ${ACTUAL})"
+  fi
+  log "Verified SHA-256 checksum for ${ARCHIVE_NAME}"
+}
+
 install_cli() {
   detect_platform
   resolve_install_dir
@@ -81,23 +106,27 @@ install_cli() {
   TMP_DIR="$(mktemp -d)"
   trap 'rm -rf "$TMP_DIR"' EXIT
 
+  ARCHIVE_NAME="klados_${OS}_${ARCH}.tar.gz"
   if [ "$VERSION" = "latest" ]; then
-    DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/klados_${OS}_${ARCH}.tar.gz"
+    RELEASE_BASE="https://github.com/${REPO}/releases/latest/download"
   else
-    DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${VERSION}/klados_${OS}_${ARCH}.tar.gz"
+    RELEASE_BASE="https://github.com/${REPO}/releases/download/${VERSION}"
   fi
+  DOWNLOAD_URL="${RELEASE_BASE}/${ARCHIVE_NAME}"
+  CHECKSUMS_URL="${RELEASE_BASE}/checksums.txt"
 
   log "Downloading klados (${OS}/${ARCH}, ${VERSION})..."
-  if curl -fsSL "$DOWNLOAD_URL" -o "${TMP_DIR}/klados.tar.gz" 2>/dev/null; then
-    tar -xzf "${TMP_DIR}/klados.tar.gz" -C "$TMP_DIR"
+  if curl -fsSL "$DOWNLOAD_URL" -o "${TMP_DIR}/${ARCHIVE_NAME}" 2>/dev/null; then
+    verify_checksum "${TMP_DIR}/${ARCHIVE_NAME}" "$ARCHIVE_NAME" "$CHECKSUMS_URL"
+    tar -xzf "${TMP_DIR}/${ARCHIVE_NAME}" -C "$TMP_DIR"
     install -m 0755 "${TMP_DIR}/klados" "${INSTALL_DIR}/klados"
     log "Installed klados to ${INSTALL_DIR}/klados"
-  elif command -v go >/dev/null 2>&1; then
+  elif [ "$VERSION" = "latest" ] && command -v go >/dev/null 2>&1; then
     warn "No prebuilt release archive found at ${DOWNLOAD_URL}; building from source with Go..."
     GOBIN="$INSTALL_DIR" go install "github.com/${REPO}/cmd/klados@latest"
     log "Built and installed klados to ${INSTALL_DIR}/klados"
   else
-    err "Could not download ${DOWNLOAD_URL} and 'go' is not installed. See https://klados.io/docs.html"
+    err "Could not download ${DOWNLOAD_URL}. Verify the version tag or see https://klados.io/docs.html"
   fi
 
   case ":${PATH}:" in

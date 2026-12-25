@@ -57,3 +57,6 @@ spec:
                 blockCustomVolumeOverrides:
                   type: boolean
                   default: false
+                blockCallerSecretRefs:
+                  type: boolean
+                  default: false

@@ -15,6 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
@@ -121,9 +122,14 @@ func newLogsCmd(gf *globalFlags) *cobra.Command {
 			svcs := p.EffectiveServices()
 			targetService := service
 			containerName := container
-			if targetService == "" && len(svcs) > 0 {
-				targetService = svcs[0].TargetService
-				if containerName == "" {
+			if targetService == "" {
+				// Prefer ServiceProfile-expanded Status.Services when available so profile-mapped workloads are found.
+				if len(p.Status.Services) > 0 {
+					targetService = p.Status.Services[0].TargetService
+				} else if len(svcs) > 0 {
+					targetService = svcs[0].TargetService
+				}
+				if containerName == "" && len(svcs) > 0 {
 					containerName = svcs[0].ContainerName
 				}
 			} else if containerName == "" {
@@ -177,10 +183,15 @@ func newLogsCmd(gf *globalFlags) *cobra.Command {
 				}
 				if allPods {
 					scanner := bufio.NewScanner(stream)
+					scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 					for scanner.Scan() {
 						fmt.Fprintf(cmd.OutOrStdout(), "[%s] %s\n", pod.Name, scanner.Text())
 					}
+					scanErr := scanner.Err()
 					_ = stream.Close()
+					if scanErr != nil {
+						fmt.Fprintf(cmd.ErrOrStderr(), "[%s] error reading logs: %v\n", pod.Name, scanErr)
+					}
 				} else {
 					_, copyErr := io.Copy(cmd.OutOrStdout(), stream)
 					_ = stream.Close()
@@ -220,19 +231,26 @@ func newRenewCmd(gf *globalFlags) *cobra.Command {
 				return err
 			}
 			key := types.NamespacedName{Namespace: gf.namespace, Name: name}
-			p := &previewv1alpha1.PreviewEnvironment{}
-			if err := c.Get(cmd.Context(), key, p); err != nil {
-				return err
-			}
-			if p.Annotations == nil {
-				p.Annotations = map[string]string{}
-			}
 			nowStr := time.Now().UTC().Format(time.RFC3339)
-			p.Annotations["klados.io/renewed-at"] = nowStr
-			if newTTL != "" {
-				p.Spec.TTL = newTTL
-			}
-			if err := c.Update(cmd.Context(), p); err != nil {
+			var effectiveTTL string
+			if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				p := &previewv1alpha1.PreviewEnvironment{}
+				if getErr := c.Get(cmd.Context(), key, p); getErr != nil {
+					return getErr
+				}
+				if p.Annotations == nil {
+					p.Annotations = map[string]string{}
+				}
+				p.Annotations["klados.io/renewed-at"] = nowStr
+				if newTTL != "" {
+					p.Spec.TTL = newTTL
+				}
+				if updErr := c.Update(cmd.Context(), p); updErr != nil {
+					return updErr
+				}
+				effectiveTTL = p.EffectiveTTL()
+				return nil
+			}); err != nil {
 				return fmt.Errorf("renew PreviewEnvironment: %w", err)
 			}
 			if gf.asJSON {
@@ -242,10 +260,10 @@ func newRenewCmd(gf *globalFlags) *cobra.Command {
 					"name":      name,
 					"namespace": gf.namespace,
 					"renewedAt": nowStr,
-					"ttl":       p.EffectiveTTL(),
+					"ttl":       effectiveTTL,
 				})
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Renewed PreviewEnvironment %s/%s (ttl=%s from %s)\n", gf.namespace, name, p.EffectiveTTL(), nowStr)
+			fmt.Fprintf(cmd.OutOrStdout(), "Renewed PreviewEnvironment %s/%s (ttl=%s from %s)\n", gf.namespace, name, effectiveTTL, nowStr)
 			return nil
 		},
 	}
@@ -272,6 +290,14 @@ func newDownCmd(gf *globalFlags) *cobra.Command {
 			p := &previewv1alpha1.PreviewEnvironment{}
 			if err := c.Get(cmd.Context(), key, p); err != nil {
 				if apierrors.IsNotFound(err) {
+					if gf.asJSON {
+						enc := json.NewEncoder(cmd.OutOrStdout())
+						return enc.Encode(map[string]string{
+							"name":      name,
+							"namespace": gf.namespace,
+							"status":    "already_deleted",
+						})
+					}
 					fmt.Fprintf(cmd.OutOrStdout(), "PreviewEnvironment %s/%s already deleted\n", gf.namespace, name)
 					return nil
 				}

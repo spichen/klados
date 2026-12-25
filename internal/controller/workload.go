@@ -117,13 +117,18 @@ func setOwnerRefIfSameNamespace(preview *previewv1alpha1.PreviewEnvironment, obj
 	_ = controllerutil.SetControllerReference(preview, obj, scheme)
 }
 
+var invalidResourceNameChars = regexp.MustCompile(`[^a-z0-9-]+`)
+
 func safeResourceName(parts ...string) string {
-	name := strings.Join(parts, "-")
-	name = strings.ToLower(name)
+	raw := strings.ToLower(strings.Join(parts, "-"))
+	name := strings.Trim(invalidResourceNameChars.ReplaceAllString(raw, "-"), "-")
+	if name == "" {
+		name = "res"
+	}
 	if len(name) <= 63 {
 		return name
 	}
-	h := sha256.Sum256([]byte(name))
+	h := sha256.Sum256([]byte(raw))
 	suffix := hex.EncodeToString(h[:4])
 	return strings.TrimRight(name[:54], "-") + "-" + suffix
 }
@@ -619,7 +624,8 @@ func reconcileStatefulSet(
 			VolumeClaimTemplates: vcts,
 			PersistentVolumeClaimRetentionPolicy: &appsv1.StatefulSetPersistentVolumeClaimRetentionPolicy{
 				WhenDeleted: appsv1.DeletePersistentVolumeClaimRetentionPolicyType,
-				WhenScaled:  appsv1.DeletePersistentVolumeClaimRetentionPolicyType,
+				// Retain on scale-to-0 so idleSleepAfter does not wipe StatefulSet PVCs; WhenDeleted cleans up on teardown.
+				WhenScaled: appsv1.RetainPersistentVolumeClaimRetentionPolicyType,
 			},
 		},
 	}
@@ -805,19 +811,33 @@ func reconcileNetworkPolicies(
 		}
 
 		// Case 2: Policy's Ingress.From or Egress.To PodSelector allows the baseline workload as a peer.
+		nsMatchesBaseline := func(nsSel *metav1.LabelSelector) bool {
+			if nsSel == nil {
+				return true
+			}
+			sel, err := metav1.LabelSelectorAsSelector(nsSel)
+			if err != nil {
+				return false
+			}
+			return sel.Empty() || sel.Matches(labels.Set{"kubernetes.io/metadata.name": ns})
+		}
+
 		var matchedIngress []networkingv1.NetworkPolicyIngressRule
 		for _, ing := range np.Spec.Ingress {
 			var matchingPorts []networkingv1.NetworkPolicyPort
 			matchingPorts = append(matchingPorts, ing.Ports...)
 			for _, from := range ing.From {
-				if from.PodSelector == nil || from.NamespaceSelector != nil {
+				if from.PodSelector == nil || !nsMatchesBaseline(from.NamespaceSelector) {
 					continue
 				}
 				if sel, err := metav1.LabelSelectorAsSelector(from.PodSelector); err == nil && !sel.Empty() && sel.Matches(baseSet) {
 					matchedIngress = append(matchedIngress, networkingv1.NetworkPolicyIngressRule{
 						Ports: matchingPorts,
 						From: []networkingv1.NetworkPolicyPeer{
-							{PodSelector: previewSel.DeepCopy()},
+							{
+								PodSelector:       previewSel.DeepCopy(),
+								NamespaceSelector: from.NamespaceSelector.DeepCopy(),
+							},
 						},
 					})
 					break
@@ -830,14 +850,17 @@ func reconcileNetworkPolicies(
 			var matchingPorts []networkingv1.NetworkPolicyPort
 			matchingPorts = append(matchingPorts, eg.Ports...)
 			for _, to := range eg.To {
-				if to.PodSelector == nil || to.NamespaceSelector != nil {
+				if to.PodSelector == nil || !nsMatchesBaseline(to.NamespaceSelector) {
 					continue
 				}
 				if sel, err := metav1.LabelSelectorAsSelector(to.PodSelector); err == nil && !sel.Empty() && sel.Matches(baseSet) {
 					matchedEgress = append(matchedEgress, networkingv1.NetworkPolicyEgressRule{
 						Ports: matchingPorts,
 						To: []networkingv1.NetworkPolicyPeer{
-							{PodSelector: previewSel.DeepCopy()},
+							{
+								PodSelector:       previewSel.DeepCopy(),
+								NamespaceSelector: to.NamespaceSelector.DeepCopy(),
+							},
 						},
 					})
 					break
@@ -899,80 +922,85 @@ func upsertNetworkPolicy(ctx context.Context, c client.Client, scheme *runtime.S
 }
 
 // cleanupStaleWorkloads deletes any preview-labeled Deployments, StatefulSets, Services,
-// ConfigMaps, PVCs, and NetworkPolicies that are no longer in the desired set (L1).
+// ConfigMaps, PVCs, and NetworkPolicies that are no longer in the desired set.
 func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName string, artifacts *workloadReconcileArtifacts) error {
 	matchLabels := client.MatchingLabels(previewEnvLabels(previewName))
 
 	deploys := &appsv1.DeploymentList{}
-	if err := c.List(ctx, deploys, client.InNamespace(ns), matchLabels); err == nil {
-		for i := range deploys.Items {
-			d := &deploys.Items[i]
-			if d.Labels["klados.io/component"] == "redis" || d.Labels["klados.io/component"] == "postgres-ephemeral" {
-				continue
-			}
-			if _, keep := artifacts.Deployments[d.Name]; !keep {
-				if err := c.Delete(ctx, d); err != nil && !apierrors.IsNotFound(err) {
-					return err
-				}
+	if err := c.List(ctx, deploys, client.InNamespace(ns), matchLabels); err != nil {
+		return fmt.Errorf("list preview Deployments: %w", err)
+	}
+	for i := range deploys.Items {
+		d := &deploys.Items[i]
+		if d.Labels["klados.io/component"] == "redis" || d.Labels["klados.io/component"] == "postgres-ephemeral" {
+			continue
+		}
+		if _, keep := artifacts.Deployments[d.Name]; !keep {
+			if err := c.Delete(ctx, d); err != nil && !apierrors.IsNotFound(err) {
+				return err
 			}
 		}
 	}
 
 	stss := &appsv1.StatefulSetList{}
-	if err := c.List(ctx, stss, client.InNamespace(ns), matchLabels); err == nil {
-		for i := range stss.Items {
-			s := &stss.Items[i]
-			if _, keep := artifacts.StatefulSets[s.Name]; !keep {
-				if err := c.Delete(ctx, s); err != nil && !apierrors.IsNotFound(err) {
-					return err
-				}
+	if err := c.List(ctx, stss, client.InNamespace(ns), matchLabels); err != nil {
+		return fmt.Errorf("list preview StatefulSets: %w", err)
+	}
+	for i := range stss.Items {
+		s := &stss.Items[i]
+		if _, keep := artifacts.StatefulSets[s.Name]; !keep {
+			if err := c.Delete(ctx, s); err != nil && !apierrors.IsNotFound(err) {
+				return err
 			}
 		}
 	}
 
 	svcs := &corev1.ServiceList{}
-	if err := c.List(ctx, svcs, client.InNamespace(ns), matchLabels); err == nil {
-		for i := range svcs.Items {
-			s := &svcs.Items[i]
-			if s.Labels["klados.io/component"] == "redis" || s.Labels["klados.io/component"] == "postgres-ephemeral" {
-				continue
-			}
-			if _, keep := artifacts.Services[s.Name]; !keep {
-				if err := c.Delete(ctx, s); err != nil && !apierrors.IsNotFound(err) {
-					return err
-				}
+	if err := c.List(ctx, svcs, client.InNamespace(ns), matchLabels); err != nil {
+		return fmt.Errorf("list preview Services: %w", err)
+	}
+	for i := range svcs.Items {
+		s := &svcs.Items[i]
+		if s.Labels["klados.io/component"] == "redis" || s.Labels["klados.io/component"] == "postgres-ephemeral" {
+			continue
+		}
+		if _, keep := artifacts.Services[s.Name]; !keep {
+			if err := c.Delete(ctx, s); err != nil && !apierrors.IsNotFound(err) {
+				return err
 			}
 		}
 	}
 
 	cms := &corev1.ConfigMapList{}
-	if err := c.List(ctx, cms, client.InNamespace(ns), matchLabels); err == nil {
-		for i := range cms.Items {
-			cm := &cms.Items[i]
-			if _, keep := artifacts.ConfigMaps[cm.Name]; !keep {
-				if err := c.Delete(ctx, cm); err != nil && !apierrors.IsNotFound(err) {
-					return err
-				}
+	if err := c.List(ctx, cms, client.InNamespace(ns), matchLabels); err != nil {
+		return fmt.Errorf("list preview ConfigMaps: %w", err)
+	}
+	for i := range cms.Items {
+		cm := &cms.Items[i]
+		if _, keep := artifacts.ConfigMaps[cm.Name]; !keep {
+			if err := c.Delete(ctx, cm); err != nil && !apierrors.IsNotFound(err) {
+				return err
 			}
 		}
 	}
 
 	pvcs := &corev1.PersistentVolumeClaimList{}
-	if err := c.List(ctx, pvcs, client.InNamespace(ns), matchLabels); err == nil {
-		for i := range pvcs.Items {
-			pvc := &pvcs.Items[i]
-			// Keep live PVCs created by active preview StatefulSet VolumeClaimTemplates.
-			if pvc.Labels["klados.io/component"] == "statefulset-pvc" {
-				if svcName := pvc.Labels["klados.io/service"]; svcName != "" {
-					if _, activeSts := artifacts.StatefulSets[svcName+"-"+previewName]; activeSts {
-						continue
-					}
+	if err := c.List(ctx, pvcs, client.InNamespace(ns), matchLabels); err != nil {
+		return fmt.Errorf("list preview PVCs: %w", err)
+	}
+	for i := range pvcs.Items {
+		pvc := &pvcs.Items[i]
+		// Keep live PVCs created by active preview StatefulSet VolumeClaimTemplates.
+		if pvc.Labels["klados.io/component"] == "statefulset-pvc" {
+			if svcName := pvc.Labels["klados.io/service"]; svcName != "" {
+				if _, activeSts := artifacts.StatefulSets[svcName+"-"+previewName]; activeSts {
+					continue
 				}
 			}
-			if _, keep := artifacts.PVCs[pvc.Name]; !keep {
-				if err := c.Delete(ctx, pvc); err != nil && !apierrors.IsNotFound(err) {
-					return err
-				}
+		}
+		if _, keep := artifacts.PVCs[pvc.Name]; !keep {
+			if err := c.Delete(ctx, pvc); err != nil && !apierrors.IsNotFound(err) {
+				return err
 			}
 		}
 	}
@@ -990,6 +1018,8 @@ func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName
 				}
 			}
 		}
+	} else if !apierrors.IsForbidden(err) && !apierrors.IsNotFound(err) && !runtime.IsNotRegisteredError(err) {
+		return fmt.Errorf("list preview NetworkPolicies: %w", err)
 	}
 
 	return nil
@@ -1003,54 +1033,59 @@ func cleanupWorkloads(ctx context.Context, c client.Client, preview *previewv1al
 	matchLabels := client.MatchingLabels(previewEnvLabels(preview.Name))
 
 	deploys := &appsv1.DeploymentList{}
-	if err := c.List(ctx, deploys, client.InNamespace(ns), matchLabels); err == nil {
-		for i := range deploys.Items {
-			if deploys.Items[i].Labels["klados.io/component"] == "redis" || deploys.Items[i].Labels["klados.io/component"] == "postgres-ephemeral" {
-				continue
-			}
-			if delErr := c.Delete(ctx, &deploys.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
-				return delErr
-			}
+	if err := c.List(ctx, deploys, client.InNamespace(ns), matchLabels); err != nil {
+		return fmt.Errorf("list preview Deployments for teardown: %w", err)
+	}
+	for i := range deploys.Items {
+		if deploys.Items[i].Labels["klados.io/component"] == "redis" || deploys.Items[i].Labels["klados.io/component"] == "postgres-ephemeral" {
+			continue
+		}
+		if delErr := c.Delete(ctx, &deploys.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
+			return delErr
 		}
 	}
 
 	stss := &appsv1.StatefulSetList{}
-	if err := c.List(ctx, stss, client.InNamespace(ns), matchLabels); err == nil {
-		for i := range stss.Items {
-			if delErr := c.Delete(ctx, &stss.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
-				return delErr
-			}
+	if err := c.List(ctx, stss, client.InNamespace(ns), matchLabels); err != nil {
+		return fmt.Errorf("list preview StatefulSets for teardown: %w", err)
+	}
+	for i := range stss.Items {
+		if delErr := c.Delete(ctx, &stss.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
+			return delErr
 		}
 	}
 
 	svcs := &corev1.ServiceList{}
-	if err := c.List(ctx, svcs, client.InNamespace(ns), matchLabels); err == nil {
-		for i := range svcs.Items {
-			if svcs.Items[i].Labels["klados.io/component"] == "redis" || svcs.Items[i].Labels["klados.io/component"] == "postgres-ephemeral" {
-				continue
-			}
-			if delErr := c.Delete(ctx, &svcs.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
-				return delErr
-			}
+	if err := c.List(ctx, svcs, client.InNamespace(ns), matchLabels); err != nil {
+		return fmt.Errorf("list preview Services for teardown: %w", err)
+	}
+	for i := range svcs.Items {
+		if svcs.Items[i].Labels["klados.io/component"] == "redis" || svcs.Items[i].Labels["klados.io/component"] == "postgres-ephemeral" {
+			continue
+		}
+		if delErr := c.Delete(ctx, &svcs.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
+			return delErr
 		}
 	}
 
 	cms := &corev1.ConfigMapList{}
-	if err := c.List(ctx, cms, client.InNamespace(ns), matchLabels); err == nil {
-		for i := range cms.Items {
-			if delErr := c.Delete(ctx, &cms.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
-				return delErr
-			}
+	if err := c.List(ctx, cms, client.InNamespace(ns), matchLabels); err != nil {
+		return fmt.Errorf("list preview ConfigMaps for teardown: %w", err)
+	}
+	for i := range cms.Items {
+		if delErr := c.Delete(ctx, &cms.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
+			return delErr
 		}
 	}
 
 	if deletePersistent {
 		pvcs := &corev1.PersistentVolumeClaimList{}
-		if err := c.List(ctx, pvcs, client.InNamespace(ns), matchLabels); err == nil {
-			for i := range pvcs.Items {
-				if delErr := c.Delete(ctx, &pvcs.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
-					return delErr
-				}
+		if err := c.List(ctx, pvcs, client.InNamespace(ns), matchLabels); err != nil {
+			return fmt.Errorf("list preview PVCs for teardown: %w", err)
+		}
+		for i := range pvcs.Items {
+			if delErr := c.Delete(ctx, &pvcs.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {
+				return delErr
 			}
 		}
 	}
@@ -1065,16 +1100,21 @@ func cleanupWorkloads(ctx context.Context, c client.Client, preview *previewv1al
 				return delErr
 			}
 		}
+	} else if !apierrors.IsForbidden(err) && !apierrors.IsNotFound(err) && !runtime.IsNotRegisteredError(err) {
+		return fmt.Errorf("list preview NetworkPolicies for teardown: %w", err)
 	}
 
 	if deletePersistent {
 		existingSec := &corev1.Secret{}
-		if getErr := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: preview.SecretName()}, existingSec); getErr == nil {
+		getErr := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: preview.SecretName()}, existingSec)
+		if getErr == nil {
 			if assertOwnedByPreview("Secret", existingSec, preview.Name) == nil {
 				if err := c.Delete(ctx, existingSec); err != nil && !apierrors.IsNotFound(err) {
 					return err
 				}
 			}
+		} else if !apierrors.IsNotFound(getErr) {
+			return fmt.Errorf("get preview Secret for teardown: %w", getErr)
 		}
 	}
 	return nil
@@ -1646,9 +1686,16 @@ func rewriteStringServiceURLs(input, ns string, swappedSvcHosts map[string]strin
 		prevSvc := swappedSvcHosts[baseSvc]
 		quoted := regexp.QuoteMeta(baseSvc)
 		reFQDN := regexp.MustCompile(`(^|[/:@\s"'=])` + quoted + `(\.` + regexp.QuoteMeta(ns) + `\.svc(?:\.cluster\.local)?)(:|/|$|\?|\s|"|')`)
-		v = reFQDN.ReplaceAllString(v, "${1}"+prevSvc+"${2}${3}")
 		reURL := regexp.MustCompile(`(://)` + quoted + `(:|/|$|\?|\s|"|')`)
-		v = reURL.ReplaceAllString(v, "${1}"+prevSvc+"${2}")
+		// Run up to 2 passes so adjacent occurrences sharing a single delimiter (e.g. "api.ns.svc api.ns.svc") are all rewritten.
+		for pass := 0; pass < 2; pass++ {
+			next := reFQDN.ReplaceAllString(v, "${1}"+prevSvc+"${2}${3}")
+			next = reURL.ReplaceAllString(next, "${1}"+prevSvc+"${2}")
+			if next == v {
+				break
+			}
+			v = next
+		}
 	}
 	return v
 }

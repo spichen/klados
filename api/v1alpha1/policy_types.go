@@ -48,6 +48,12 @@ type KladosPolicySpec struct {
 	// directly (only overrides declared in ServiceProfiles are permitted).
 	// +optional
 	BlockCustomVolumeOverrides bool `json:"blockCustomVolumeOverrides,omitempty"`
+
+	// BlockCallerSecretRefs prevents PreviewEnvironment callers from referencing arbitrary Kubernetes Secrets
+	// via envOverrides[].valueFrom.secretKeyRef, volumeOverrides (mode=secret), hooks[].envFrom, or redis.authSecretRef
+	// (only Secret references declared in platform-owned ServiceProfiles are permitted).
+	// +optional
+	BlockCallerSecretRefs bool `json:"blockCallerSecretRefs,omitempty"`
 }
 
 // KladosPolicy is a namespaced governance policy enforced on PreviewEnvironments in the same namespace.

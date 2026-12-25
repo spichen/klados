@@ -2,7 +2,11 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -19,9 +23,20 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
+	"github.com/spichen/klados/internal/poddefaults"
 )
 
-const EphemeralPostgresComponent = "postgres-ephemeral"
+const (
+	EphemeralPostgresComponent = "postgres-ephemeral"
+	annotationTemplateHash     = "klados.io/template-hash"
+	annotationPGInitPodKey     = "klados.io/pg-init-pod-key"
+)
+
+func computePodTemplateHash(tpl corev1.PodTemplateSpec) string {
+	b, _ := json.Marshal(tpl)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:16])
+}
 
 // Static POSIX shell script for ephemeral-schema initialization.
 // Uses an atomic staging database ("<db>__init") renamed to "<db>" ONLY after schema/data
@@ -72,7 +87,8 @@ WHERE schemaname NOT LIKE 'pg_%' AND schemaname <> 'information_schema'
   );
 EOSQL
   )
-  for tbl in $MIG_LIST; do
+  printf '%s\n' "$MIG_LIST" | while IFS= read -r tbl; do
+    [ -n "$tbl" ] || continue
     PGPASSWORD="${SRC_PGPASSWORD:-}" pg_dump -h "$SRC_PGHOST" -U "$SRC_PGUSER" -d "$KLADOS_DB_NAME" \
       --data-only --no-owner --no-privileges -t "$tbl" -f /tmp/mig.sql
     psql -h "$PGHOST" -U "$PGUSER" -d "$INIT_DB" -v ON_ERROR_STOP=1 -f /tmp/mig.sql
@@ -250,20 +266,25 @@ func (p *EphemeralSchemaProvisioner) ensureEphemeralServer(
 		},
 	}
 	opts.PodDefaults.Apply(&podSpec)
+	poddefaults.ApplyHelperSecurityDefaults(&podSpec)
+
+	template := corev1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{Labels: managedLabels},
+		Spec:       podSpec,
+	}
+	tplHash := computePodTemplateHash(template)
 
 	desiredDeploy := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: ns,
-			Labels:    managedLabels,
+			Name:        name,
+			Namespace:   ns,
+			Labels:      managedLabels,
+			Annotations: map[string]string{annotationTemplateHash: tplHash},
 		},
 		Spec: appsv1.DeploymentSpec{
 			Replicas: &replicas,
 			Selector: &metav1.LabelSelector{MatchLabels: selectorLabels},
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: managedLabels},
-				Spec:       podSpec,
-			},
+			Template: template,
 		},
 	}
 	setOwnerRefIfSameNamespace(preview, desiredDeploy, opts.Scheme)
@@ -282,14 +303,39 @@ func (p *EphemeralSchemaProvisioner) ensureEphemeralServer(
 		if ownerErr := assertOwnedByPreview("Deployment", existing, preview.Name); ownerErr != nil {
 			return ownerErr
 		}
+
+		prevHash := ""
+		if existing.Annotations != nil {
+			prevHash = existing.Annotations[annotationTemplateHash]
+		}
+		templateChanged := prevHash != tplHash
+		replicasChanged := existing.Spec.Replicas == nil || *existing.Spec.Replicas != replicas
+		if !templateChanged && !replicasChanged {
+			if existing.Generation > 0 && existing.Status.ObservedGeneration > 0 &&
+				(existing.Status.ObservedGeneration < existing.Generation || existing.Status.UpdatedReplicas < 1) {
+				deployReady = false
+			} else {
+				deployReady = existing.Status.AvailableReplicas >= 1 || existing.Status.ReadyReplicas >= 1
+			}
+			return nil
+		}
+
 		existing.Labels = managedLabels
+		if existing.Annotations == nil {
+			existing.Annotations = map[string]string{}
+		}
+		existing.Annotations[annotationTemplateHash] = tplHash
 		existing.Spec.Replicas = &replicas
-		existing.Spec.Template = desiredDeploy.Spec.Template
+		existing.Spec.Template = template
 		setOwnerRefIfSameNamespace(preview, existing, opts.Scheme)
 		if updateErr := c.Update(ctx, existing); updateErr != nil {
 			return updateErr
 		}
-		deployReady = existing.Status.AvailableReplicas >= 1 || existing.Status.ReadyReplicas >= 1
+		if prevHash == "" && existing.Status.ObservedGeneration == existing.Generation {
+			deployReady = existing.Status.AvailableReplicas >= 1 || existing.Status.ReadyReplicas >= 1
+		} else {
+			deployReady = false
+		}
 		return nil
 	}); err != nil {
 		return false, "", "", fmt.Errorf("reconcile ephemeral postgres deployment %s: %w", name, err)
@@ -429,10 +475,11 @@ func (p *EphemeralSchemaProvisioner) ProvisionDatabase(
 	}
 
 	// If this DB was already initialized and recorded Ready in Status.PostgresDatabases, and the
-	// ephemeral Postgres pod has not restarted (emptyDir intact), avoid re-creating the init Job
-	// after Kubernetes ttlSecondsAfterFinished garbage-collects it.
-	if isDatabaseAlreadyReady(preview, previewv1alpha1.PostgresModeEphemeralSchema, db.ClusterRef, dbName) &&
-		!ephemeralServerRestarted(ctx, c, ns, preview.Name) {
+	// ephemeral Postgres pod has not restarted since that init completed (emptyDir intact), avoid
+	// re-creating the init Job after Kubernetes ttlSecondsAfterFinished garbage-collects it.
+	currentPodKey, _ := ephemeralServerPodKey(ctx, c, ns, preview.Name)
+	restarted := ephemeralServerRestarted(ctx, c, ns, preview.Name)
+	if isDatabaseAlreadyReady(preview, previewv1alpha1.PostgresModeEphemeralSchema, db.ClusterRef, dbName) && !restarted {
 		connURL, envs := buildConnectionEnvVars(db, "klados", adminPass, targetHost, 5432, dbName)
 		return Result{
 			Ready:         true,
@@ -453,6 +500,13 @@ func (p *EphemeralSchemaProvisioner) ProvisionDatabase(
 	jobName := ephemeralPGInitJobName(preview.Name, db.Name, multiDB)
 	existing := &batchv1.Job{}
 	err = c.Get(ctx, types.NamespacedName{Namespace: ns, Name: jobName}, existing)
+	if err == nil && restarted && existing.Status.Succeeded > 0 && currentPodKey != "" &&
+		(existing.Annotations == nil || existing.Annotations[annotationPGInitPodKey] != currentPodKey) {
+		// Pod restarted while an older succeeded init Job still exists before TTL GC; delete it so init re-runs.
+		bg := metav1.DeletePropagationBackground
+		_ = c.Delete(ctx, existing, &client.DeleteOptions{PropagationPolicy: &bg})
+		err = apierrors.NewNotFound(batchv1.Resource("jobs"), jobName)
+	}
 	if apierrors.IsNotFound(err) {
 		extraEnv := []corev1.EnvVar{
 			{Name: "KLADOS_DB_NAME", Value: dbName},
@@ -489,6 +543,12 @@ func (p *EphemeralSchemaProvisioner) ProvisionDatabase(
 
 		reflinkHelper := &ReflinkProvisioner{}
 		job := reflinkHelper.buildSQLJob(ns, jobName, preview, targetHost, "klados", ephemeralPGAuthSecretName(preview.Name), ephemeralInitScript, extraEnv, opts)
+		if currentPodKey != "" {
+			if job.Annotations == nil {
+				job.Annotations = map[string]string{}
+			}
+			job.Annotations[annotationPGInitPodKey] = currentPodKey
+		}
 		if createErr := c.Create(ctx, job); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
 			return Result{}, fmt.Errorf("create ephemeral postgres init job %s: %w", jobName, createErr)
 		}
@@ -509,6 +569,7 @@ func (p *EphemeralSchemaProvisioner) ProvisionDatabase(
 	}
 
 	if existing.Status.Succeeded > 0 {
+		recordEphemeralServerPodKey(ctx, c, ns, preview.Name)
 		connURL, envs := buildConnectionEnvVars(db, "klados", adminPass, targetHost, 5432, dbName)
 		return Result{
 			Ready:         true,
@@ -555,19 +616,70 @@ func (p *EphemeralSchemaProvisioner) deleteInitJobOnly(
 	_ = c.Delete(ctx, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: preview.Spec.BaseNamespace, Name: ephemeralPGInitJobName(preview.Name, dbKey, multiDB)}}, &client.DeleteOptions{PropagationPolicy: &bg})
 }
 
-func ephemeralServerRestarted(ctx context.Context, c client.Client, ns, previewName string) bool {
+// ephemeralServerPodKey builds a deterministic fingerprint of the running ephemeral Postgres
+// pod(s) and their restart counts so restarts trigger exactly one re-init rather than an infinite loop.
+func ephemeralServerPodKey(ctx context.Context, c client.Client, ns, previewName string) (key string, hasRestart bool) {
 	pods := &corev1.PodList{}
 	if err := c.List(ctx, pods, client.InNamespace(ns), client.MatchingLabels(ephemeralPGSelectorLabels(previewName))); err != nil {
+		return "", false
+	}
+	if len(pods.Items) == 0 {
+		return "", false
+	}
+	parts := make([]string, 0, len(pods.Items))
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		var totalRestarts int32
+		for _, cs := range pod.Status.ContainerStatuses {
+			totalRestarts += cs.RestartCount
+		}
+		if totalRestarts > 0 {
+			hasRestart = true
+		}
+		id := string(pod.UID)
+		if id == "" {
+			id = pod.Name
+		}
+		parts = append(parts, fmt.Sprintf("%s:%d", id, totalRestarts))
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, ","), hasRestart
+}
+
+func recordEphemeralServerPodKey(ctx context.Context, c client.Client, ns, previewName string) {
+	podKey, _ := ephemeralServerPodKey(ctx, c, ns, previewName)
+	if podKey == "" {
+		return
+	}
+	dep := &appsv1.Deployment{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: ephemeralPGName(previewName)}, dep); err != nil {
+		return
+	}
+	if dep.Annotations != nil && dep.Annotations[annotationPGInitPodKey] == podKey {
+		return
+	}
+	base := dep.DeepCopy()
+	if dep.Annotations == nil {
+		dep.Annotations = map[string]string{}
+	}
+	dep.Annotations[annotationPGInitPodKey] = podKey
+	_ = c.Patch(ctx, dep, client.MergeFrom(base))
+}
+
+func ephemeralServerRestarted(ctx context.Context, c client.Client, ns, previewName string) bool {
+	podKey, hasRestart := ephemeralServerPodKey(ctx, c, ns, previewName)
+	if podKey == "" {
 		return false
 	}
-	for i := range pods.Items {
-		for _, cs := range pods.Items[i].Status.ContainerStatuses {
-			if cs.RestartCount > 0 {
-				return true
+	dep := &appsv1.Deployment{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: ephemeralPGName(previewName)}, dep); err == nil {
+		if dep.Annotations != nil {
+			if recorded := dep.Annotations[annotationPGInitPodKey]; recorded != "" {
+				return recorded != podKey
 			}
 		}
 	}
-	return false
+	return hasRestart
 }
 
 func deleteIfOwned(ctx context.Context, c client.Client, obj client.Object, kind, previewName string) error {

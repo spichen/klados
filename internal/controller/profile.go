@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -76,7 +77,8 @@ func resolvePreviewWithProfiles(
 		profile := &previewv1alpha1.ServiceProfile{}
 		err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: profileName}, profile)
 		if err != nil {
-			if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) || runtime.IsNotRegisteredError(err) {
+			// Fail CLOSED on RBAC (IsForbidden); only tolerate NotFound or unregistered CRD.
+			if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) || runtime.IsNotRegisteredError(err) {
 				if callerSvc.ProfileRef != "" && apierrors.IsNotFound(err) {
 					return nil, "ProfileNotFound", fmt.Errorf("ServiceProfile %s/%s not found", ns, callerSvc.ProfileRef)
 				}
@@ -133,7 +135,7 @@ func resolvePreviewWithProfiles(
 			if locked && preview.Spec.Postgres != nil && preview.Spec.Postgres.Enabled != nil && !*preview.Spec.Postgres.Enabled {
 				return nil, "ProfileOverrideLocked", fmt.Errorf("ServiceProfile %s/%s locks Postgres isolation; caller cannot set spec.postgres.enabled=false", ns, profile.Name)
 			}
-			resolved.Postgres = mergePostgresSpecs(resolved.Postgres, profile.Spec.Postgres, expandedTargetNames)
+			resolved.Postgres = mergePostgresSpecs(resolved.Postgres, profile.Spec.Postgres, expandedTargetNames, locked)
 		}
 
 		// Merge profile Redis settings (e.g. extra envVarNames like TENANT_PURGE_REDIS_URL).
@@ -141,12 +143,12 @@ func resolvePreviewWithProfiles(
 			if locked && profile.Spec.Redis.IsEnabled() && preview.Spec.Redis != nil && preview.Spec.Redis.Enabled != nil && !*preview.Spec.Redis.Enabled {
 				return nil, "ProfileOverrideLocked", fmt.Errorf("ServiceProfile %s/%s locks Redis isolation; caller cannot set spec.redis.enabled=false", ns, profile.Name)
 			}
-			resolved.Redis = mergeRedisSpecs(resolved.Redis, profile.Spec.Redis)
+			resolved.Redis = mergeRedisSpecs(resolved.Redis, profile.Spec.Redis, locked)
 		}
 
 		// Merge profile lifecycle hooks (e.g. Agent Substrate teardown).
 		if profile.Spec.Hooks != nil {
-			resolved.Hooks = mergeHooksSpecs(resolved.Hooks, profile.Spec.Hooks)
+			resolved.Hooks = mergeHooksSpecs(resolved.Hooks, profile.Spec.Hooks, locked)
 		}
 	}
 
@@ -240,13 +242,12 @@ func mergeContainerOverrides(base, override []previewv1alpha1.ContainerOverride)
 	return out
 }
 
-func mergePostgresSpecs(existing, profilePG *previewv1alpha1.PostgresSpec, targetSvcs []string) *previewv1alpha1.PostgresSpec {
+func mergePostgresSpecs(existing, profilePG *previewv1alpha1.PostgresSpec, targetSvcs []string, locked bool) *previewv1alpha1.PostgresSpec {
 	if profilePG == nil {
 		return existing
 	}
-	// If caller explicitly disabled Postgres, respect that unless profile requires it?
-	// Respect explicit enabled: false on caller.
-	if existing != nil && existing.Enabled != nil && !*existing.Enabled {
+	// Respect explicit enabled: false on caller when not locked (locked case is already rejected above).
+	if !locked && existing != nil && existing.Enabled != nil && !*existing.Enabled {
 		return existing
 	}
 	if existing == nil {
@@ -257,34 +258,57 @@ func mergePostgresSpecs(existing, profilePG *previewv1alpha1.PostgresSpec, targe
 	}
 
 	out := existing.DeepCopy()
-	// Normalize existing databases list before appending profile databases.
+	if locked {
+		enabled := true
+		out.Enabled = &enabled
+		if profilePG.Image != "" {
+			out.Image = profilePG.Image
+		}
+		if profilePG.Resources != nil {
+			out.Resources = profilePG.Resources.DeepCopy()
+		}
+	}
+
+	// Normalize existing databases list before merging profile databases.
 	existingDBs := out.EffectiveDatabases()
-	seen := make(map[string]struct{}, len(existingDBs))
-	for _, d := range existingDBs {
-		seen[d.Name+"@"+d.ClusterRef] = struct{}{}
+	idxByKey := make(map[string]int, len(existingDBs))
+	for i, d := range existingDBs {
+		idxByKey[pgDBMergeKey(d)] = i
 	}
 
 	profDBs := profilePG.EffectiveDatabases()
 	for _, pd := range profDBs {
-		key := pd.Name + "@" + pd.ClusterRef
-		if _, exists := seen[key]; exists {
-			continue
-		}
 		if len(pd.Services) == 0 {
 			pd.Services = append([]string(nil), targetSvcs...)
 		}
+		key := pgDBMergeKey(pd)
+		if idx, exists := idxByKey[key]; exists {
+			if locked {
+				// Locked profile database isolation MUST win over caller entry (prevents downgrading to mode=shared).
+				existingDBs[idx] = pd
+			}
+			continue
+		}
+		idxByKey[key] = len(existingDBs)
 		existingDBs = append(existingDBs, pd)
-		seen[key] = struct{}{}
 	}
 	out.Databases = existingDBs
 	return out
 }
 
-func mergeRedisSpecs(existing, profileRedis *previewv1alpha1.RedisSpec) *previewv1alpha1.RedisSpec {
+func pgDBMergeKey(d previewv1alpha1.PostgresDatabaseSpec) string {
+	name := d.Name
+	if name == "" {
+		name = d.TemplateDatabase
+	}
+	return name + "@" + d.ClusterRef
+}
+
+func mergeRedisSpecs(existing, profileRedis *previewv1alpha1.RedisSpec, locked bool) *previewv1alpha1.RedisSpec {
 	if profileRedis == nil {
 		return existing
 	}
-	if existing != nil && existing.Enabled != nil && !*existing.Enabled {
+	if !locked && existing != nil && existing.Enabled != nil && !*existing.Enabled {
 		return existing
 	}
 	if existing == nil {
@@ -294,12 +318,22 @@ func mergeRedisSpecs(existing, profileRedis *previewv1alpha1.RedisSpec) *preview
 		return profileRedis.DeepCopy()
 	}
 
-	out := existing.DeepCopy()
-	seen := map[string]struct{}{}
-	if out.EnvVarName != "" {
-		seen[out.EnvVarName] = struct{}{}
+	// When locked=true, profile isolation controls (Mode, Auth, NetworkPolicy, Image, ServiceRef,
+	// TLS, Resources, MaxMemory, ExtraArgs) win over caller overrides while preserving extra env names.
+	var base, extra *previewv1alpha1.RedisSpec
+	if locked && profileRedis.IsEnabled() {
+		base = profileRedis.DeepCopy()
+		extra = existing
+	} else {
+		base = existing.DeepCopy()
+		extra = profileRedis
 	}
-	for _, n := range out.EnvVarNames {
+
+	seen := map[string]struct{}{}
+	if base.EnvVarName != "" {
+		seen[base.EnvVarName] = struct{}{}
+	}
+	for _, n := range base.EnvVarNames {
 		seen[n] = struct{}{}
 	}
 	addEnv := func(name string) {
@@ -307,18 +341,18 @@ func mergeRedisSpecs(existing, profileRedis *previewv1alpha1.RedisSpec) *preview
 			return
 		}
 		if _, ok := seen[name]; !ok {
-			out.EnvVarNames = append(out.EnvVarNames, name)
+			base.EnvVarNames = append(base.EnvVarNames, name)
 			seen[name] = struct{}{}
 		}
 	}
-	addEnv(profileRedis.EnvVarName)
-	for _, n := range profileRedis.EnvVarNames {
+	addEnv(extra.EnvVarName)
+	for _, n := range extra.EnvVarNames {
 		addEnv(n)
 	}
-	return out
+	return base
 }
 
-func mergeHooksSpecs(callerHooks, profileHooks *previewv1alpha1.HooksSpec) *previewv1alpha1.HooksSpec {
+func mergeHooksSpecs(callerHooks, profileHooks *previewv1alpha1.HooksSpec, locked bool) *previewv1alpha1.HooksSpec {
 	if profileHooks == nil {
 		return callerHooks
 	}
@@ -341,8 +375,25 @@ func mergeHooksSpecs(callerHooks, profileHooks *previewv1alpha1.HooksSpec) *prev
 		return dst
 	}
 
-	// Profile preProvision runs first (or unique append), profile postTeardown always runs.
+	// Profile preProvision always runs first (and cannot be shadowed by a same-named caller hook).
 	out.PreProvision = appendUnique(append([]previewv1alpha1.HookJobSpec(nil), profileHooks.PreProvision...), out.PreProvision)
-	out.PostTeardown = appendUnique(out.PostTeardown, profileHooks.PostTeardown)
+
+	if locked {
+		// When locked, profile postTeardown hooks MUST NEVER be shadowed by a caller hook of the same name.
+		// Keep non-colliding caller teardown hooks first, followed by all profile teardown hooks.
+		profNames := make(map[string]struct{}, len(profileHooks.PostTeardown))
+		for _, h := range profileHooks.PostTeardown {
+			profNames[h.Name] = struct{}{}
+		}
+		filteredCaller := make([]previewv1alpha1.HookJobSpec, 0, len(out.PostTeardown))
+		for _, h := range out.PostTeardown {
+			if _, collides := profNames[h.Name]; !collides {
+				filteredCaller = append(filteredCaller, h)
+			}
+		}
+		out.PostTeardown = appendUnique(filteredCaller, profileHooks.PostTeardown)
+	} else {
+		out.PostTeardown = appendUnique(out.PostTeardown, profileHooks.PostTeardown)
+	}
 	return out
 }

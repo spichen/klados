@@ -1,6 +1,10 @@
 package v1alpha1
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -491,8 +495,8 @@ type RedisSpec struct {
 	// +optional
 	MaxMemory string `json:"maxMemory,omitempty"`
 
-	// MaxMemoryPolicy sets Redis --maxmemory-policy in ephemeral mode (e.g. "allkeys-lru", "noeviction").
-	// Defaults to "allkeys-lru".
+	// MaxMemoryPolicy sets Redis --maxmemory-policy in ephemeral mode (e.g. "noeviction", "allkeys-lru").
+	// Defaults to "noeviction".
 	// +optional
 	MaxMemoryPolicy string `json:"maxMemoryPolicy,omitempty"`
 
@@ -986,8 +990,17 @@ func (p *PreviewEnvironment) EffectiveServices() []ServiceOverride {
 	}
 }
 
+func truncateKubeLabelName(name string) string {
+	if len(name) <= 63 {
+		return name
+	}
+	h := sha256.Sum256([]byte(name))
+	suffix := hex.EncodeToString(h[:4])
+	return strings.TrimRight(name[:54], "-") + "-" + suffix
+}
+
 func (p *PreviewEnvironment) WorkloadNameFor(targetService string) string {
-	return targetService + "-" + p.Name
+	return truncateKubeLabelName(targetService + "-" + p.Name)
 }
 
 func (p *PreviewEnvironment) PreviewWorkloadName() string {
@@ -995,9 +1008,9 @@ func (p *PreviewEnvironment) PreviewWorkloadName() string {
 	if len(svcs) > 0 {
 		return p.WorkloadNameFor(svcs[0].TargetService)
 	}
-	return p.Spec.TargetService + "-" + p.Name
+	return truncateKubeLabelName(p.Spec.TargetService + "-" + p.Name)
 }
 
 func (p *PreviewEnvironment) SecretName() string {
-	return "prev-" + p.Name + "-secrets"
+	return truncateKubeLabelName("prev-" + p.Name + "-secrets")
 }

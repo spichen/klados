@@ -25,6 +25,8 @@ policy:
   deniedServices: []
   # Permit spec.baseNamespace != metadata.namespace (keep false unless required).
   allowCrossNamespace: false
+  # Forbid PreviewEnvironment callers from referencing arbitrary Kubernetes Secrets outside ServiceProfiles.
+  blockCallerSecretRefs: false
   # Maximum concurrent active PreviewEnvironments per namespace (0 = unlimited).
   maxPreviewsPerNamespace: 0
 

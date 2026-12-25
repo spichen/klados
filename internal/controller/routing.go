@@ -28,14 +28,20 @@ type RoutingInfo struct {
 	MeshRouteName string
 }
 
+var invalidRouteNameChars = regexp.MustCompile(`[^a-z0-9.-]+`)
+
 func safeRouteName(parts ...string) string {
-	name := strings.Join(parts, "-")
+	raw := strings.ToLower(strings.Join(parts, "-"))
+	name := strings.Trim(invalidRouteNameChars.ReplaceAllString(raw, "-"), "-.")
+	if name == "" {
+		name = "route"
+	}
 	if len(name) <= 253 {
 		return name
 	}
-	h := sha256.Sum256([]byte(name))
+	h := sha256.Sum256([]byte(raw))
 	suffix := hex.EncodeToString(h[:4])
-	return name[:244] + "-" + suffix
+	return strings.TrimRight(name[:244], "-.") + "-" + suffix
 }
 
 func headerRouteName(httpRouteRef, previewName string) string {
@@ -153,7 +159,9 @@ func buildPreviewHeaderMatch(preview *previewv1alpha1.PreviewEnvironment) (gatew
 	if preview.EffectiveUseBaggage() {
 		key := preview.EffectiveBaggageKey()
 		regex := gatewayv1.HeaderMatchRegularExpression
-		pattern := fmt.Sprintf(`(^|,\s*)%s=%s(,|;|$)`, regexp.QuoteMeta(key), regexp.QuoteMeta(val))
+		// Full-string RE2 pattern compatible with Envoy/Cilium safe_regex as well as partial matchers:
+		// matches key=val anywhere inside a comma-separated W3C baggage header without matching substrings.
+		pattern := fmt.Sprintf(`(?:^|.*,)\s*%s=%s(?:\s*[;,].*|$)`, regexp.QuoteMeta(key), regexp.QuoteMeta(val))
 		return gatewayv1.HTTPHeaderMatch{
 			Type:  &regex,
 			Name:  gatewayv1.HTTPHeaderName("baggage"),
@@ -213,18 +221,22 @@ func reconcileAllRouting(
 			info.PreviewURL = fmt.Sprintf("http://%s.%s.svc:%d", workloadName, ns, port)
 		}
 
-		// GAMMA east-west mesh routing targeting the baseline ClusterIP Service.
+		// GAMMA east-west mesh routing targeting the baseline ClusterIP Service (all ports).
 		if svc.MeshRouting {
 			if bSvc == nil {
 				return nil, fmt.Errorf("service %q has meshRouting enabled but baseline Service %s/%s was not found",
 					svc.TargetService, ns, svc.EffectiveServiceName())
 			}
-			meshName, err := reconcileMeshRoute(ctx, c, scheme, preview, svc, bSvc, previewHeaderMatch)
+			meshNames, err := reconcileMeshRoutes(ctx, c, scheme, preview, svc, bSvc, previewHeaderMatch)
 			if err != nil {
 				return nil, err
 			}
-			info.MeshRouteName = meshName
-			desiredRoutes[meshName] = struct{}{}
+			if len(meshNames) > 0 {
+				info.MeshRouteName = meshNames[0]
+				for _, mn := range meshNames {
+					desiredRoutes[mn] = struct{}{}
+				}
+			}
 		}
 
 		results[svc.TargetService] = info
@@ -263,7 +275,7 @@ func reconcileAllRouting(
 		//    with the same parentRefs & hostnames as baseRoute, copying each matching rule (with ALL filters,
 		//    paths, methods, query params, and ports) and adding the preview header/baggage match. Never mutates baseRoute!
 		if mode == previewv1alpha1.RoutingModeHeader || mode == previewv1alpha1.RoutingModeBoth || mode == previewv1alpha1.RoutingModeProxy {
-			hdrRules := buildHeaderRules(baseRoute.Spec.Rules, backendMap, previewHeaderMatch, baselineSvcs, groupSvcs)
+			hdrRules := buildHeaderRules(baseRoute.Spec.Rules, ns, backendMap, previewHeaderMatch, baselineSvcs, groupSvcs)
 			if len(hdrRules) > 0 {
 				hdrName := headerRouteName(httpRouteRef, preview.Name)
 				labels := previewEnvLabels(preview.Name)
@@ -316,7 +328,7 @@ func reconcileAllRouting(
 				prefix := effectiveUnifiedSubdomainPrefix(preview)
 				subName := unifiedSubdomainRouteName(httpRouteRef, preview.Name)
 				hostname := gatewayv1.Hostname(fmt.Sprintf("%s.%s", prefix, preview.Spec.Routing.BaseDomain))
-				subRules := buildSubdomainRules(baseRoute.Spec.Rules, backendMap, baselineSvcs, groupSvcs)
+				subRules := buildSubdomainRules(baseRoute.Spec.Rules, ns, backendMap, baselineSvcs, groupSvcs)
 
 				labels := previewEnvLabels(preview.Name)
 				labels["klados.io/route-type"] = "subdomain"
@@ -353,7 +365,7 @@ func reconcileAllRouting(
 					singleMap := map[string]string{
 						svc.EffectiveServiceName(): preview.WorkloadNameFor(svc.TargetService),
 					}
-					subRules := buildSubdomainRules(baseRoute.Spec.Rules, singleMap, baselineSvcs, []previewv1alpha1.ServiceOverride{svc})
+					subRules := buildSubdomainRules(baseRoute.Spec.Rules, ns, singleMap, baselineSvcs, []previewv1alpha1.ServiceOverride{svc})
 
 					labels := previewManagedLabels(preview.Name, svc.TargetService)
 					labels["klados.io/route-type"] = "subdomain"
@@ -393,10 +405,14 @@ func reconcileAllRouting(
 	}
 
 	// Mount any ExtraHTTPRouteRefs onto the preview subdomain hostname so unswapped services
-	// (e.g. staging core's /api route on a web-only preview subdomain) remain reachable (R8).
+	// (e.g. staging core's /api route on a web-only preview subdomain) remain reachable.
 	if (mode == previewv1alpha1.RoutingModeSubdomain || mode == previewv1alpha1.RoutingModeBoth) &&
 		preview.Spec.Routing != nil && preview.Spec.Routing.BaseDomain != "" && len(preview.Spec.Routing.ExtraHTTPRouteRefs) > 0 {
 		prefix := effectiveUnifiedSubdomainPrefix(preview)
+		if len(services) == 1 && services[0].SubdomainPrefix != "" &&
+			(preview.Spec.Routing.UnifiedSubdomain == nil || !*preview.Spec.Routing.UnifiedSubdomain) {
+			prefix = services[0].SubdomainPrefix
+		}
 		hostname := gatewayv1.Hostname(fmt.Sprintf("%s.%s", prefix, preview.Spec.Routing.BaseDomain))
 		for _, extraRef := range preview.Spec.Routing.ExtraHTTPRouteRefs {
 			if extraRef == "" {
@@ -422,7 +438,7 @@ func reconcileAllRouting(
 				Spec: gatewayv1.HTTPRouteSpec{
 					CommonRouteSpec: *extraBase.Spec.CommonRouteSpec.DeepCopy(),
 					Hostnames:       []gatewayv1.Hostname{hostname},
-					Rules:           buildSubdomainRules(extraBase.Spec.Rules, nil, nil, nil),
+					Rules:           buildSubdomainRules(extraBase.Spec.Rules, ns, nil, nil, nil),
 				},
 			}
 			if err := upsertHTTPRoute(ctx, c, scheme, preview, desired); err != nil {
@@ -445,6 +461,7 @@ func reconcileAllRouting(
 // and appending the preview header/baggage match to every Match entry.
 func buildHeaderRules(
 	baseRules []gatewayv1.HTTPRouteRule,
+	baseNamespace string,
 	backendMap map[string]string,
 	previewHeader gatewayv1.HTTPHeaderMatch,
 	baselineSvcs map[string]*corev1.Service,
@@ -454,7 +471,7 @@ func buildHeaderRules(
 	var out []gatewayv1.HTTPRouteRule
 	for _, rule := range baseRules {
 		cloned := rule.DeepCopy()
-		matched := rewriteRuleBackends(cloned, backendMap)
+		matched := rewriteRuleBackends(cloned, baseNamespace, backendMap)
 		if !matched {
 			continue
 		}
@@ -500,6 +517,7 @@ func buildHeaderRules(
 // and unswapped backend) and replaces only BackendRefs targeting swapped services.
 func buildSubdomainRules(
 	baseRules []gatewayv1.HTTPRouteRule,
+	baseNamespace string,
 	backendMap map[string]string,
 	baselineSvcs map[string]*corev1.Service,
 	groupSvcs []previewv1alpha1.ServiceOverride,
@@ -527,20 +545,25 @@ func buildSubdomainRules(
 	out := make([]gatewayv1.HTTPRouteRule, 0, len(baseRules))
 	for _, rule := range baseRules {
 		cloned := rule.DeepCopy()
-		rewriteRuleBackends(cloned, backendMap)
+		rewriteRuleBackends(cloned, baseNamespace, backendMap)
 		out = append(out, *cloned)
 	}
 	return out
 }
 
-// rewriteRuleBackends rewrites any BackendRef matching a key in backendMap to the preview Service name,
-// preserving Port, Weight, Filters, Group, Kind, and Namespace. Returns true if any backend matched.
-func rewriteRuleBackends(rule *gatewayv1.HTTPRouteRule, backendMap map[string]string) bool {
+// rewriteRuleBackends rewrites any same-namespace Service BackendRef matching a key in backendMap
+// to the preview Service name, preserving Port, Weight, Filters, Group, Kind, and Namespace.
+// Cross-namespace BackendRefs are left untouched so traffic to foreign namespaces is never corrupted.
+func rewriteRuleBackends(rule *gatewayv1.HTTPRouteRule, baseNamespace string, backendMap map[string]string) bool {
 	matched := false
 	for i := range rule.BackendRefs {
 		ref := &rule.BackendRefs[i]
 		// Only rewrite Service backends (empty Kind or "Service").
 		if ref.Kind != nil && *ref.Kind != "" && *ref.Kind != "Service" {
+			continue
+		}
+		// Never rewrite BackendRefs targeting a different namespace.
+		if ref.Namespace != nil && string(*ref.Namespace) != "" && string(*ref.Namespace) != baseNamespace {
 			continue
 		}
 		if previewName, ok := backendMap[string(ref.Name)]; ok {
@@ -589,10 +612,11 @@ func upsertHTTPRoute(
 	})
 }
 
-// reconcileMeshRoute creates or updates a GAMMA east-west HTTPRoute whose parentRef targets
-// the baseline ClusterIP Service, routing traffic matching the preview header or W3C baggage
-// to the preview Service and falling back to the baseline Service.
-func reconcileMeshRoute(
+// reconcileMeshRoutes creates or updates GAMMA east-west HTTPRoutes targeting every unique port
+// on the baseline ClusterIP Service. The primary port uses "<target>-mesh-<preview>"; additional
+// ports on multi-port Services get dedicated "<target>-mesh-p<port>-<preview>" routes so traffic
+// on each port routes to the matching preview Service port.
+func reconcileMeshRoutes(
 	ctx context.Context,
 	c client.Client,
 	scheme *runtime.Scheme,
@@ -600,9 +624,43 @@ func reconcileMeshRoute(
 	svc previewv1alpha1.ServiceOverride,
 	baselineSvc *corev1.Service,
 	previewHeader gatewayv1.HTTPHeaderMatch,
-) (string, error) {
+) ([]string, error) {
+	ports := []gatewayv1.PortNumber{servicePort(baselineSvc)}
+	if baselineSvc != nil && len(baselineSvc.Spec.Ports) > 1 {
+		seen := map[int32]struct{}{int32(ports[0]): {}}
+		for _, sp := range baselineSvc.Spec.Ports[1:] {
+			if _, ok := seen[sp.Port]; !ok {
+				seen[sp.Port] = struct{}{}
+				ports = append(ports, gatewayv1.PortNumber(sp.Port))
+			}
+		}
+	}
+
+	names := make([]string, 0, len(ports))
+	for i, p := range ports {
+		routeName := meshRouteName(svc.TargetService, preview.Name)
+		if i > 0 {
+			routeName = safeRouteName(svc.TargetService, "mesh", fmt.Sprintf("p%d", p), preview.Name)
+		}
+		if err := reconcileMeshRouteForPort(ctx, c, scheme, preview, svc, routeName, p, previewHeader); err != nil {
+			return nil, err
+		}
+		names = append(names, routeName)
+	}
+	return names, nil
+}
+
+func reconcileMeshRouteForPort(
+	ctx context.Context,
+	c client.Client,
+	scheme *runtime.Scheme,
+	preview *previewv1alpha1.PreviewEnvironment,
+	svc previewv1alpha1.ServiceOverride,
+	name string,
+	port gatewayv1.PortNumber,
+	previewHeader gatewayv1.HTTPHeaderMatch,
+) error {
 	ns := preview.Spec.BaseNamespace
-	name := meshRouteName(svc.TargetService, preview.Name)
 	workloadName := preview.WorkloadNameFor(svc.TargetService)
 	baselineSvcName := svc.EffectiveServiceName()
 
@@ -611,13 +669,13 @@ func reconcileMeshRoute(
 	labels := previewManagedLabels(preview.Name, svc.TargetService)
 	labels["klados.io/route-type"] = "gamma-mesh"
 
-	port := servicePort(baselineSvc)
+	portVal := port
 	parentRefs := []gatewayv1.ParentReference{
 		{
 			Group: &coreGroup,
 			Kind:  &serviceKind,
 			Name:  gatewayv1.ObjectName(baselineSvcName),
-			Port:  &port,
+			Port:  &portVal,
 		},
 	}
 
@@ -643,7 +701,7 @@ func reconcileMeshRoute(
 							BackendRef: gatewayv1.BackendRef{
 								BackendObjectReference: gatewayv1.BackendObjectReference{
 									Name: gatewayv1.ObjectName(workloadName),
-									Port: &port,
+									Port: &portVal,
 								},
 							},
 						},
@@ -655,7 +713,7 @@ func reconcileMeshRoute(
 							BackendRef: gatewayv1.BackendRef{
 								BackendObjectReference: gatewayv1.BackendObjectReference{
 									Name: gatewayv1.ObjectName(baselineSvcName),
-									Port: &port,
+									Port: &portVal,
 								},
 							},
 						},
@@ -666,9 +724,9 @@ func reconcileMeshRoute(
 	}
 
 	if err := upsertHTTPRoute(ctx, c, scheme, preview, desired); err != nil {
-		return "", fmt.Errorf("reconcile GAMMA mesh HTTPRoute %s: %w", name, err)
+		return fmt.Errorf("reconcile GAMMA mesh HTTPRoute %s: %w", name, err)
 	}
-	return name, nil
+	return nil
 }
 
 func cleanupStaleRoutes(ctx context.Context, c client.Client, ns, previewName string, desired map[string]struct{}) error {

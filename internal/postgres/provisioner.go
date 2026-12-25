@@ -132,9 +132,15 @@ func ProvisionAll(ctx context.Context, c client.Client, preview *previewv1alpha1
 	return results, nil
 }
 
-// TeardownAll tears down every database configured in preview.Spec.Postgres (P1).
-// Returns true once all databases have finished tearing down.
+// TeardownAll tears down every database configured in preview.Spec.Postgres using default options.
 func TeardownAll(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment) (bool, error) {
+	return TeardownAllWithOptions(ctx, c, preview, Options{})
+}
+
+// TeardownAllWithOptions tears down every database configured in preview.Spec.Postgres,
+// preserving operator PodDefaults (nodeSelector, tolerations, imagePullSecrets, custom postgres image)
+// and Scheme so teardown Jobs succeed in air-gapped and tainted clusters.
+func TeardownAllWithOptions(ctx context.Context, c client.Client, preview *previewv1alpha1.PreviewEnvironment, opts Options) (bool, error) {
 	dbs := preview.Spec.Postgres.EffectiveDatabases()
 	if len(dbs) == 0 {
 		return true, nil
@@ -146,7 +152,15 @@ func TeardownAll(ctx context.Context, c client.Client, preview *previewv1alpha1.
 			continue
 		}
 		prov := NewProvisioner(db.Mode)
-		done, err := prov.TeardownDatabase(ctx, c, preview, db, multiDB)
+		var (
+			done bool
+			err  error
+		)
+		if rp, ok := prov.(*ReflinkProvisioner); ok {
+			done, err = rp.TeardownDatabaseWithOptions(ctx, c, preview, db, multiDB, opts)
+		} else {
+			done, err = prov.TeardownDatabase(ctx, c, preview, db, multiDB)
+		}
 		if err != nil {
 			return false, err
 		}
@@ -228,14 +242,25 @@ func assertOwnedByPreview(kind string, obj metav1.Object, previewName string) er
 }
 
 // TeardownStaleDatabases cleans up any previously provisioned Postgres databases from prevStatuses
-// that are no longer in desiredDBs or have changed mode/cluster/database name (L7).
-// Returns true once all stale databases have finished tearing down.
+// that are no longer in desiredDBs or have changed mode/cluster/database name.
 func TeardownStaleDatabases(
 	ctx context.Context,
 	c client.Client,
 	preview *previewv1alpha1.PreviewEnvironment,
 	prevStatuses []previewv1alpha1.PostgresDatabaseStatus,
 	desiredDBs []previewv1alpha1.PostgresDatabaseSpec,
+) (bool, error) {
+	return TeardownStaleDatabasesWithOptions(ctx, c, preview, prevStatuses, desiredDBs, Options{})
+}
+
+// TeardownStaleDatabasesWithOptions cleans up stale Postgres databases while propagating operator Options.
+func TeardownStaleDatabasesWithOptions(
+	ctx context.Context,
+	c client.Client,
+	preview *previewv1alpha1.PreviewEnvironment,
+	prevStatuses []previewv1alpha1.PostgresDatabaseStatus,
+	desiredDBs []previewv1alpha1.PostgresDatabaseSpec,
+	opts Options,
 ) (bool, error) {
 	if len(prevStatuses) == 0 {
 		return true, nil
@@ -278,7 +303,7 @@ func TeardownStaleDatabases(
 				continue
 			}
 			rp := &ReflinkProvisioner{}
-			done, err := rp.teardownByNames(ctx, c, preview, st.ClusterRef, st.Name, st.Database, st.Role, prevMulti)
+			done, err := rp.teardownByNames(ctx, c, preview, st.ClusterRef, st.Name, st.Database, st.Role, prevMulti, opts)
 			if err != nil {
 				return false, err
 			}

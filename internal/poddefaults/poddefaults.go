@@ -53,6 +53,48 @@ func (c *Config) Apply(spec *corev1.PodSpec) {
 	}
 }
 
+// ApplyHelperSecurityDefaults hardens operator-spawned helper pods (Postgres SQL jobs,
+// ephemeral Postgres, ephemeral Redis, and hook Jobs) with seccomp RuntimeDefault,
+// dropped Linux capabilities, no privilege escalation, and disabled ServiceAccount token
+// automounting unless the pod explicitly specifies a ServiceAccountName.
+func ApplyHelperSecurityDefaults(spec *corev1.PodSpec) {
+	if spec == nil {
+		return
+	}
+	if spec.AutomountServiceAccountToken == nil && spec.ServiceAccountName == "" {
+		f := false
+		spec.AutomountServiceAccountToken = &f
+	}
+	if spec.SecurityContext == nil {
+		spec.SecurityContext = &corev1.PodSecurityContext{}
+	}
+	if spec.SecurityContext.SeccompProfile == nil {
+		spec.SecurityContext.SeccompProfile = &corev1.SeccompProfile{
+			Type: corev1.SeccompProfileTypeRuntimeDefault,
+		}
+	}
+	harden := func(containers []corev1.Container) {
+		for i := range containers {
+			sc := containers[i].SecurityContext
+			if sc == nil {
+				sc = &corev1.SecurityContext{}
+				containers[i].SecurityContext = sc
+			}
+			if sc.AllowPrivilegeEscalation == nil {
+				f := false
+				sc.AllowPrivilegeEscalation = &f
+			}
+			if sc.Capabilities == nil {
+				sc.Capabilities = &corev1.Capabilities{
+					Drop: []corev1.Capability{"ALL"},
+				}
+			}
+		}
+	}
+	harden(spec.Containers)
+	harden(spec.InitContainers)
+}
+
 // EffectivePostgresImage resolves the Postgres CLI helper image from config, KLADOS_POSTGRES_IMAGE,
 // deprecated PREVIEW_OP_POSTGRES_IMAGE, or the provided fallback.
 func (c *Config) EffectivePostgresImage(fallback string) string {

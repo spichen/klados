@@ -3,8 +3,11 @@ package redis
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -24,8 +27,24 @@ import (
 )
 
 const (
-	DefaultEphemeralImage = "redis:7-alpine"
+	DefaultEphemeralImage  = "redis:7-alpine"
+	annotationTemplateHash = "klados.io/template-hash"
 )
+
+func computePodTemplateHash(tpl corev1.PodTemplateSpec) string {
+	b, _ := json.Marshal(tpl)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:16])
+}
+
+func truncateKubeName(name string) string {
+	if len(name) <= 63 {
+		return name
+	}
+	h := sha256.Sum256([]byte(name))
+	suffix := hex.EncodeToString(h[:4])
+	return strings.TrimRight(name[:54], "-") + "-" + suffix
+}
 
 // EphemeralResult represents the state of a per-preview ephemeral Redis pod and Service.
 type EphemeralResult struct {
@@ -51,12 +70,12 @@ func NewEphemeralProvisioner() *EphemeralProvisioner {
 
 // EphemeralName returns the deterministic Deployment and Service name for a preview's ephemeral Redis.
 func EphemeralName(previewName string) string {
-	return "redis-prev-" + previewName
+	return truncateKubeName("redis-prev-" + previewName)
 }
 
 // EphemeralAuthSecretName returns the Secret name storing the per-preview ephemeral Redis password.
 func EphemeralAuthSecretName(previewName string) string {
-	return "redis-prev-" + previewName + "-auth"
+	return truncateKubeName("redis-prev-" + previewName + "-auth")
 }
 
 func (p *EphemeralProvisioner) effectiveImage(spec *previewv1alpha1.RedisSpec) string {
@@ -280,20 +299,25 @@ func (p *EphemeralProvisioner) Provision(ctx context.Context, c client.Client, p
 		},
 	}
 	p.PodDefaults.Apply(&podSpec)
+	poddefaults.ApplyHelperSecurityDefaults(&podSpec)
+
+	template := corev1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{Labels: managedLabels},
+		Spec:       podSpec,
+	}
+	tplHash := computePodTemplateHash(template)
 
 	desiredDeploy := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: ns,
-			Labels:    managedLabels,
+			Name:        name,
+			Namespace:   ns,
+			Labels:      managedLabels,
+			Annotations: map[string]string{annotationTemplateHash: tplHash},
 		},
 		Spec: appsv1.DeploymentSpec{
 			Replicas: &replicas,
 			Selector: &metav1.LabelSelector{MatchLabels: selectorLabels},
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: managedLabels},
-				Spec:       podSpec,
-			},
+			Template: template,
 		},
 	}
 	p.setOwnerRef(preview, desiredDeploy)
@@ -311,18 +335,38 @@ func (p *EphemeralProvisioner) Provision(ctx context.Context, c client.Client, p
 		if ownerErr := assertOwnedByPreview("Deployment", existingDeploy, preview.Name); ownerErr != nil {
 			return ownerErr
 		}
+
+		prevHash := ""
+		if existingDeploy.Annotations != nil {
+			prevHash = existingDeploy.Annotations[annotationTemplateHash]
+		}
+		templateChanged := prevHash != tplHash
+		replicasChanged := existingDeploy.Spec.Replicas == nil || *existingDeploy.Spec.Replicas != replicas
+		if !templateChanged && !replicasChanged {
+			if existingDeploy.Generation > 0 && existingDeploy.Status.ObservedGeneration > 0 &&
+				(existingDeploy.Status.ObservedGeneration < existingDeploy.Generation || existingDeploy.Status.UpdatedReplicas < 1) {
+				deployReady = false
+			} else {
+				deployReady = existingDeploy.Status.AvailableReplicas >= 1 || existingDeploy.Status.ReadyReplicas >= 1
+			}
+			return nil
+		}
+
 		existingDeploy.Labels = managedLabels
+		if existingDeploy.Annotations == nil {
+			existingDeploy.Annotations = map[string]string{}
+		}
+		existingDeploy.Annotations[annotationTemplateHash] = tplHash
 		existingDeploy.Spec.Replicas = &replicas
-		existingDeploy.Spec.Template = desiredDeploy.Spec.Template
+		existingDeploy.Spec.Template = template
 		p.setOwnerRef(preview, existingDeploy)
 		if updateErr := c.Update(ctx, existingDeploy); updateErr != nil {
 			return updateErr
 		}
-		if existingDeploy.Generation > 0 && existingDeploy.Status.ObservedGeneration > 0 &&
-			(existingDeploy.Status.ObservedGeneration < existingDeploy.Generation || existingDeploy.Status.UpdatedReplicas < 1) {
-			deployReady = false
-		} else {
+		if prevHash == "" && existingDeploy.Status.ObservedGeneration == existingDeploy.Generation {
 			deployReady = existingDeploy.Status.AvailableReplicas >= 1 || existingDeploy.Status.ReadyReplicas >= 1
+		} else {
+			deployReady = false
 		}
 		return nil
 	})

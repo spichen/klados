@@ -425,9 +425,20 @@ func (p *ReflinkProvisioner) TeardownDatabase(
 	db previewv1alpha1.PostgresDatabaseSpec,
 	multiDB bool,
 ) (bool, error) {
+	return p.TeardownDatabaseWithOptions(ctx, c, preview, db, multiDB, Options{})
+}
+
+func (p *ReflinkProvisioner) TeardownDatabaseWithOptions(
+	ctx context.Context,
+	c client.Client,
+	preview *previewv1alpha1.PreviewEnvironment,
+	db previewv1alpha1.PostgresDatabaseSpec,
+	multiDB bool,
+	opts Options,
+) (bool, error) {
 	dbName := SanitizeMultiDBName(preview.Name, db.Name, multiDB)
 	roleName := SanitizeRoleName(preview.Name, db.Name, multiDB)
-	return p.teardownByNames(ctx, c, preview, db.ClusterRef, db.Name, dbName, roleName, multiDB)
+	return p.teardownByNames(ctx, c, preview, db.ClusterRef, db.Name, dbName, roleName, multiDB, opts)
 }
 
 func (p *ReflinkProvisioner) teardownByNames(
@@ -436,6 +447,7 @@ func (p *ReflinkProvisioner) teardownByNames(
 	preview *previewv1alpha1.PreviewEnvironment,
 	clusterRef, dbKey, dbName, roleName string,
 	multiDB bool,
+	opts Options,
 ) (bool, error) {
 	if roleName == "" {
 		roleName = SanitizeRoleName(preview.Name, dbKey, multiDB)
@@ -456,7 +468,7 @@ func (p *ReflinkProvisioner) teardownByNames(
 			{Name: "KLADOS_DB_NAME", Value: dbName},
 			{Name: "KLADOS_ROLE_NAME", Value: roleName},
 		}
-		job := p.buildSQLJob(ns, jobName, preview, host, adminUser, adminSecretName, reflinkDropScript, extraEnv, Options{})
+		job := p.buildSQLJob(ns, jobName, preview, host, adminUser, adminSecretName, reflinkDropScript, extraEnv, opts)
 		if createErr := c.Create(ctx, job); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
 			return false, fmt.Errorf("create postgres teardown job: %w", createErr)
 		}
@@ -547,6 +559,7 @@ func (p *ReflinkProvisioner) buildSQLJob(
 		},
 	}
 	opts.PodDefaults.Apply(&podSpec)
+	poddefaults.ApplyHelperSecurityDefaults(&podSpec)
 
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{

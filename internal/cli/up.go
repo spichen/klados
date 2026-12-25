@@ -10,6 +10,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
@@ -140,11 +141,22 @@ func upsertPreview(
 		return nil, err
 	}
 
-	existing.Spec = spec
-	if updateErr := c.Update(ctx, existing); updateErr != nil {
+	var updated *previewv1alpha1.PreviewEnvironment
+	if updateErr := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		latest := &previewv1alpha1.PreviewEnvironment{}
+		if getErr := c.Get(ctx, key, latest); getErr != nil {
+			return getErr
+		}
+		latest.Spec = spec
+		if err := c.Update(ctx, latest); err != nil {
+			return err
+		}
+		updated = latest
+		return nil
+	}); updateErr != nil {
 		return nil, fmt.Errorf("update PreviewEnvironment: %w", updateErr)
 	}
-	return existing, nil
+	return updated, nil
 }
 
 // waitForReady polls until the controller has observed expectedGen (L2) and reached Ready or Failed.
@@ -298,7 +310,7 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 				spec.ContainerName = containerName
 			}
 
-			if httpRouteRef != "" || baseDomain != "" || proxyBaseDomain != "" || headerName != "" || headerValue != "" || useBaggage || cmd.Flags().Changed("random-header") || rewriteServiceURLs || unifiedSubdomain || len(services) > 0 {
+			if httpRouteRef != "" || baseDomain != "" || proxyBaseDomain != "" || headerName != "" || headerValue != "" || useBaggage || cmd.Flags().Changed("routing-mode") || cmd.Flags().Changed("random-header") || cmd.Flags().Changed("baggage-key") || subdomainPrefix != "" || rewriteServiceURLs || unifiedSubdomain || len(services) > 0 {
 				rs := &previewv1alpha1.RoutingSpec{
 					Mode:               previewv1alpha1.RoutingMode(routingMode),
 					HeaderName:         headerName,

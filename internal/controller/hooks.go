@@ -23,7 +23,7 @@ import (
 const hookTerminationOutputPath = "/klados/outputs"
 
 func hookOutputSecretName(previewName string) string {
-	return "prev-" + previewName + "-hook-outputs"
+	return safeResourceName("prev", previewName, "hook-outputs")
 }
 
 func hookJobName(phase, previewName, hookName string, generation int64, runPolicy string) string {
@@ -300,6 +300,7 @@ func buildHookJob(
 		},
 	}
 	defaults.Apply(&podSpec)
+	poddefaults.ApplyHelperSecurityDefaults(&podSpec)
 
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
