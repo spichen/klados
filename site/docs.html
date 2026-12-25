@@ -56,7 +56,8 @@
 
       <div class="sidebar-group">
         <div class="sidebar-title">Architecture</div>
-        <a class="sidebar-link" href="#mesh-requirements">GAMMA Service Mesh</a>
+        <a class="sidebar-link" href="#proxy-profiles">Proxy, Profiles &amp; Policies</a>
+        <a class="sidebar-link" href="#mesh-requirements">GAMMA Mesh &amp; W3C Baggage</a>
         <a class="sidebar-link" href="#db-redis-why">Why Env Injection for DB &amp; Redis</a>
         <a class="sidebar-link" href="#vs-mirrord">vs. mirrord Preview Envs</a>
       </div>
@@ -133,9 +134,19 @@
         </ul>
       </section>
 
+      <!-- Proxy, ServiceProfiles & Policies -->
+      <section id="proxy-profiles" class="docs-section">
+        <h2><code>klados-proxy</code>, <code>ServiceProfile</code> &amp; <code>KladosPolicy</code></h2>
+        <ul>
+          <li><strong><code>klados-proxy</code> (<code>routing.mode: proxy</code>):</strong> Terminates <code>*.preview.&lt;domain&gt;</code>, injects the preview's W3C <code>baggage</code> or header token (with optional <code>randomHeaderValue: true</code>), wakes sleeping previews on demand (<code>idleSleepAfter</code>), and forwards through the <strong>real staging Gateway</strong>—preserving every external JWT, WAF, CORS, rate-limit <code>SecurityPolicy</code>, and single-origin <code>/api</code> route.</li>
+          <li><strong><code>ServiceProfile</code> (<code>sp</code>):</strong> Platform-owned blueprints mapping logical apps (e.g. <code>core</code> → <code>oi-apps-core</code> or 1-to-many Nx deployments) with locked <code>volumeOverrides</code> (<code>emptyDir</code> / <code>ephemeralPVC</code> / <code>subPath</code>), <code>configMapOverrides</code>, sweep-disabling env vars, DB/Redis defaults, <code>cloneable: false</code> guards, and stateful <code>preProvision</code> / <code>postTeardown</code> hooks that emit dynamic <code>KEY=VALUE</code> outputs via <code>$KLADOS_OUTPUT_FILE</code>.</li>
+          <li><strong><code>KladosPolicy</code> / <code>KladosClusterPolicy</code> + CEL <code>ValidatingAdmissionPolicy</code>:</strong> Enforces <code>requireServiceProfile</code>, <code>blockCustomHooks</code>, <code>blockCustomVolumeOverrides</code>, image registry allowlists, <code>allowedPostgresModes</code>, <code>maxTtl</code>, namespace quotas, and same-namespace isolation.</li>
+        </ul>
+      </section>
+
       <!-- GAMMA Mesh Requirements -->
       <section id="mesh-requirements" class="docs-section">
-        <h2>GAMMA Service Mesh Requirements</h2>
+        <h2>GAMMA Service Mesh &amp; W3C <code>baggage</code></h2>
         <p>
           <strong>Does the cluster need a GAMMA-supported mesh?</strong>
           <strong>Only if you enable <code>meshRouting: true</code></strong> for east-west (service-to-service) multi-hop preview routing.
@@ -258,24 +269,29 @@ spec:
             </thead>
             <tbody>
               <tr>
+                <td><strong>Shareable Subdomains &amp; Auth/WAF</strong></td>
+                <td><code>mirrord-operator-share-ingress</code> injects W3C <code>baggage</code> and forwards to staging ingress.</td>
+                <td><code>klados-proxy</code> injects W3C <code>baggage</code>/header and forwards through the real staging Gateway.</td>
+              </tr>
+              <tr>
                 <td><strong>Postgres / DBs</strong></td>
-                <td><code>db_branches</code> spins up an ephemeral DB branch and overrides connection env vars in the preview pod.</td>
-                <td>CNPG branching (<code>pg18-reflink</code> or <code>snapshot-clone</code>) + injects <code>DATABASE_URL</code> via per-preview Secret.</td>
+                <td><code>db_branches</code> ephemeral DB pods (<code>empty</code>/<code>schema</code>/<code>all</code>), plus MySQL/Mongo/MSSQL.</td>
+                <td><code>ephemeral-schema</code> (<code>empty</code>/<code>schema</code>/<code>data</code> + <code>seedTables</code>), <code>pg18-reflink</code> (least-privilege roles), and <code>snapshot-clone</code> (full CNPG spec + WAL).</td>
               </tr>
               <tr>
-                <td><strong>Redis (BullMQ / Streams / Pub/Sub)</strong></td>
-                <td><code>db_branches</code> (Redis) spins up an isolated Redis branch and overrides <code>REDIS_URL</code>.</td>
-                <td><code>redis.mode: ephemeral</code> deploys <code>redis-prev-&lt;name&gt;</code> and injects <code>REDIS_URL</code>.</td>
+                <td><strong>Redis &amp; Queues</strong></td>
+                <td>Ephemeral Redis branch + Queue Splitting for Kafka, SQS, RabbitMQ.</td>
+                <td>Password + <code>NetworkPolicy</code> ephemeral Redis (default) for BullMQ, Streams &amp; Pub/Sub + Auth/TLS shared Redis.</td>
               </tr>
               <tr>
-                <td><strong>HTTP Routing</strong></td>
-                <td><strong>No mesh required.</strong> Injects a <strong>privileged agent</strong> into live baseline staging pods (<code>iptables</code>/socket interception) to steal matching requests and tunnel them to the preview pod.</td>
-                <td><strong>Standard Gateway API + GAMMA.</strong> Never touches or injects agents into live baseline pods; delegates east-west routing to Istio, Cilium, or Linkerd.</td>
+                <td><strong>East-West Routing</strong></td>
+                <td>Privileged <code>mirrord-agent</code> (<code>CAP_NET_ADMIN</code>/<code>CAP_SYS_PTRACE</code>) intercepts sockets on live staging pods.</td>
+                <td><strong>Cilium / Istio / Linkerd GAMMA</strong> matching W3C <code>baggage</code> (or <code>rewriteServiceUrls</code>). Zero privileged agents.</td>
               </tr>
               <tr>
-                <td><strong>Kafka / SQS / RMQ</strong></td>
-                <td>Built-in Queue Splitting using message header filters.</td>
-                <td>Ephemeral Redis covers BullMQ, Streams, and Pub/Sub.</td>
+                <td><strong>Governance &amp; Idle Cost</strong></td>
+                <td><code>MirrordPolicy</code> CRDs + idle scale-to-zero. Commercial (mirrord for Teams/Enterprise).</td>
+                <td><code>KladosPolicy</code> + CEL admission + locked <code>ServiceProfile</code> + stateful hooks + <code>idleSleepAfter</code>. Apache-2.0 open source.</td>
               </tr>
             </tbody>
           </table>
@@ -284,9 +300,14 @@ spec:
 
       <!-- CNPG Postgres Branching -->
       <section id="postgres" class="docs-section">
-        <h2>CloudNativePG (CNPG) Postgres Branching</h2>
+        <h2>Postgres Branching (<code>ephemeral-schema</code>, <code>pg18-reflink</code> &amp; <code>snapshot-clone</code>)</h2>
 
-        <h3>Mode A: <code>pg18-reflink</code> (Fastest — Sub-Second, Zero Extra Pods)</h3>
+        <h3>Mode A: <code>ephemeral-schema</code> (Works with Barman / RDS / Any Postgres)</h3>
+        <p>
+          Spins up one lightweight, password-protected, <code>NetworkPolicy</code>-isolated ephemeral Postgres pod per preview (<code>pg-ephem-&lt;name&gt;</code>) and initializes every database in <code>spec.postgres.databases</code> via <code>copyMode: empty</code> (migrations build schema), <code>schema</code> (<code>pg_dump --schema-only</code> from staging using app credentials), or <code>data</code> (optional <code>seedTables</code>). Zero staging Postgres blast radius and no PG18/CSI prerequisites.
+        </p>
+
+        <h3>Mode B: <code>pg18-reflink</code> (Fastest — Sub-Second CoW with Full Staging Data)</h3>
         <p>
           Requires PostgreSQL 18+ on a CoW-capable filesystem (<strong>XFS with <code>reflink=1</code></strong>, <strong>Btrfs</strong>, or <strong>OpenEBS ZFS</strong>) with <code>file_copy_method: "clone"</code> enabled on the staging CNPG <code>Cluster</code>:
         </p>
@@ -434,27 +455,32 @@ for (const mod of [http, https]) {
               <tr>
                 <td><code>spec.services[]</code></td>
                 <td><code>[]ServiceOverride</code></td>
-                <td>List of services to swap: <code>targetService</code>, <code>image</code>, <code>containerName</code>, <code>httpRouteRef</code>, <code>meshRouting</code>, <code>subdomainPrefix</code>, <code>envOverrides</code>.</td>
+                <td>List of Deployments, StatefulSets, or <code>ServiceProfile</code> names: <code>targetService</code>, <code>profileRef</code>, <code>workloadKind</code>, <code>serviceName</code>, <code>image</code>, <code>containers</code>, <code>updateInitContainers</code>, <code>httpRouteRef</code>, <code>meshRouting</code>, <code>envOverrides</code>, <code>volumeOverrides</code>, <code>configMapOverrides</code>, <code>resources</code>.</td>
               </tr>
               <tr>
                 <td><code>spec.routing</code></td>
                 <td><code>RoutingSpec</code></td>
-                <td><code>mode</code> (<code>header</code> | <code>subdomain</code> | <code>both</code>), <code>headerName</code> (default <code>x-preview-id</code>), <code>headerValue</code>, <code>baseDomain</code>.</td>
+                <td><code>mode</code> (<code>header</code> | <code>subdomain</code> | <code>both</code> | <code>proxy</code>), <code>useBaggage</code>, <code>baggageKey</code>, <code>randomHeaderValue</code>, <code>proxyBaseDomain</code>, <code>unifiedSubdomain</code>, <code>rewriteServiceUrls</code>.</td>
               </tr>
               <tr>
                 <td><code>spec.postgres</code></td>
                 <td><code>PostgresSpec</code></td>
-                <td><code>mode</code> (<code>pg18-reflink</code> | <code>snapshot-clone</code> | <code>shared</code>), <code>clusterRef</code>, <code>templateDatabase</code>, <code>sourceSnapshotRef</code>, <code>autoLatestSnapshot</code>, <code>envVarName</code>.</td>
+                <td><code>mode</code> (<code>ephemeral-schema</code> | <code>pg18-reflink</code> | <code>snapshot-clone</code> | <code>shared</code>), <code>copyMode</code>, <code>databases[]</code>, <code>splitEnv</code>, <code>clusterRef</code>, <code>templateDatabase</code>, <code>autoLatestSnapshot</code>.</td>
               </tr>
               <tr>
                 <td><code>spec.redis</code></td>
                 <td><code>RedisSpec</code></td>
-                <td><code>mode</code> (<code>ephemeral</code> | <code>logical-db</code>), <code>image</code> (default <code>redis:7-alpine</code>), <code>serviceRef</code>, <code>port</code>, <code>maxDbIndex</code>, <code>envVarName</code>.</td>
+                <td><code>mode</code> (<code>ephemeral</code> default | <code>logical-db</code>), <code>auth</code>, <code>networkPolicy</code>, <code>authSecretRef</code>, <code>tls</code>, <code>envVarNames[]</code>, <code>resources</code>, <code>maxMemory</code>.</td>
               </tr>
               <tr>
-                <td><code>spec.ttl</code></td>
+                <td><code>spec.hooks</code></td>
+                <td><code>HooksSpec</code></td>
+                <td><code>preProvision[]</code> (emits dynamic <code>KEY=VALUE</code> outputs via <code>$KLADOS_OUTPUT_FILE</code>) and <code>postTeardown[]</code> Jobs.</td>
+              </tr>
+              <tr>
+                <td><code>spec.ttl</code> / <code>idleSleepAfter</code></td>
                 <td><code>string</code> (default <code>24h</code>)</td>
-                <td>Go duration string after which the operator automatically deletes the preview and runs finalizer teardown.</td>
+                <td><code>ttl</code> auto-extends on push/renew/proxy activity; <code>idleSleepAfter</code> scales workloads to <code>0</code> until woken by <code>klados-proxy</code>.</td>
               </tr>
             </tbody>
           </table>

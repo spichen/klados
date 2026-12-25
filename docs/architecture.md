@@ -27,13 +27,24 @@ flowchart TD
 
 ---
 
-## Separate Preview HTTPRoutes & Filter Preservation
+## Separate Preview HTTPRoutes, `klados-proxy` (`share-ingress`) & Filter Preservation
 
-Klados **never patches baseline staging `HTTPRoute`s**. Instead, for each baseline `HTTPRoute` referenced by a preview, Klados creates dedicated preview `HTTPRoute` objects owned by the `PreviewEnvironment`:
+Klados **never patches baseline staging `HTTPRoute`s**. Instead, it supports two complementary north-south patterns:
 
-- **Header route (`<route>-hdr-<preview>`):** copies every baseline rule targeting a swapped service—preserving all `Matches` (exact/prefix paths, methods, query params), `Filters` (JWT auth, tenant header injection, CORS, rate limits), and `BackendRef` ports—and appends the preview header match (`x-preview-id: <value>`) to each match so it outranks the baseline rule under Gateway API precedence.
-- **Subdomain route (`<route>-sub-<preview>` or `<route>-<svc>-sub-<preview>`):** copies **all** baseline rules (including deny rules such as `/api/v1/internal` and unswapped backends) onto the preview hostname, rewriting only swapped backends. Use `routing.unifiedSubdomain: true` (automatic when multiple services share one baseline `HTTPRoute`) so frontend and API share one origin (e.g. `mr-42.staging.example.com`).
-- **Unguessable preview headers:** set `routing.randomHeaderValue: true` (or `--random-header`) to generate a persistent random token instead of matching the preview name.
+1. **`routing.mode: proxy` with `klados-proxy` (Recommended for JWT/WAF/SecurityPolicy parity & Idle Scale-to-Zero):**
+   - Klados creates **only** the header-based preview `HTTPRoute` (`<route>-hdr-<preview>`) on the baseline Gateway (preserving all baseline `Matches`, `Filters`, and `BackendRef` ports).
+   - `klados-proxy` terminates `https://<preview>.<proxyBaseDomain>`, injects the preview's `x-preview-id` or W3C `baggage` token (overwriting any spoofed token while preserving other baggage items), wakes the preview automatically if it is sleeping (`idleSleepAfter`), and forwards to the **real staging Gateway**.
+   - Every external Gateway `SecurityPolicy` (JWT auth, `X-Tenant-Id` injection, WAF, rate limits, `/api/v1/internal` deny rules) and single-origin `/api` + `/` routing executes identically to staging—with zero browser extensions and zero cloned subdomain routes.
+2. **Direct `header` / `subdomain` / `both` `HTTPRoute`s:**
+   - **Header route (`<route>-hdr-<preview>`):** copies every baseline rule targeting a swapped service—preserving all `Matches`, `Filters`, and `BackendRef` ports—and appends the preview header or W3C `baggage` regex match.
+   - **Subdomain route (`<route>-sub-<preview>` or `<route>-<svc>-sub-<preview>`):** copies **all** baseline rules (including deny rules and unswapped backends) onto the preview hostname. Use `routing.unifiedSubdomain: true` (default when multiple services share one baseline `HTTPRoute`) so frontend and API share one origin.
+   - **Unguessable tokens:** set `routing.randomHeaderValue: true` (`--random-header`) to generate a persistent random routing token.
+
+## Platform-Owned `ServiceProfile`, `KladosPolicy` & Stateful Hooks
+
+- **`ServiceProfile` (`serviceprofiles.klados.io`):** Platform teams define each logical service once—mapping Nx apps to 1..N Deployments/StatefulSets, locking mandatory `volumeOverrides`, `configMapOverrides` (with `{{.PreviewName}}`/`{{.WorkloadName}}` placeholders), sweep-disabling env vars, DB/Redis defaults, and `preProvision`/`postTeardown` hooks—or setting `cloneable: false` for unsafe services.
+- **`KladosPolicy` & `KladosClusterPolicy` + CEL `ValidatingAdmissionPolicy`:** Enforce `requireServiceProfile`, `blockCustomHooks`, `blockCustomVolumeOverrides`, image registry allowlists, service allow/deny lists, `allowedPostgresModes`, `maxTtl`, `maxPreviewsPerNamespace`, and same-namespace isolation at both admission and reconcile time.
+- **Stateful Resource-Plugin Hooks:** `preProvision` hook Jobs can write `KEY=VALUE` or JSON outputs to `$KLADOS_OUTPUT_FILE` (Kubernetes `terminationMessagePath: /klados/outputs`, zero RBAC needed) or `$KLADOS_OUTPUT_SECRET`. Klados merges those outputs into the preview Secret and injects them into all preview workloads, init containers, and `postTeardown` Jobs.
 
 ---
 
@@ -102,8 +113,11 @@ Any mesh implementing the Gateway API GAMMA specification (`HTTPRoute` with `par
 
 | Layer | **mirrord Preview Environments** | **`klados`** |
 | --- | --- | --- |
-| **Postgres / Databases** | **`db_branches`:** Spins up an ephemeral DB branch and overrides connection env vars (`DATABASE_URL`, etc.) in the preview pod. Does *not* use mesh routing. | **CNPG branching** (`pg18-reflink` or `snapshot-clone` w/ `autoLatestSnapshot`) + injects `DATABASE_URL` via per-preview Secret. |
-| **Redis (BullMQ / Streams / Pub/Sub)** | **`db_branches` (Redis):** Spins up an isolated ephemeral Redis branch and overrides `REDIS_URL`. | **`redis.mode: ephemeral`:** Spins up a dedicated `redis:7-alpine` Deployment + Service (`redis-prev-<name>`) and injects `REDIS_URL`. |
-| **HTTP Traffic Routing** | **No service mesh required.** Injects a **privileged agent** into the *baseline* pod's network namespace (`iptables`/socket interception) to "steal" header-matching requests and tunnel them to the preview pod. | **Standard Gateway API + GAMMA.** Patches north-south `HTTPRoute`s and creates east-west GAMMA `HTTPRoute`s. Zero privileged agents on baseline staging pods. |
-| **Kafka / SQS / RabbitMQ** | **Queue Splitting:** Creates filtered consumers/queues using message headers so previews don't steal staging messages. | Ephemeral Redis covers BullMQ, Redis Streams, and Redis Pub/Sub. |
-| **Licensing & Control** | Commercial (mirrord for Teams / Preview Environments). | Open-source Kubernetes Operator (`klados.io/v1alpha1`). |
+| **Shareable Subdomain URLs & Auth/WAF Parity** | `mirrord-operator-share-ingress` reverse proxy injects W3C `baggage` and forwards to staging ingress. | `klados-proxy` reverse proxy injects W3C `baggage` / header and forwards to the real staging Gateway (Cilium / Envoy / Istio). |
+| **East-West Multi-Hop Routing** | Privileged `mirrord-agent` (`CAP_NET_ADMIN`, `CAP_SYS_ADMIN`, `CAP_SYS_PTRACE`) intercepts sockets on live staging pods. No mesh needed; uses W3C `baggage`. | **Cilium / Istio / Linkerd GAMMA** `HTTPRoute` matching W3C `baggage` (or `rewriteServiceUrls` without a mesh). Zero privileged agents on staging pods. |
+| **Postgres / Databases** | `db_branches` ephemeral DB pods (`empty` / `schema` / `all`), plus MySQL/Mongo/MSSQL/ClickHouse. | `ephemeral-schema` (`empty` / `schema` / `data` + `seedTables`), `pg18-reflink` (CoW + least-privilege roles), and `snapshot-clone` (full CNPG spec + WAL volume). |
+| **Redis & Queues** | Ephemeral Redis branch + Queue Splitting for Kafka, SQS, RabbitMQ. | Password-protected, `NetworkPolicy`-isolated ephemeral Redis (BullMQ, Streams, Pub/Sub) + Auth/TLS shared Redis. |
+| **Governance & Isolation Blueprints** | `MirrordPolicy` / `MirrordClusterPolicy` CRDs. | `KladosPolicy` / `KladosClusterPolicy` + CEL `ValidatingAdmissionPolicy` + locked `ServiceProfile` blueprints + stateful hooks with dynamic outputs. |
+| **Idle Cost** | Scale-to-zero (`idle_sleep_after_secs`) with wake-on-request. | Scale-to-zero (`idleSleepAfter`) with wake-on-request via `klados-proxy`. |
+| **Local Dev Inner-Loop** | `mirrord exec` runs local laptop code directly in staging context. | In-cluster MR / CI / AI-agent Preview Environments (container images). |
+| **Licensing & Control** | Commercial (mirrord for Teams / Enterprise). | Open-source Apache-2.0 (`klados.io/v1alpha1`). |

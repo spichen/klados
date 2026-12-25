@@ -4,11 +4,37 @@
 
 ---
 
-## CloudNativePG (CNPG) Postgres Branching
+## Postgres Isolation Modes
 
 Configure via `spec.postgres`:
 
-### Mode A: `pg18-reflink` (Sub-Second, Zero Extra Pods)
+### Mode A: `ephemeral-schema` (Zero Staging Blast Radius — Works with Barman / RDS / Any Postgres)
+Best when staging uses Barman object-store backups (no CSI VolumeSnapshots) or doesn't have PostgreSQL 18 `file_copy_method=clone` enabled yet.
+
+Spins up **one lightweight, password-protected, `NetworkPolicy`-isolated ephemeral Postgres pod per preview** (`pg-ephem-<name>`) and initializes every database in `spec.postgres.databases` using `copyMode`:
+- **`empty`**: creates empty databases so your services' init-container migrations build the schema from scratch.
+- **`schema`** *(default when `clusterRef` is set)*: runs `pg_dump --schema-only --no-owner --no-privileges` from the staging cluster using `<cluster>-app` read credentials and loads it into the ephemeral Postgres pod.
+- **`data`**: runs `pg_dump` with data (optionally restricted to `seedTables: ["tenants", "plans"]`).
+
+```yaml
+spec:
+  postgres:
+    mode: ephemeral-schema
+    copyMode: schema
+    databases:
+      - name: core
+        clusterRef: main-pg
+        templateDatabase: core
+        services: ["oi-apps-core"]
+      - name: insights
+        templateDatabase: insights
+        copyMode: empty
+        services: ["insights"]
+```
+
+---
+
+### Mode B: `pg18-reflink` (Sub-Second CoW with Full Staging Data)
 Best for high-frequency AI coding agent loops and MR previews.
 
 **Prerequisites on your staging CNPG `Cluster`:**
