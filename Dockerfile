@@ -9,11 +9,11 @@ COPY api/ api/
 COPY cmd/ cmd/
 COPY internal/ internal/
 
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/preview-op ./cmd/manager
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/klados-operator ./cmd/manager
 
 FROM gcr.io/distroless/static:nonroot
 WORKDIR /
-COPY --from=builder /out/preview-op /preview-op
+COPY --from=builder /out/klados-operator /klados-operator
 USER 65532:65532
 
-ENTRYPOINT ["/preview-op"]
+ENTRYPOINT ["/klados-operator"]

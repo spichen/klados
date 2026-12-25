@@ -11,26 +11,26 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	previewv1alpha1 "github.com/preview-op/preview-env-operator/api/v1alpha1"
+	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
 )
 
 func previewEnvLabels(previewName string) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/managed-by": "preview-op",
-		"preview.dev/environment":      previewName,
+		"app.kubernetes.io/managed-by": "klados",
+		"klados.dev/environment":      previewName,
 	}
 }
 
 func previewSelectorLabels(previewName, targetService string) map[string]string {
 	return map[string]string{
-		"preview.dev/environment": previewName,
-		"preview.dev/service":     targetService,
+		"klados.dev/environment": previewName,
+		"klados.dev/service":     targetService,
 	}
 }
 
 func previewManagedLabels(previewName, targetService string) map[string]string {
 	labels := previewSelectorLabels(previewName, targetService)
-	labels["app.kubernetes.io/managed-by"] = "preview-op"
+	labels["app.kubernetes.io/managed-by"] = "klados"
 	return labels
 }
 

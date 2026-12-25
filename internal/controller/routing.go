@@ -11,7 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	previewv1alpha1 "github.com/preview-op/preview-env-operator/api/v1alpha1"
+	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
 )
 
 // RoutingInfo summarizes the external and mesh routing endpoints computed for a preview service.
@@ -222,7 +222,7 @@ func reconcileMeshRoute(
 	serviceKind := gatewayv1.Kind("Service")
 	exact := gatewayv1.HeaderMatchExact
 	labels := previewManagedLabels(preview.Name, svc.TargetService)
-	labels["preview.dev/route-type"] = "gamma-mesh"
+	labels["klados.dev/route-type"] = "gamma-mesh"
 
 	desired := &gatewayv1.HTTPRoute{
 		ObjectMeta: metav1.ObjectMeta{

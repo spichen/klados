@@ -17,9 +17,9 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	previewv1alpha1 "github.com/preview-op/preview-env-operator/api/v1alpha1"
-	"github.com/preview-op/preview-env-operator/internal/controller"
-	"github.com/preview-op/preview-env-operator/internal/redis"
+	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
+	"github.com/spichen/klados/internal/controller"
+	"github.com/spichen/klados/internal/redis"
 )
 
 var (
@@ -58,7 +58,7 @@ func main() {
 		Metrics:                metricsserver.Options{BindAddress: metricsAddr},
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
-		LeaderElectionID:       "preview-op.preview.dev",
+		LeaderElectionID:       "klados.klados.dev",
 	}
 	if watchNamespace != "" {
 		mgrOpts.Cache = cache.Options{
@@ -93,7 +93,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	setupLog.Info("starting preview-op manager")
+	setupLog.Info("starting klados manager")
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)

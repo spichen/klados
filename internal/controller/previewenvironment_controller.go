@@ -17,13 +17,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	previewv1alpha1 "github.com/preview-op/preview-env-operator/api/v1alpha1"
-	"github.com/preview-op/preview-env-operator/internal/postgres"
-	"github.com/preview-op/preview-env-operator/internal/redis"
+	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
+	"github.com/spichen/klados/internal/postgres"
+	"github.com/spichen/klados/internal/redis"
 )
 
 const (
-	FinalizerName       = "preview.dev/finalizer"
+	FinalizerName       = "klados.dev/finalizer"
 	requeueProvisioning = 3 * time.Second
 )
 

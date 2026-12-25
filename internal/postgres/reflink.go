@@ -12,7 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	previewv1alpha1 "github.com/preview-op/preview-env-operator/api/v1alpha1"
+	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
 )
 
 // ReflinkProvisioner creates an isolated logical database on a Postgres 18+ CNPG cluster
@@ -168,8 +168,8 @@ func (p *ReflinkProvisioner) buildSQLJob(namespace, jobName, previewName, host, 
 			Name:      jobName,
 			Namespace: namespace,
 			Labels: map[string]string{
-				"app.kubernetes.io/managed-by": "preview-op",
-				"preview.dev/environment":      previewName,
+				"app.kubernetes.io/managed-by": "klados",
+				"klados.dev/environment":      previewName,
 			},
 		},
 		Spec: batchv1.JobSpec{
@@ -178,8 +178,8 @@ func (p *ReflinkProvisioner) buildSQLJob(namespace, jobName, previewName, host, 
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
 					Labels: map[string]string{
-						"app.kubernetes.io/managed-by": "preview-op",
-						"preview.dev/environment":      previewName,
+						"app.kubernetes.io/managed-by": "klados",
+						"klados.dev/environment":      previewName,
 					},
 				},
 				Spec: corev1.PodSpec{

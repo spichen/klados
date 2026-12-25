@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"github.com/preview-op/preview-env-operator/internal/cli"
+	"github.com/spichen/klados/internal/cli"
 )
 
 func main() {

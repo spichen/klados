@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	previewv1alpha1 "github.com/preview-op/preview-env-operator/api/v1alpha1"
+	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
 )
 
 // EvaluateTTL computes the expiration timestamp and whether the preview has expired.

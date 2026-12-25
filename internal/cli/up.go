@@ -11,7 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	previewv1alpha1 "github.com/preview-op/preview-env-operator/api/v1alpha1"
+	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
 )
 
 // parseSwapSpec parses a --swap flag value of the form:

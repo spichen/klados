@@ -13,7 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	previewv1alpha1 "github.com/preview-op/preview-env-operator/api/v1alpha1"
+	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
 )
 
 const (
@@ -52,14 +52,14 @@ func effectiveEphemeralImage(spec *previewv1alpha1.RedisSpec) string {
 
 func ephemeralSelectorLabels(previewName string) map[string]string {
 	return map[string]string{
-		"preview.dev/environment": previewName,
-		"preview.dev/component":   "redis",
+		"klados.dev/environment": previewName,
+		"klados.dev/component":   "redis",
 	}
 }
 
 func ephemeralManagedLabels(previewName string) map[string]string {
 	labels := ephemeralSelectorLabels(previewName)
-	labels["app.kubernetes.io/managed-by"] = "preview-op"
+	labels["app.kubernetes.io/managed-by"] = "klados"
 	return labels
 }
 

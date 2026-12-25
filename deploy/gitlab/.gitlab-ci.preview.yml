@@ -6,7 +6,7 @@
 # to match your staging cluster, Helm-deployed services, and registry.
 #
 # Required CI/CD variables:
-#   PREVIEW_KUBECONFIG  - Base64-encoded kubeconfig with the least-privilege `preview-op-agent` Role
+#   PREVIEW_KUBECONFIG  - Base64-encoded kubeconfig with the least-privilege `klados-agent` Role
 #   BASE_DOMAIN         - Staging wildcard base domain (e.g. staging.example.com)
 #   PG_CLUSTER          - CloudNativePG Cluster name in PREVIEW_NAMESPACE (optional)
 
@@ -104,7 +104,7 @@ deploy_preview:
       done
 
       # shellcheck disable=SC2086
-      OUT=$(previewctl up "${PREVIEW_NAME}" \
+      OUT=$(klados up "${PREVIEW_NAME}" \
         --namespace "${PREVIEW_NAMESPACE}" \
         ${SWAP_ARGS} \
         --base-domain "${BASE_DOMAIN}" \
@@ -137,4 +137,4 @@ stop_preview:
     - echo "$PREVIEW_KUBECONFIG" | base64 -d > ~/.kube/config
     - chmod 600 ~/.kube/config
   script:
-    - previewctl down "${PREVIEW_NAME}" --namespace "${PREVIEW_NAMESPACE}" --wait
+    - klados down "${PREVIEW_NAME}" --namespace "${PREVIEW_NAMESPACE}" --wait

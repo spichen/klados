@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	previewv1alpha1 "github.com/preview-op/preview-env-operator/api/v1alpha1"
+	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
 )
 
 var (
@@ -189,7 +189,7 @@ func findLatestReadySnapshot(ctx context.Context, c client.Client, namespace, cl
 	var bestTime time.Time
 	for i := range list.Items {
 		item := &list.Items[i]
-		if labels := item.GetLabels(); labels["app.kubernetes.io/managed-by"] == "preview-op" {
+		if labels := item.GetLabels(); labels["app.kubernetes.io/managed-by"] == "klados" {
 			continue
 		}
 		readyToUse, _, _ := unstructured.NestedBool(item.Object, "status", "readyToUse")
@@ -222,8 +222,8 @@ func buildVolumeSnapshot(namespace, name, previewName, sourcePVC string) *unstru
 				"name":      name,
 				"namespace": namespace,
 				"labels": map[string]interface{}{
-					"app.kubernetes.io/managed-by": "preview-op",
-					"preview.dev/environment":      previewName,
+					"app.kubernetes.io/managed-by": "klados",
+					"klados.dev/environment":      previewName,
 				},
 			},
 			"spec": map[string]interface{}{
@@ -245,8 +245,8 @@ func buildCNPGCluster(namespace, name, previewName, snapshotName string) *unstru
 				"name":      name,
 				"namespace": namespace,
 				"labels": map[string]interface{}{
-					"app.kubernetes.io/managed-by": "preview-op",
-					"preview.dev/environment":      previewName,
+					"app.kubernetes.io/managed-by": "klados",
+					"klados.dev/environment":      previewName,
 				},
 			},
 			"spec": map[string]interface{}{

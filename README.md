@@ -1,13 +1,23 @@
-# `preview-op` — Ephemeral Preview Environment Operator
+# Klados — Ephemeral Preview Environment Operator
 
-Open-source Kubernetes Operator (`preview-op`) and developer/agent CLI (`previewctl`) for fast partial-service preview environments with **Gateway API** (`HTTPRoute`), **CloudNativePG** Postgres branching (`pg18-reflink` and `snapshot-clone`), and **Redis** logical DB isolation.
+Open-source Kubernetes Operator (`klados-operator`) and developer/agent CLI (`klados`) for fast multi-service preview environments with **Gateway API + GAMMA Mesh** (`HTTPRoute`), **CloudNativePG** Postgres branching (`pg18-reflink` and `snapshot-clone` with `autoLatestSnapshot`), and **Ephemeral Redis** pods (for BullMQ, Streams & Pub/Sub) or logical DB isolation.
 
-## Why `preview-op`?
+## Documentation & Landing Page
+
+- **Static Landing Page & Interactive Docs:** open [site/index.html](site/index.html) and [site/docs.html](site/docs.html) (zero build step—ready for GitHub Pages / GitLab Pages).
+- **Markdown Guides:**
+  - [Architecture, GAMMA Mesh Requirements & mirrord Comparison](docs/architecture.md)
+  - [CNPG Postgres Branching & Ephemeral Redis Guide](docs/postgres-and-redis.md)
+  - [Zero-Code Service Integration (Env Vars & Header Propagation)](docs/zero-code-integration.md)
+  - [CRD, CLI & GitLab CI Reference](docs/crd-and-cli.md)
+
+## Why `klados`?
 
 - **Swap only the changed service(s):** Reuses all unchanged baseline staging workloads instead of duplicating namespaces or control planes.
-- **Cheap Postgres isolation:** Branches staging Postgres via `pg18-reflink` (`CREATE DATABASE ... STRATEGY = FILE_COPY` on PG 18+) or `snapshot-clone` (ephemeral 1-instance CNPG `Cluster` from CSI `VolumeSnapshot`).
-- **Safe Redis isolation:** Allocates a dedicated logical DB index (`1..maxDbIndex`, reserving `0` for baseline) with optimistic locking on `ConfigMap/preview-op-redis-leases`, and executes `SELECT <idx>` + `FLUSHDB` on teardown.
-- **Built for AI coding agents:** `previewctl up --wait --json` deploys, waits until `Ready`, and returns the preview URL, routing header, ready-to-run `curl` command, and DB/Redis status in one call.
+- **Multi-hop east-west routing (GAMMA):** Opt-in `meshRouting: true` creates GAMMA `HTTPRoute`s targeting internal ClusterIP Services (Istio, Cilium, Linkerd) with zero changes to internal service URLs.
+- **Cheap Postgres isolation:** Branches staging Postgres via `pg18-reflink` (`CREATE DATABASE ... STRATEGY = FILE_COPY` on PG 18+) or `snapshot-clone` (ephemeral 1-instance CNPG `Cluster` from CSI `VolumeSnapshot` with `autoLatestSnapshot: true`).
+- **Safe Redis isolation:** Supports `mode: ephemeral` (dedicated `redis:7-alpine` pod per preview for BullMQ, Streams & Pub/Sub) and `mode: logical-db` (optimistic-locking `ConfigMap` leases + `FLUSHDB` on teardown).
+- **Built for AI coding agents:** `klados up --wait --json` deploys, waits until `Ready`, and returns the preview URL, routing header, ready-to-run `curl` command, and DB/Redis status in one call.
 
 ## Quickstart (Local `kind` Cluster)
 
@@ -15,11 +25,11 @@ Open-source Kubernetes Operator (`preview-op`) and developer/agent CLI (`preview
 # Build operator and CLI binaries
 make build
 
-# Spin up local kind cluster with Gateway API CRDs, demo staging app, Redis, and preview-op
+# Spin up local kind cluster with Gateway API CRDs, demo staging app, Redis, and klados
 make kind-up
 
 # Deploy a preview environment and get structured JSON output
-./bin/previewctl up pr-42 \
+./bin/klados up pr-42 \
   --namespace staging \
   --service api-service \
   --image hashicorp/http-echo:0.2.3 \
@@ -48,32 +58,32 @@ Example JSON output returned to coding agents:
 }
 ```
 
-## CLI Commands (`previewctl`)
+## CLI Commands (`klados`)
 
 ```bash
 # Single-service preview
-previewctl up pr-42 -n staging -s api-service -i ghcr.io/org/api-service:pr-42 \
+klados up pr-42 -n staging -s api-service -i ghcr.io/org/api-service:pr-42 \
   --http-route api-service-route --base-domain staging.example.com \
   --pg-cluster staging-pg --redis-service staging-redis --wait --json
 
 # Multi-service preview (e.g. Nx monorepo MR touching 2+ apps sharing 1 Postgres branch & 1 Redis DB)
-previewctl up mr-42 -n staging \
+klados up mr-42 -n staging \
   --swap api-service=registry.gitlab.com/org/api-service:mr-42-abc123,route=api-service-route \
   --swap web-app=registry.gitlab.com/org/web-app:mr-42-abc123,route=web-app-route \
   --base-domain staging.example.com \
   --pg-cluster staging-pg --redis-service staging-redis --wait --json
 
 # Check preview status & endpoints
-previewctl status pr-42 -n staging --json
+klados status pr-42 -n staging --json
 
 # List active previews
-previewctl list -n staging
+klados list -n staging
 
 # Stream or fetch preview pod logs (use -s for multi-service previews)
-previewctl logs mr-42 -n staging -s api-service --tail 100
+klados logs mr-42 -n staging -s api-service --tail 100
 
 # Tear down preview (removes HTTPRoute rules, drops PG DB / ephemeral CNPG cluster, flushes Redis DB)
-previewctl down mr-42 -n staging --wait
+klados down mr-42 -n staging --wait
 ```
 
 ## GitLab CI + Nx Monorepo Integration
@@ -82,9 +92,9 @@ See [deploy/gitlab/.gitlab-ci.preview.yml](deploy/gitlab/.gitlab-ci.preview.yml)
 
 ## Project Layout
 
-- `api/v1alpha1/` — `PreviewEnvironment` CRD Go types (`preview.dev/v1alpha1`, shortName `prev`)
-- `cmd/manager/` — `preview-op` Kubernetes controller manager binary
-- `cmd/previewctl/` — `previewctl` CLI binary
+- `api/v1alpha1/` — `PreviewEnvironment` CRD Go types (`klados.dev/v1alpha1`, shortName `prev`)
+- `cmd/manager/` — `klados-operator` Kubernetes controller manager binary
+- `cmd/klados/` — `klados` CLI binary
 - `internal/controller/` — Reconciler, Deployment/Service cloning, Gateway API `HTTPRoute` patching, TTL reaper
 - `internal/postgres/` — `pg18-reflink`, `snapshot-clone`, and `shared` Postgres provisioners
 - `internal/redis/` — Optimistic-locking ConfigMap lease allocator and direct TCP RESP `FLUSHDB` client

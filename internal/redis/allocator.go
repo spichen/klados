@@ -15,11 +15,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	previewv1alpha1 "github.com/preview-op/preview-env-operator/api/v1alpha1"
+	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
 )
 
 const (
-	LeaseConfigMapName = "preview-op-redis-leases"
+	LeaseConfigMapName = "klados-redis-leases"
 	DefaultPort        = int32(6379)
 	DefaultMaxDbIndex  = int32(63)
 	DefaultEnvVarName  = "REDIS_URL"
@@ -104,7 +104,7 @@ func (a *Allocator) Allocate(ctx context.Context, c client.Client, preview *prev
 					Name:      LeaseConfigMapName,
 					Namespace: ns,
 					Labels: map[string]string{
-						"app.kubernetes.io/managed-by": "preview-op",
+						"app.kubernetes.io/managed-by": "klados",
 					},
 				},
 				Data: map[string]string{

@@ -1,4 +1,4 @@
-// Package v1alpha1 contains API Schema definitions for the preview.dev v1alpha1 API group.
+// Package v1alpha1 contains API Schema definitions for the klados.dev v1alpha1 API group.
 package v1alpha1
 
 import (
@@ -8,7 +8,7 @@ import (
 
 var (
 	// GroupVersion is group version used to register these objects.
-	GroupVersion = schema.GroupVersion{Group: "preview.dev", Version: "v1alpha1"}
+	GroupVersion = schema.GroupVersion{Group: "klados.dev", Version: "v1alpha1"}
 
 	// SchemeBuilder is used to add go types to the GroupVersionKind scheme.
 	SchemeBuilder = &scheme.Builder{GroupVersion: GroupVersion}

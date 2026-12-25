@@ -17,8 +17,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	previewv1alpha1 "github.com/preview-op/preview-env-operator/api/v1alpha1"
-	"github.com/preview-op/preview-env-operator/internal/redis"
+	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
+	"github.com/spichen/klados/internal/redis"
 )
 
 type noopFlusher struct {

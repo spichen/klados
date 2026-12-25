@@ -1,26 +1,26 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: preview-op-controller-manager
+  name: klados-controller-manager
   namespace: staging
   labels:
-    app.kubernetes.io/name: preview-op
+    app.kubernetes.io/name: klados
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app.kubernetes.io/name: preview-op
+      app.kubernetes.io/name: klados
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: preview-op
+        app.kubernetes.io/name: klados
     spec:
-      serviceAccountName: preview-op
+      serviceAccountName: klados
       securityContext:
         runAsNonRoot: true
       containers:
         - name: manager
-          image: ghcr.io/preview-op/preview-env-operator:latest
+          image: ghcr.io/spichen/klados:latest
           imagePullPolicy: IfNotPresent
           args:
             - --watch-namespace=staging

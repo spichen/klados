@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Documentation — klados</title>
+  <meta name="description" content="Complete documentation for klados: GAMMA mesh routing, CNPG Postgres branching, ephemeral Redis, zero-code header propagation, mirrord comparison, CRD &amp; CLI reference." />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="index.html">
+        <span class="brand-mark">p/</span>
+        <span>klados</span>
+      </a>
+      <nav class="nav-links">
+        <a href="index.html">Home</a>
+        <a href="docs.html" class="active">Documentation</a>
+        <a href="index.html#quickstart" class="btn btn-primary btn-sm">Quickstart</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container docs-layout">
+    <aside class="docs-sidebar">
+      <input id="docs-search" class="docs-search" type="search" placeholder="Filter docs..." aria-label="Filter documentation" />
+
+      <div class="sidebar-group">
+        <div class="sidebar-title">Architecture</div>
+        <a class="sidebar-link active" href="#overview">Overview</a>
+        <a class="sidebar-link" href="#mesh-requirements">GAMMA Service Mesh</a>
+        <a class="sidebar-link" href="#db-redis-why">Why Env Injection for DB &amp; Redis</a>
+        <a class="sidebar-link" href="#vs-mirrord">vs. mirrord Preview Envs</a>
+      </div>
+
+      <div class="sidebar-group">
+        <div class="sidebar-title">State Isolation</div>
+        <a class="sidebar-link" href="#postgres">CNPG Postgres Branching</a>
+        <a class="sidebar-link" href="#redis">Ephemeral Redis vs. Logical DB</a>
+      </div>
+
+      <div class="sidebar-group">
+        <div class="sidebar-title">Integration</div>
+        <a class="sidebar-link" href="#zero-code">Zero-Code Integration</a>
+        <a class="sidebar-link" href="#crd-reference">CRD Reference</a>
+        <a class="sidebar-link" href="#cli-gitlab">CLI &amp; GitLab CI (Nx)</a>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <h1><code>klados</code> Documentation</h1>
+      <p style="color: var(--text-muted); font-size: 1.05rem;">
+        Everything you need to run multi-service ephemeral preview environments on Kubernetes with
+        Gateway API, GAMMA mesh routing, CloudNativePG branching, and ephemeral Redis.
+      </p>
+
+      <!-- Overview -->
+      <section id="overview" class="docs-section">
+        <h2>Overview</h2>
+        <p>
+          <code>Klados</code> is a Kubernetes operator (<code>klados.dev/v1alpha1</code>) and CLI
+          (<code>klados</code>) that creates isolated preview environments inside a shared staging cluster.
+          Instead of duplicating an entire namespace for every merge request, <code>klados</code> clones
+          <strong>only the changed Deployments and Services</strong>, wires them to an isolated Postgres branch and
+          Redis instance, and routes preview traffic via standard Gateway API <code>HTTPRoute</code>s.
+        </p>
+        <ul>
+          <li><strong>1 MR = 1 CR = 1 GitLab Environment:</strong> Swap multiple services together in <code>spec.services</code>.</li>
+          <li><strong>Unchanged services stay shared:</strong> If <code>billing</code> calls <code>auth</code> and <code>auth</code> was not changed, traffic flows seamlessly to baseline <code>auth</code>.</li>
+          <li><strong>Automatic cleanup:</strong> Finalizer teardown + TTL reaper remove preview workloads, routes, Postgres branches, and ephemeral Redis pods automatically.</li>
+        </ul>
+      </section>
+
+      <!-- GAMMA Mesh Requirements -->
+      <section id="mesh-requirements" class="docs-section">
+        <h2>GAMMA Service Mesh Requirements</h2>
+        <p>
+          <strong>Does the cluster need a GAMMA-supported mesh?</strong>
+          <strong>Only if you enable <code>meshRouting: true</code></strong> for east-west (service-to-service) multi-hop preview routing.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th>Requires GAMMA Mesh?</th>
+                <th>Handled By</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>North-south ingress (<code>httpRouteRef</code>, header or subdomain)</td>
+                <td><span class="pill pill-green">No</span></td>
+                <td>Any Gateway API controller (Envoy Gateway, Cilium, NGINX Gateway Fabric, Traefik, Istio Ingress)</td>
+              </tr>
+              <tr>
+                <td>CNPG Postgres branching &amp; ephemeral Redis</td>
+                <td><span class="pill pill-green">No</span></td>
+                <td><code>klados</code> + CloudNativePG</td>
+              </tr>
+              <tr>
+                <td>Background workers (<code>worker-service</code>)</td>
+                <td><span class="pill pill-green">No</span></td>
+                <td>Injected <code>DATABASE_URL</code> &amp; <code>REDIS_URL</code></td>
+              </tr>
+              <tr>
+                <td>East-west multi-hop routing (<code>meshRouting: true</code>)</td>
+                <td><span class="pill pill-purple">Yes</span></td>
+                <td>A GAMMA-compliant service mesh</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout callout-amber">
+          <strong>Without a GAMMA mesh:</strong> Kubernetes still accepts the GAMMA <code>HTTPRoute</code> CR (provided Gateway API CRDs are installed), but nothing enforces it—internal calls from <code>api-mr-42</code> to <code>http://billing</code> go straight to baseline <code>billing</code>.
+        </div>
+
+        <h3>Supported GAMMA Meshes</h3>
+        <ul>
+          <li><strong>Istio:</strong> Classic sidecar mode or sidecar-less <strong>Ambient mode</strong> (L7 Waypoint proxies).</li>
+          <li><strong>Cilium:</strong> eBPF-based, sidecar-less; handles CNI, north-south Gateway API, and east-west GAMMA in one stack.</li>
+          <li><strong>Linkerd:</strong> 2.14+ with lightweight Rust proxy sidecars.</li>
+        </ul>
+
+        <h3>Generated GAMMA <code>HTTPRoute</code></h3>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>billing-service-mesh-mr-42 (reconciled by klados)</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: billing-service-mesh-mr-42
+  namespace: staging
+spec:
+  parentRefs:
+    - group: ""
+      kind: Service
+      name: billing-service
+      port: 80
+  rules:
+    - matches:
+        - headers:
+            - type: Exact
+              name: x-preview-id
+              value: mr-42
+      backendRefs:
+        - name: billing-service-mr-42
+          port: 80
+    - backendRefs:
+        - name: billing-service
+          port: 80</pre>
+        </div>
+      </section>
+
+      <!-- Why Env Injection for DB & Redis -->
+      <section id="db-redis-why" class="docs-section">
+        <h2>Why Don't Postgres &amp; Redis Use GAMMA Mesh Routing?</h2>
+        <p>
+          <code>klados</code> isolates Postgres and Redis via <strong>environment variable injection</strong>
+          (<code>DATABASE_URL</code> / <code>REDIS_URL</code>) rather than GAMMA mesh routing for three technical reasons:
+        </p>
+        <ol>
+          <li>
+            <strong>No HTTP headers in Postgres or Redis wire protocols:</strong>
+            GAMMA <code>HTTPRoute</code> inspects HTTP L7 headers (<code>x-preview-id</code>). Postgres wire protocol and Redis RESP are raw TCP protocols with no HTTP headers—a mesh proxy at L4 (<code>TCPRoute</code>) cannot inspect a SQL query or Redis command to know which preview it belongs to.
+          </li>
+          <li>
+            <strong>Persistent connection pools &amp; background workers have no request context:</strong>
+            ORMs and Redis clients (<code>pg</code>, Prisma, TypeORM, <code>ioredis</code>) hold long-lived TCP connection pools. Background consumers (<strong>BullMQ</strong>, <strong>Redis Streams</strong> <code>XREADGROUP</code>, <strong>Pub/Sub</strong> <code>SUBSCRIBE</code>) run outside any inbound HTTP request, so there is no <code>x-preview-id</code> header on a queue poll.
+          </li>
+          <li>
+            <strong>Unchanged baseline services cannot safely multiplex databases:</strong>
+            If <code>api-mr-42</code> calls an unchanged baseline service (such as <code>auth</code>), that baseline pod serves staging and all other previews simultaneously, so its connection pool stays on staging's DB/Redis. If a preview needs an unchanged service to also read/write the preview DB/Redis, simply include it in <code>spec.services</code> with its baseline staging image and <code>meshRouting: true</code>.
+          </li>
+        </ol>
+      </section>
+
+      <!-- Comparison with mirrord -->
+      <section id="vs-mirrord" class="docs-section">
+        <h2>Comparison with mirrord Preview Environments</h2>
+        <p>
+          <strong>mirrord Preview Environments</strong> actually uses the <em>exact same approach</em> for databases and Redis (dedicated ephemeral branches + connection/env-var override, not mesh routing). The key difference is how HTTP traffic interception is implemented:
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Layer</th>
+                <th>mirrord Preview Environments</th>
+                <th><code>klados</code></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Postgres / DBs</strong></td>
+                <td><code>db_branches</code> spins up an ephemeral DB branch and overrides connection env vars in the preview pod.</td>
+                <td>CNPG branching (<code>pg18-reflink</code> or <code>snapshot-clone</code>) + injects <code>DATABASE_URL</code> via per-preview Secret.</td>
+              </tr>
+              <tr>
+                <td><strong>Redis (BullMQ / Streams / Pub/Sub)</strong></td>
+                <td><code>db_branches</code> (Redis) spins up an isolated Redis branch and overrides <code>REDIS_URL</code>.</td>
+                <td><code>redis.mode: ephemeral</code> deploys <code>redis-prev-&lt;name&gt;</code> and injects <code>REDIS_URL</code>.</td>
+              </tr>
+              <tr>
+                <td><strong>HTTP Routing</strong></td>
+                <td><strong>No mesh required.</strong> Injects a <strong>privileged agent</strong> into live baseline staging pods (<code>iptables</code>/socket interception) to steal matching requests and tunnel them to the preview pod.</td>
+                <td><strong>Standard Gateway API + GAMMA.</strong> Never touches or injects agents into live baseline pods; delegates east-west routing to Istio, Cilium, or Linkerd.</td>
+              </tr>
+              <tr>
+                <td><strong>Kafka / SQS / RMQ</strong></td>
+                <td>Built-in Queue Splitting using message header filters.</td>
+                <td>Ephemeral Redis covers BullMQ, Streams, and Pub/Sub.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- CNPG Postgres Branching -->
+      <section id="postgres" class="docs-section">
+        <h2>CloudNativePG (CNPG) Postgres Branching</h2>
+
+        <h3>Mode A: <code>pg18-reflink</code> (Fastest — Sub-Second, Zero Extra Pods)</h3>
+        <p>
+          Requires PostgreSQL 18+ on a CoW-capable filesystem (<strong>XFS with <code>reflink=1</code></strong>, <strong>Btrfs</strong>, or <strong>OpenEBS ZFS</strong>) with <code>file_copy_method: "clone"</code> enabled on the staging CNPG <code>Cluster</code>:
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>CNPG Cluster configuration</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: staging-pg
+  namespace: staging
+spec:
+  instances: 2
+  imageName: ghcr.io/cloudnative-pg/postgresql:18
+  postgresql:
+    parameters:
+      file_copy_method: "clone"</pre>
+        </div>
+
+        <div class="callout">
+          <strong>Lock-free template tip:</strong> Keep a quiet <code>staging_template</code> database (refreshed nightly or on <code>main</code> deploy) and set <code>spec.postgres.templateDatabase: staging_template</code>. Because <code>CREATE DATABASE ... WITH TEMPLATE</code> requires zero active connections on the template DB, this avoids lock contention with live staging traffic.
+        </div>
+
+        <h3>Mode B: <code>snapshot-clone</code> (Full Instance Isolation)</h3>
+        <p>
+          Bootstraps a dedicated 1-instance ephemeral CNPG <code>Cluster</code> (<code>pg-prev-&lt;name&gt;</code>) from a CSI <code>VolumeSnapshot</code>. Set <code>autoLatestSnapshot: true</code> alongside a CNPG <code>ScheduledBackup</code> (<code>method: volumeSnapshot</code>) to automatically pick the newest <code>readyToUse: true</code> snapshot labeled <code>cnpg.io/cluster: &lt;clusterRef&gt;</code> and boot straight into recovery in ~15–30 seconds—without waiting for a live snapshot and without deleting the shared snapshot on teardown.
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>Auto-latest snapshot-clone spec</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>postgres:
+  mode: snapshot-clone
+  clusterRef: staging-pg
+  autoLatestSnapshot: true
+  envVarName: DATABASE_URL</pre>
+        </div>
+      </section>
+
+      <!-- Redis Isolation -->
+      <section id="redis" class="docs-section">
+        <h2>Ephemeral Redis vs. Logical DB Mode</h2>
+        <div class="grid-2">
+          <div class="card">
+            <span class="pill pill-amber">Recommended</span>
+            <h3><code>mode: ephemeral</code></h3>
+            <p>
+              Creates a lightweight 1-replica <code>redis:7-alpine</code> Deployment + ClusterIP Service
+              (<code>redis-prev-&lt;name&gt;</code>, ~32Mi request, boots in &lt;1s) with persistence disabled.
+              Injects <code>REDIS_URL=redis://redis-prev-&lt;name&gt;:6379/0</code>. Required for
+              <strong>BullMQ, Redis Streams, and Redis Pub/Sub</strong> (since Pub/Sub is server-global across DB indexes).
+            </p>
+          </div>
+          <div class="card">
+            <span class="pill pill-cyan">Backwards-Compatible</span>
+            <h3><code>mode: logical-db</code></h3>
+            <p>
+              Leases an exclusive logical DB index (<code>1..maxDbIndex</code>, reserving <code>0</code> for baseline)
+              on a shared standalone Redis via optimistic locking on <code>ConfigMap/klados-redis-leases</code>,
+              and runs <code>SELECT &lt;idx&gt;</code> + <code>FLUSHDB</code> on teardown.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Zero-Code Integration -->
+      <section id="zero-code" class="docs-section">
+        <h2>Zero-Code Service Integration</h2>
+        <p>You do not need to modify application business logic to adopt <code>klados</code>:</p>
+
+        <h3>1. Custom DB &amp; Redis Environment Variables</h3>
+        <p>
+          Services do not have to hardcode <code>DATABASE_URL</code> or <code>REDIS_URL</code>. Configure
+          <code>spec.postgres.envVarName</code> and <code>spec.redis.envVarName</code> (or <code>--pg-env</code> /
+          <code>--redis-env</code>) to match whatever variable your app already reads. Per-service overrides are
+          supported via <code>spec.services[].envOverrides</code>.
+        </p>
+
+        <h3>2. Automating <code>x-preview-id</code> Propagation Without Code Changes</h3>
+        <ul>
+          <li>
+            <strong>Option A — OpenTelemetry Auto-Instrumentation (Recommended for polyglot stacks):</strong>
+            Deploy the OpenTelemetry Kubernetes Operator (or <code>@opentelemetry/auto-instrumentations-node</code> via <code>NODE_OPTIONS</code>). OTel automatically propagates W3C <code>baggage</code> across inbound and outbound HTTP/gRPC calls in Node.js, Java, Python, and .NET with zero app code changes.
+          </li>
+          <li>
+            <strong>Option B — Node.js <code>NODE_OPTIONS</code> Preload Script (Nx monorepos):</strong>
+            Mount a ~30-line <code>AsyncLocalStorage</code> preload script via a <code>ConfigMap</code> and set
+            <code>NODE_OPTIONS="--require /etc/klados/propagate.cjs"</code> on your staging Deployments (inherited automatically when <code>klados</code> clones them):
+          </li>
+        </ul>
+
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>/etc/klados/propagate.cjs (zero-dependency Node.js preload)</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>const { AsyncLocalStorage } = require('node:async_hooks');
+const http = require('node:http');
+const https = require('node:https');
+
+const HEADER = (process.env.PREVIEW_HEADER || 'x-preview-id').toLowerCase();
+const als = new AsyncLocalStorage();
+
+const origEmit = http.Server.prototype.emit;
+http.Server.prototype.emit = function (event, req, res) {
+  if (event === 'request' &amp;&amp; req?.headers?.[HEADER]) {
+    return als.run(String(req.headers[HEADER]), () =&gt; origEmit.call(this, event, req, res));
+  }
+  return origEmit.apply(this, arguments);
+};
+
+for (const mod of [http, https]) {
+  const origRequest = mod.request;
+  mod.request = function (...args) {
+    const id = als.getStore();
+    const req = origRequest.apply(this, args);
+    if (id &amp;&amp; !req.getHeader(HEADER)) req.setHeader(HEADER, id);
+    return req;
+  };
+}</pre>
+        </div>
+      </section>
+
+      <!-- CRD Reference -->
+      <section id="crd-reference" class="docs-section">
+        <h2>CRD Reference (<code>klados.dev/v1alpha1</code>)</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Field</th>
+                <th>Type / Values</th>
+                <th>Description</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>spec.baseNamespace</code></td>
+                <td><code>string</code> (required)</td>
+                <td>Namespace containing the baseline staging Deployments, Services, and HTTPRoutes.</td>
+              </tr>
+              <tr>
+                <td><code>spec.services[]</code></td>
+                <td><code>[]ServiceOverride</code></td>
+                <td>List of services to swap: <code>targetService</code>, <code>image</code>, <code>containerName</code>, <code>httpRouteRef</code>, <code>meshRouting</code>, <code>subdomainPrefix</code>, <code>envOverrides</code>.</td>
+              </tr>
+              <tr>
+                <td><code>spec.routing</code></td>
+                <td><code>RoutingSpec</code></td>
+                <td><code>mode</code> (<code>header</code> | <code>subdomain</code> | <code>both</code>), <code>headerName</code> (default <code>x-preview-id</code>), <code>headerValue</code>, <code>baseDomain</code>.</td>
+              </tr>
+              <tr>
+                <td><code>spec.postgres</code></td>
+                <td><code>PostgresSpec</code></td>
+                <td><code>mode</code> (<code>pg18-reflink</code> | <code>snapshot-clone</code> | <code>shared</code>), <code>clusterRef</code>, <code>templateDatabase</code>, <code>sourceSnapshotRef</code>, <code>autoLatestSnapshot</code>, <code>envVarName</code>.</td>
+              </tr>
+              <tr>
+                <td><code>spec.redis</code></td>
+                <td><code>RedisSpec</code></td>
+                <td><code>mode</code> (<code>ephemeral</code> | <code>logical-db</code>), <code>image</code> (default <code>redis:7-alpine</code>), <code>serviceRef</code>, <code>port</code>, <code>maxDbIndex</code>, <code>envVarName</code>.</td>
+              </tr>
+              <tr>
+                <td><code>spec.ttl</code></td>
+                <td><code>string</code> (default <code>24h</code>)</td>
+                <td>Go duration string after which the operator automatically deletes the preview and runs finalizer teardown.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- CLI & GitLab CI -->
+      <section id="cli-gitlab" class="docs-section">
+        <h2><code>klados</code> CLI &amp; GitLab CI (Nx Monorepo)</h2>
+        <p>
+          Use repeatable <code>--swap</code> flags to deploy every affected Nx app into a single preview environment:
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>klados up / status / logs / down</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre># Deploy multi-service preview (north-south + GAMMA mesh + worker)
+klados up mr-42 -n staging \
+  --swap api-service=registry.gitlab.com/org/api-service:mr-42,route=api-service-route \
+  --swap billing-service=registry.gitlab.com/org/billing-service:mr-42,mesh=true \
+  --swap worker-service=registry.gitlab.com/org/worker-service:mr-42 \
+  --base-domain staging.example.com \
+  --pg-cluster staging-pg --pg-mode pg18-reflink --pg-template-db staging_template \
+  --redis-mode ephemeral --wait --json
+
+# Or with CNPG auto-latest VolumeSnapshot
+klados up mr-42 -n staging \
+  --swap api-service=registry.gitlab.com/org/api-service:mr-42,route=api-service-route \
+  --pg-cluster staging-pg --pg-mode snapshot-clone --pg-auto-snapshot \
+  --redis-mode ephemeral --wait --json
+
+# Inspect, tail logs, and tear down
+klados status mr-42 -n staging --json
+klados list -n staging
+klados logs mr-42 -n staging -s billing-service --tail 100 -f
+klados down mr-42 -n staging --wait</pre>
+        </div>
+
+        <p style="margin-top: 18px;">
+          For GitLab Environments integration (<code>nx show projects --affected</code>, <code>on_stop</code>,
+          <code>auto_stop_in</code>, and <code>dotenv</code> <code>PREVIEW_URL</code>), include
+          <code>deploy/gitlab/.gitlab-ci.preview.yml</code> in your monorepo's <code>.gitlab-ci.yml</code>.
+        </p>
+      </section>
+    </main>
+  </div>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong>klados</strong> — Kubernetes Ephemeral Preview Environment Operator</span>
+      <a href="index.html">← Back to Landing Page</a>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

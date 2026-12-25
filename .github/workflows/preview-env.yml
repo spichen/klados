@@ -36,16 +36,16 @@ jobs:
           mkdir -p ~/.kube
           echo "${{ secrets.PREVIEW_KUBECONFIG }}" | base64 -d > ~/.kube/config
 
-      - name: Install previewctl
+      - name: Install klados
         uses: actions/setup-go@v5
         with:
           go-version: "1.25"
-      - run: go build -o /usr/local/bin/previewctl ./cmd/previewctl
+      - run: go build -o /usr/local/bin/klados ./cmd/klados
 
       - name: Deploy PreviewEnvironment and wait until Ready
         id: preview
         run: |
-          OUTPUT=$(previewctl up "pr-${{ github.event.pull_request.number }}" \
+          OUTPUT=$(klados up "pr-${{ github.event.pull_request.number }}" \
             --namespace "${PREVIEW_NAMESPACE}" \
             --service "${TARGET_SERVICE}" \
             --image "${IMAGE}" \
@@ -94,13 +94,13 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.25"
-      - run: go build -o /usr/local/bin/previewctl ./cmd/previewctl
+      - run: go build -o /usr/local/bin/klados ./cmd/klados
       - name: Configure kubeconfig
         run: |
           mkdir -p ~/.kube
           echo "${{ secrets.PREVIEW_KUBECONFIG }}" | base64 -d > ~/.kube/config
       - name: Tear down PreviewEnvironment
         run: |
-          previewctl down "pr-${{ github.event.pull_request.number }}" \
+          klados down "pr-${{ github.event.pull_request.number }}" \
             --namespace "${PREVIEW_NAMESPACE}" \
             --wait

@@ -1,4 +1,4 @@
-module github.com/preview-op/preview-env-operator
+module github.com/spichen/klados
 
 go 1.25.5
 

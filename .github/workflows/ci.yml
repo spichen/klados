@@ -19,5 +19,5 @@ jobs:
         run: go test -v -race ./...
       - name: Build binaries
         run: |
-          go build -o bin/preview-op ./cmd/manager
-          go build -o bin/previewctl ./cmd/previewctl
+          go build -o bin/klados-operator ./cmd/manager
+          go build -o bin/klados ./cmd/klados

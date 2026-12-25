@@ -15,7 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	previewv1alpha1 "github.com/preview-op/preview-env-operator/api/v1alpha1"
+	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
 )
 
 func newStatusCmd(gf *globalFlags) *cobra.Command {
@@ -116,7 +116,7 @@ func newLogsCmd(gf *globalFlags) *cobra.Command {
 			}
 
 			pods, err := cs.CoreV1().Pods(p.Spec.BaseNamespace).List(cmd.Context(), metav1.ListOptions{
-				LabelSelector: fmt.Sprintf("preview.dev/environment=%s,preview.dev/service=%s", p.Name, targetService),
+				LabelSelector: fmt.Sprintf("klados.dev/environment=%s,klados.dev/service=%s", p.Name, targetService),
 			})
 			if err != nil {
 				return err

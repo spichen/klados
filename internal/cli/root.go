@@ -17,7 +17,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	previewv1alpha1 "github.com/preview-op/preview-env-operator/api/v1alpha1"
+	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
 )
 
 // PreviewSummary is the structured output designed for both humans and AI coding agents.
@@ -172,14 +172,14 @@ func newKubeClient(kubeconfigPath string) (client.Client, *kubernetes.Clientset,
 	return c, cs, nil
 }
 
-// NewRootCmd constructs the root previewctl command.
+// NewRootCmd constructs the root klados command.
 func NewRootCmd() *cobra.Command {
 	gf := &globalFlags{}
 
 	rootCmd := &cobra.Command{
-		Use:   "previewctl",
+		Use:   "klados",
 		Short: "Deploy, inspect, and tear down ephemeral PreviewEnvironments",
-		Long:  "previewctl is a fast CLI for developers and AI coding agents to manage preview-op PreviewEnvironment resources.",
+		Long:  "klados is a fast CLI for developers and AI coding agents to manage Klados PreviewEnvironment resources.",
 	}
 
 	rootCmd.PersistentFlags().StringVarP(&gf.namespace, "namespace", "n", "staging", "Kubernetes namespace for PreviewEnvironment resources")
