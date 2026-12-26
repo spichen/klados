@@ -95,6 +95,9 @@ spec:
                       resources:
                         type: object
                         x-kubernetes-preserve-unknown-fields: true
+                      dev:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
                 postgres:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true

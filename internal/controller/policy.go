@@ -53,6 +53,74 @@ type PolicyConfig struct {
 	RequireImageAllowlist bool
 	// BlockCallerSecretRefs forbids PreviewEnvironment callers from referencing arbitrary Secrets outside ServiceProfiles.
 	BlockCallerSecretRefs bool
+	// AllowDevMode permits services[].dev.enabled=true (nil defaults to true; false denies dev mode).
+	AllowDevMode *bool
+	// BlockDevSyncMode forbids dev.mode="sync" while still permitting dev.mode="tunnel".
+	BlockDevSyncMode bool
+	// BlockDevFileExport blocks klados-tunnel from serving mounted files to developer laptops.
+	BlockDevFileExport bool
+	// RedactDevEnvKeys lists glob patterns stripped from env vars exported by klados-tunnel.
+	RedactDevEnvKeys []string
+}
+
+// ResolveDevPolicy combines static PolicyConfig + KladosClusterPolicy + KladosPolicy CRs
+// using most-restrictive-wins semantics for local dev mode.
+func (p *PolicyConfig) ResolveDevPolicy(
+	ctx context.Context,
+	c client.Client,
+	preview *previewv1alpha1.PreviewEnvironment,
+) (DevRuntimePolicy, error) {
+	res := DevRuntimePolicy{AllowDevMode: true}
+	if p != nil {
+		if p.AllowDevMode != nil && !*p.AllowDevMode {
+			res.AllowDevMode = false
+		}
+		res.BlockDevSyncMode = p.BlockDevSyncMode
+		res.BlockDevFileExport = p.BlockDevFileExport
+		res.RedactDevEnvKeys = append(res.RedactDevEnvKeys, p.RedactDevEnvKeys...)
+	}
+
+	applySpec := func(spec previewv1alpha1.KladosPolicySpec) {
+		if spec.AllowDevMode != nil && !*spec.AllowDevMode {
+			res.AllowDevMode = false
+		}
+		if spec.BlockDevSyncMode {
+			res.BlockDevSyncMode = true
+		}
+		if spec.BlockDevFileExport {
+			res.BlockDevFileExport = true
+		}
+		res.RedactDevEnvKeys = append(res.RedactDevEnvKeys, spec.RedactDevEnvKeys...)
+	}
+
+	if c != nil && preview != nil {
+		clusterPols := &previewv1alpha1.KladosClusterPolicyList{}
+		if err := c.List(ctx, clusterPols); err == nil {
+			for i := range clusterPols.Items {
+				applySpec(clusterPols.Items[i].Spec)
+			}
+		} else if !isPolicyCRDUnavailable(err) {
+			return res, fmt.Errorf("list KladosClusterPolicies: %w", err)
+		}
+
+		policyNamespaces := []string{preview.Namespace}
+		if preview.Spec.BaseNamespace != "" && preview.Spec.BaseNamespace != preview.Namespace {
+			policyNamespaces = append(policyNamespaces, preview.Spec.BaseNamespace)
+		}
+		for _, pns := range policyNamespaces {
+			nsPols := &previewv1alpha1.KladosPolicyList{}
+			if err := c.List(ctx, nsPols, client.InNamespace(pns)); err == nil {
+				for i := range nsPols.Items {
+					applySpec(nsPols.Items[i].Spec)
+				}
+			} else if !isPolicyCRDUnavailable(err) {
+				return res, fmt.Errorf("list KladosPolicies in %s: %w", pns, err)
+			}
+		}
+	}
+
+	res.RedactDevEnvKeys = mergeUniqueStrings(nil, res.RedactDevEnvKeys)
+	return res, nil
 }
 
 // Validate checks a PreviewEnvironment (and its resolved profiles) against static PolicyConfig,
@@ -86,6 +154,10 @@ func (p *PolicyConfig) ValidateResolved(
 			AllowCrossNamespace:     &p.AllowCrossNamespace,
 			MaxPreviewsPerNamespace: p.MaxPreviewsPerNamespace,
 			BlockCallerSecretRefs:   p.BlockCallerSecretRefs,
+			AllowDevMode:            p.AllowDevMode,
+			BlockDevSyncMode:        p.BlockDevSyncMode,
+			BlockDevFileExport:      p.BlockDevFileExport,
+			RedactDevEnvKeys:        p.RedactDevEnvKeys,
 		},
 	}
 
@@ -285,6 +357,30 @@ func (p *PolicyConfig) ValidateResolved(
 				for _, img := range manifestImgs {
 					if !checker.isImageAllowed(img) {
 						return "ImageNotAllowed", fmt.Errorf("image %q in manifest override for service %q is not in allowed registries %v", img, svc.TargetService, pol.AllowedImageRegistries)
+					}
+				}
+			}
+			if svc.Dev.IsEnabled() {
+				if pol.AllowDevMode != nil && !*pol.AllowDevMode {
+					return "DevModeDenied", fmt.Errorf("KladosPolicy forbids local dev mode on service %q", svc.TargetService)
+				}
+				mode := svc.Dev.EffectiveMode()
+				if mode != previewv1alpha1.DevModeTunnel && mode != previewv1alpha1.DevModeSync {
+					return "InvalidDevMode", fmt.Errorf("service %q has invalid dev.mode %q (expected tunnel or sync)", svc.TargetService, mode)
+				}
+				if mode == previewv1alpha1.DevModeSync {
+					if pol.BlockDevSyncMode {
+						return "DevSyncModeDenied", fmt.Errorf("KladosPolicy forbids dev.mode=sync on service %q", svc.TargetService)
+					}
+					if svc.Dev.Sync != nil {
+						if svc.Dev.Sync.Image != "" && !checker.isImageAllowed(svc.Dev.Sync.Image) {
+							return "ImageNotAllowed", fmt.Errorf("dev.sync.image %q for service %q is not in allowed registries %v", svc.Dev.Sync.Image, svc.TargetService, pol.AllowedImageRegistries)
+						}
+						if wd := strings.TrimSpace(svc.Dev.Sync.WorkDir); wd != "" {
+							if !strings.HasPrefix(wd, "/") || wd == "/" || strings.HasPrefix(wd, "/proc") || strings.HasPrefix(wd, "/sys") || strings.HasPrefix(wd, "/dev") {
+								return "InvalidDevSyncWorkDir", fmt.Errorf("dev.sync.workDir %q for service %q must be a non-root, non-system absolute path", wd, svc.TargetService)
+							}
+						}
 					}
 				}
 			}

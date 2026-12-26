@@ -17,6 +17,7 @@ type Config struct {
 	Tolerations      []corev1.Toleration
 	PostgresImage    string
 	RedisImage       string
+	TunnelImage      string
 	PostgresUID      *int64
 	RedisUID         *int64
 }
@@ -148,6 +149,18 @@ func (c *Config) EffectiveRedisImage(specImage, fallback string) string {
 		return c.RedisImage
 	}
 	if envImg := os.Getenv("KLADOS_REDIS_IMAGE"); envImg != "" {
+		return envImg
+	}
+	return fallback
+}
+
+// EffectiveTunnelImage resolves the operator-controlled klados-tunnel image from config,
+// KLADOS_TUNNEL_IMAGE, or the provided fallback.
+func (c *Config) EffectiveTunnelImage(fallback string) string {
+	if c != nil && c.TunnelImage != "" {
+		return c.TunnelImage
+	}
+	if envImg := os.Getenv("KLADOS_TUNNEL_IMAGE"); envImg != "" {
 		return envImg
 	}
 	return fallback

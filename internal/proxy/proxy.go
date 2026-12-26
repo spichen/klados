@@ -137,6 +137,7 @@ func NewHandler(c client.Client, cfg Config) (*Handler, error) {
 		targetHost = u.Host
 	}
 	rp := &httputil.ReverseProxy{
+		FlushInterval: -1,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(u)
 			pr.SetXForwarded()

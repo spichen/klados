@@ -72,3 +72,15 @@ spec:
                 blockNewWorkloads:
                   type: boolean
                   default: false
+                allowDevMode:
+                  type: boolean
+                blockDevSyncMode:
+                  type: boolean
+                  default: false
+                blockDevFileExport:
+                  type: boolean
+                  default: false
+                redactDevEnvKeys:
+                  type: array
+                  items:
+                    type: string

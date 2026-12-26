@@ -62,6 +62,11 @@ type ServiceProfileWorkload struct {
 	// Resources defines default CPU/memory resource overrides for preview replicas.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// Dev defines default local development settings (mode, ports, forwards, sync image/command)
+	// applied when a PreviewEnvironment enables dev mode on this workload.
+	// +optional
+	Dev *ServiceDevSpec `json:"dev,omitempty"`
 }
 
 // ServiceProfileSpec defines the platform-owned blueprint for safely previewing a logical service.

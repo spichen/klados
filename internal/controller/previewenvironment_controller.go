@@ -703,6 +703,37 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 	var podDiagnostics []string
 	svcReadyMap := make(map[string]bool, len(services))
 	svcDiagMap := make(map[string]string, len(services))
+	svcDevPortsMap := make(map[string][]int32, len(services))
+
+	anyDev := false
+	for _, svc := range services {
+		if svc.Dev.IsEnabled() {
+			anyDev = true
+			break
+		}
+	}
+	var (
+		devPolicy     DevRuntimePolicy
+		devAuthSecret string
+		tunnelImage   string
+	)
+	if anyDev {
+		var devPolErr error
+		devPolicy, devPolErr = r.Policy.ResolveDevPolicy(ctx, r.Client, preview)
+		if devPolErr != nil {
+			return ctrl.Result{}, fmt.Errorf("resolve dev policy: %w", devPolErr)
+		}
+		var secErr error
+		devAuthSecret, secErr = reconcileDevAuthSecret(ctx, r.Client, r.Scheme, preview, artifacts)
+		if secErr != nil {
+			if apierrors.IsConflict(secErr) {
+				return ctrl.Result{}, secErr
+			}
+			setCondition(preview, "WorkloadReady", "False", "DevAuthSecretFailed", secErr.Error())
+			return r.failPreview(ctx, preview, "WorkloadError", secErr.Error())
+		}
+		tunnelImage = r.PodDefaults.EffectiveTunnelImage(DefaultTunnelImage)
+	}
 
 	for _, svc := range services {
 		svcSecretEnvs := mergeSecretEnvMaps(globalSecretEnvs, perSvcSecretEnvs[svc.TargetService])
@@ -712,7 +743,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			lockedEnvs = resolved.LockedEnvOverrides[svc.TargetService]
 		}
 
-		ready, diagMsg, wErr := reconcileWorkload(ctx, r.Client, r.Scheme, preview, svc, bw, svcSecretEnvs, swappedSvcHosts, lockedEnvs, allHookOutputs, extraTemplateVars, esoSecretRenameMap, desiredReplicas, artifacts)
+		ready, diagMsg, devPorts, wErr := reconcileWorkload(ctx, r.Client, r.Scheme, preview, svc, bw, baselineSvcs[svc.TargetService], svcSecretEnvs, swappedSvcHosts, lockedEnvs, allHookOutputs, extraTemplateVars, esoSecretRenameMap, desiredReplicas, devPolicy, tunnelImage, devAuthSecret, artifacts)
 		if wErr != nil {
 			if apierrors.IsConflict(wErr) {
 				return ctrl.Result{}, wErr
@@ -739,6 +770,7 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 
 		svcReadyMap[svc.TargetService] = ready
 		svcDiagMap[svc.TargetService] = diagMsg
+		svcDevPortsMap[svc.TargetService] = devPorts
 		if !ready {
 			allReady = false
 			if diagMsg != "" {
@@ -832,6 +864,17 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 		if statusImage == "" {
 			statusImage = bw.primaryImage(svc.ContainerName)
 		}
+		var devMode previewv1alpha1.DevMode
+		var svcDevSecret string
+		if svc.Dev.IsEnabled() {
+			devMode = svc.Dev.EffectiveMode()
+			svcDevSecret = devAuthSecret
+			if devMode == previewv1alpha1.DevModeTunnel {
+				statusImage = tunnelImage
+			} else if svc.Dev.Sync != nil && svc.Dev.Sync.Image != "" {
+				statusImage = svc.Dev.Sync.Image
+			}
+		}
 		manifestPatched := !bw.FromManifest && svc.Manifest != nil &&
 			((svc.Manifest.PodSpecPatch != nil && len(strings.TrimSpace(string(svc.Manifest.PodSpecPatch.Raw))) > 0) ||
 				len(svc.Manifest.PodAnnotations) > 0 || len(svc.Manifest.RemovePodAnnotations) > 0 ||
@@ -847,6 +890,9 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			MeshRouteName:       rInfo.MeshRouteName,
 			ManifestPatched:     manifestPatched,
 			CreatedFromManifest: bw.FromManifest,
+			DevMode:             devMode,
+			DevPorts:            svcDevPortsMap[svc.TargetService],
+			DevSecretName:       svcDevSecret,
 		})
 	}
 	preview.Status.Services = svcStatuses

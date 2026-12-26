@@ -121,5 +121,5 @@ Klados connects preview workloads to isolated PostgreSQL and Redis instances usi
 | Redis and queues | Ephemeral Redis branch and queue splitting for Kafka, SQS, and RabbitMQ. | Password-protected, `NetworkPolicy`-isolated ephemeral Redis (BullMQ, Streams, and Pub/Sub) plus authenticated or TLS-enabled shared Redis. |
 | Governance and isolation blueprints | `MirrordPolicy` and `MirrordClusterPolicy` CRDs. | `KladosPolicy` and `KladosClusterPolicy`, CEL `ValidatingAdmissionPolicy`, locked `ServiceProfile` blueprints, and stateful hooks with dynamic outputs. |
 | Idle cost | Scale-to-zero (`idle_sleep_after_secs`) with wake-on-request. | Scale-to-zero (`idleSleepAfter`) with wake-on-request through `klados-proxy`. |
-| Local development inner-loop | `mirrord exec` runs local laptop code in the cluster context. | In-cluster pull request, CI, and AI-agent preview environments (container images). |
+| Local development inner-loop | `mirrord exec` runs local laptop code in the cluster context (requires privileged agent + `LD_PRELOAD`/SIP patching). | `klados dev` (`tunnel` mode via unprivileged `klados-tunnel` stub pod + `yamux`, plus `sync` mode for in-cluster file sync) — zero privileges, zero `LD_PRELOAD` (see [Local dev](local-dev.md)). |
 | Licensing | Commercial (mirrord for Teams or Enterprise). | Open-source Apache-2.0 (`klados.io/v1alpha1`). |

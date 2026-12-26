@@ -50,6 +50,16 @@ spec:
             {{- if gt (int .Values.policy.maxPreviewsPerNamespace) 0 }}
             - --max-previews-per-namespace={{ .Values.policy.maxPreviewsPerNamespace }}
             {{- end }}
+            - --allow-dev-mode={{ .Values.policy.allowDevMode }}
+            {{- if .Values.policy.blockDevSyncMode }}
+            - --block-dev-sync-mode=true
+            {{- end }}
+            {{- if .Values.policy.blockDevFileExport }}
+            - --block-dev-file-export=true
+            {{- end }}
+            {{- if .Values.policy.redactDevEnvKeys }}
+            - --redact-dev-env-keys={{ join "," .Values.policy.redactDevEnvKeys }}
+            {{- end }}
             {{- if .Values.helperPodDefaults.imagePullSecrets }}
             - --helper-image-pull-secrets={{ join "," .Values.helperPodDefaults.imagePullSecrets }}
             {{- end }}
@@ -68,6 +78,9 @@ spec:
             {{- end }}
             {{- if .Values.helperPodDefaults.redisImage }}
             - --redis-image={{ .Values.helperPodDefaults.redisImage }}
+            {{- end }}
+            {{- if .Values.helperPodDefaults.tunnelImage }}
+            - --tunnel-image={{ .Values.helperPodDefaults.tunnelImage }}
             {{- end }}
             {{- if gt (int .Values.helperPodDefaults.postgresUID) 0 }}
             - --helper-postgres-uid={{ .Values.helperPodDefaults.postgresUID }}

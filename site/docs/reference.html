@@ -50,6 +50,8 @@
           <div class="sidebar-title">Core concepts</div>
           <a class="sidebar-link" href="architecture.html">Architecture &amp; routing</a>
           <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
+          <a class="sidebar-link" href="helm-and-manifests.html">Helm &amp; manifest diffs</a>
+          <a class="sidebar-link" href="local-dev.html">Local hot-reload (klados dev)</a>
         </div>
 
         <div class="sidebar-group">
@@ -272,6 +274,11 @@ spec:
   blockCustomVolumeOverrides: true
   blockManifestOverrides: false
   blockNewWorkloads: false
+  allowDevMode: true
+  blockDevSyncMode: false
+  blockDevFileExport: false
+  redactDevEnvKeys:
+    - "*_MASTER_KEY"
   allowedImageRegistries:
     - registry.example.com/org/
   deniedServices:
@@ -377,6 +384,7 @@ klados up pr-42 -n app \
   --redis-mode ephemeral --wait --json
 
 # Inspect, renew, stream logs, and tear down
+klados dev alice --services web,api,worker
 klados status pr-42 -n app --json
 klados renew pr-42 -n app --ttl 24h
 klados list -n app

@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Local Hot-Reload (klados dev) — Klados Documentation</title>
+  <meta name="description" content="Run mixed-workload monorepo services with sub-second local hot reload against isolated Klados preview environments—zero Docker builds, zero privileged pods, and zero LD_PRELOAD hacks." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <img class="brand-mark-svg" src="../favicon.svg" width="36" height="36" alt="" aria-hidden="true" />
+        <span>klados</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../index.html" class="nav-keep">Home</a>
+        <a href="index.html" class="active nav-keep">Documentation</a>
+        <a href="ci.html">CI/CD</a>
+        <a href="../index.html#playground" class="btn btn-primary btn-sm">Live simulator</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container docs-layout docs-layout-wide">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <button id="docs-sidebar-toggle" class="docs-sidebar-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar-nav">
+        <span>Documentation menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+
+      <div id="docs-sidebar-nav" class="docs-sidebar-nav">
+        <div class="docs-search-wrap">
+          <input id="docs-search" class="docs-search" type="search" placeholder="Search all docs..." aria-label="Search all documentation" autocomplete="off" />
+          <span class="docs-search-kbd" aria-hidden="true">/</span>
+          <div id="docs-search-results" class="docs-search-results" role="region" aria-label="Search results"></div>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Getting started</div>
+          <a class="sidebar-link" href="index.html">Overview &amp; installation</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Core concepts</div>
+          <a class="sidebar-link" href="architecture.html">Architecture &amp; routing</a>
+          <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
+          <a class="sidebar-link" href="helm-and-manifests.html">Helm &amp; manifest diffs</a>
+          <a class="sidebar-link active" href="local-dev.html">Local hot-reload (klados dev)</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Stateful services</div>
+          <a class="sidebar-link" href="stateful-services.html">Overview</a>
+          <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
+          <a class="sidebar-link" href="redis.html">Redis</a>
+          <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
+          <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">CI/CD integration</div>
+          <a class="sidebar-link" href="ci.html">CI overview &amp; RBAC</a>
+          <a class="sidebar-link" href="ci-github.html">GitHub Actions</a>
+          <a class="sidebar-link" href="ci-gitlab.html">GitLab CI</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Monorepo</div>
+          <a class="sidebar-link" href="monorepo.html">Overview</a>
+          <a class="sidebar-link" href="monorepo-nx.html">Nx</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Runtimes &amp; CRDs</div>
+          <a class="sidebar-link" href="runtimes.html">Overview</a>
+          <a class="sidebar-link" href="agent-substrate.html">Agent Substrate</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Reference</div>
+          <a class="sidebar-link" href="reference.html">CRDs &amp; CLI reference</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+        <a href="index.html">Docs</a>
+        <span aria-hidden="true">/</span>
+        <span>Core concepts</span>
+        <span aria-hidden="true">/</span>
+        <span>Local hot-reload (klados dev)</span>
+      </nav>
+
+      <h1>Local hot-reload development (<code>klados dev</code>)</h1>
+      <p class="docs-lead">
+        Edit code on your laptop and reload in ~100–300ms against a real, isolated Klados preview environment—with zero Docker builds, zero privileged pods, zero <code>LD_PRELOAD</code>/SIP patching, and zero <code>sudo</code> VPN daemons.
+      </p>
+
+      <section id="modes" class="docs-section">
+        <h2>Two unified modes for mixed-workload monorepos</h2>
+        <p>
+          Inside a single <code>PreviewEnvironment</code>, you can mix native laptop services, in-cluster hot-reload containers, and unchanged/swapped cluster workloads—all sharing one isolated PostgreSQL branch, ephemeral Redis, <code>ephemeralServices</code>, and shareable preview URL:
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Mode</th>
+                <th>Where code runs</th>
+                <th>How it works</th>
+                <th>Best for</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong><code>tunnel</code></strong> (default)</td>
+                <td><strong>Natively on your laptop</strong> (<code>pnpm dev</code>, <code>vite</code>, <code>air</code>, <code>uvicorn --reload</code>, VS Code / GoLand)</td>
+                <td>Swaps the preview container for the unprivileged <code>klados-tunnel</code> stub pod while keeping all preview env vars, DB/Redis credentials, hooks, mounts, and <code>NetworkPolicy</code>. Bridges ingress &amp; egress over <code>yamux</code> via K8s API <code>pods/portforward</code> and rewrites cluster env URLs to local forwarders.</td>
+                <td>Web frontends (Vite/Next HMR), HTTP/gRPC APIs, background workers, and local IDE breakpoints.</td>
+              </tr>
+              <tr>
+                <td><strong><code>sync</code></strong></td>
+                <td><strong>In-cluster dev container</strong></td>
+                <td>Mounts a shared writable workspace (<code>emptyDir</code> or <code>ephemeralPVC</code> cache) into your dev container and injects <code>klados-tunnel</code> as a sidecar. Streams atomic <code>fsnotify</code> file deltas over <code>yamux</code>, forwards debug ports (<code>9229</code>, <code>2345</code>), and tails pod logs.</td>
+                <td>Linux-only native extensions, SPIFFE/mTLS services, or ultra-chatty DB loops where WAN latency matters.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="klados-yaml" class="docs-section">
+        <h2>Monorepo manifest (<code>klados.yaml</code>)</h2>
+        <p>
+          Check a <code>klados.yaml</code> into your monorepo root. <code>klados dev</code> auto-discovers it from your current or parent directory:
+        </p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>klados.yaml (mixed-workload monorepo)</span>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre>namespace: staging
+routing:
+  mode: proxy
+  proxyDomain: preview.example.com
+  baggage: true
+postgres:
+  cluster: main-pg
+  mode: ephemeral-schema
+  copyMode: schema
+redis:
+  mode: ephemeral
+
+services:
+  web:
+    mode: tunnel
+    dir: apps/web
+    command: ["pnpm", "dev", "--port", "5173"]
+    ports:
+      - remote: 3000
+        local: 5173
+
+  api:
+    mode: tunnel
+    dir: apps/api
+    command: ["pnpm", "dev"]
+    ports:
+      - remote: 8080
+        local: 3000
+    forwards:
+      - name: billing
+        host: billing.staging.svc
+        port: 8080
+    extraEnv:
+      LOG_LEVEL: debug
+
+  worker:
+    mode: tunnel
+    dir: apps/worker
+    command: ["go", "run", "./cmd/worker"]
+
+  substrate-backend:
+    mode: sync
+    dir: apps/substrate-backend
+    sync:
+      image: ghcr.io/myorg/go-dev:1.26
+      workDir: /workspace
+      command: ["air"]
+      cachePvcSize: 2Gi
+      debugPorts: [2345]
+      ignore: ["tmp", "*.log"]</pre>
+        </div>
+      </section>
+
+      <section id="workflows" class="docs-section">
+        <h2>CLI workflows</h2>
+        <div class="terminal" data-term-tabs>
+          <div class="terminal-bar">
+            <div class="terminal-left">
+              <div class="terminal-dots"><span></span><span></span><span></span></div>
+              <div class="term-tabs" role="tablist" aria-label="klados dev workflows">
+                <button type="button" class="term-tab active" data-term="monorepo" role="tab">Monorepo</button>
+                <button type="button" class="term-tab" data-term="adhoc" role="tab">Ad-hoc</button>
+                <button type="button" class="term-tab" data-term="ide" role="tab">IDE debugger</button>
+              </div>
+            </div>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+
+          <div class="term-panel active" data-term-panel="monorepo">
+<pre># Run selected services (mixing tunnel + sync modes) from klados.yaml
+klados dev alice --services web,api,worker
+
+# Run every service in klados.yaml
+klados dev alice --all
+
+# Mix local services with an in-cluster PR or baseline swap
+klados dev alice --services api --swap worker=ghcr.io/org/worker:pr-42</pre>
+          </div>
+
+          <div class="term-panel" data-term-panel="adhoc">
+<pre># No klados.yaml required
+klados dev alice -n staging -s api --port 8080:3000 -- pnpm --filter api dev
+
+# Attach a second service from another terminal (merges without clobbering api)
+klados dev alice -n staging -s worker -- go run ./cmd/worker</pre>
+          </div>
+
+          <div class="term-panel" data-term-panel="ide">
+<pre># Keep tunnels + DB/Redis forwarders alive and write rewritten env for VS Code / GoLand
+klados dev alice -n staging -s api --port 8080:3000 --env-file apps/api/.env.klados</pre>
+          </div>
+        </div>
+
+        <div class="callout">
+          <strong>Fast re-attach &amp; hot-reload grace:</strong> Pressing <code>Ctrl+C</code> detaches cleanly while keeping your preview DB/Redis warm for ~1s re-attach (pass <code>--down</code> to delete on exit). During local watcher restarts, <code>--reload-grace 3s</code> buffers transient <code>ECONNREFUSED</code> dials so browsers don't flash 502s.
+        </div>
+      </section>
+
+      <section id="env-and-networking" class="docs-section">
+        <h2>Environment rewriting, config mounts &amp; proxy</h2>
+        <ul>
+          <li><strong>Automatic URL &amp; split-host rewriting:</strong> Rewrites cluster-internal URLs (<code>postgres://</code>, <code>redis://</code>, <code>http://</code>, <code>amqp://</code>, <code>mongodb://</code>, <code>grpc://</code>, <code>kafka://</code>), split <code>*_HOST</code>/<code>*_PORT</code> pairs (<code>DB_HOST</code>/<code>DB_PORT</code>, <code>PGHOST</code>/<code>PGPORT</code>, <code>REDIS_HOST</code>/<code>REDIS_PORT</code>), and broker lists to deduplicated <code>127.0.0.1:&lt;port&gt;</code> forwarders. Public internet URLs (e.g. <code>https://api.stripe.com</code>) are never rewritten.</li>
+          <li><strong>Mounted ConfigMap materialization:</strong> Exports non-system mounted config files to a private <code>0700</code> temp directory (removed on exit) and rewrites env vars pointing at those paths (opt out with <code>--no-mount-files</code>).</li>
+          <li><strong>Cluster-aware HTTP CONNECT + SOCKS5 proxy:</strong> Exposes <code>KLADOS_PROXY_ADDR</code> (and optionally <code>HTTP_PROXY</code>/<code>HTTPS_PROXY</code>/<code>ALL_PROXY</code> via <code>--proxy-env</code>), tunneling <code>*.svc</code> traffic through the preview pod and dialing public hosts directly.</li>
+          <li><strong>Auto-reconnect &amp; idle-sleep keepalive:</strong> Transparently reconnects across laptop sleep/Wi-Fi drops while keeping all local <code>127.0.0.1:&lt;port&gt;</code> listeners bound on the same ports, and touches <code>klados.io/last-active-at</code> every 2 minutes.</li>
+        </ul>
+      </section>
+
+      <section id="multi-dev" class="docs-section">
+        <h2>Multi-developer concurrency on a shared cluster</h2>
+        <p>
+          Every developer gets an isolated <code>PreviewEnvironment</code>—so teams never conflict on a shared staging cluster:
+        </p>
+        <ul>
+          <li><strong>Separate stub pods, routes &amp; state:</strong> <code>klados dev alice -s api</code> creates <code>api-alice</code>, <code>https://alice.preview.example.com</code>, <code>prev-alice-dev-auth</code>, and Alice's own Postgres/Redis branch, completely isolated from Bob's <code>api-bob</code> and untouched baseline <code>api</code>.</li>
+          <li><strong>No port collisions:</strong> Local ports bind only on each developer's laptop, so Alice and Bob can both run <code>api</code> on <code>localhost:3000</code> simultaneously.</li>
+          <li><strong>Naming convention:</strong> Use per-developer or per-branch preview names (<code>alice</code>, <code>bob-billing</code>). Each <code>klados-tunnel</code> pod holds one active <code>yamux</code> session per service, though two developers can share one preview on <em>different</em> services via incremental merge.</li>
+        </ul>
+      </section>
+
+      <section id="security" class="docs-section">
+        <h2>Security &amp; <code>KladosPolicy</code> guardrails</h2>
+        <ul>
+          <li><strong>Zero privileges:</strong> <code>klados-tunnel</code> runs on <code>gcr.io/distroless/static:nonroot</code> (<code>USER 65532:65532</code>, <code>readOnlyRootFilesystem: true</code>, <code>allowPrivilegeEscalation: false</code>, all capabilities dropped).</li>
+          <li><strong>Loopback-only control plane:</strong> Control port <code>127.0.0.1:49152</code> is never exposed on a ClusterIP Service; attaching requires Kubernetes <code>pods/portforward</code> RBAC plus the per-preview 256-bit token from <code>Secret/prev-&lt;name&gt;-dev-auth</code>.</li>
+          <li><strong>Operator-controlled tunnel image:</strong> Configured via <code>--tunnel-image</code> / Helm <code>helperPodDefaults.tunnelImage</code>; callers cannot spoof it. <code>dev.sync.image</code> must still satisfy <code>allowedImageRegistries</code>.</li>
+          <li><strong>Declarative policy controls:</strong> Configure <code>allowDevMode</code>, <code>blockDevSyncMode</code>, <code>blockDevFileExport</code>, and <code>redactDevEnvKeys</code> (e.g. <code>["*_MASTER_KEY", "AWS_SECRET_*"]</code>) in <code>KladosPolicy</code> / <code>KladosClusterPolicy</code> or operator flags.</li>
+        </ul>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a class="doc-pager-link" href="helm-and-manifests.html">
+          <span class="doc-pager-label">← Previous</span>
+          <span class="doc-pager-title">Helm &amp; manifest diffs</span>
+        </a>
+        <a class="doc-pager-link doc-pager-next" href="stateful-services.html">
+          <span class="doc-pager-label">Next →</span>
+          <span class="doc-pager-title">Stateful services</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="docs-toc-title">On this page</div>
+      <a class="docs-toc-link active" href="#modes">Tunnel &amp; sync modes</a>
+      <a class="docs-toc-link" href="#klados-yaml">klados.yaml</a>
+      <a class="docs-toc-link" href="#workflows">CLI workflows</a>
+      <a class="docs-toc-link" href="#env-and-networking">Env &amp; networking</a>
+      <a class="docs-toc-link" href="#multi-dev">Multi-developer</a>
+      <a class="docs-toc-link" href="#security">Security &amp; policy</a>
+    </aside>
+  </div>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong>Klados</strong>: Ephemeral preview environment operator for Kubernetes</span>
+      <a href="../index.html">← Back to landing page</a>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

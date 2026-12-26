@@ -265,6 +265,71 @@ spec:
                             items:
                               type: object
                               x-kubernetes-preserve-unknown-fields: true
+                      dev:
+                        type: object
+                        description: Local hot-reload development settings ("tunnel" stub pod or "sync" in-cluster dev container + sidecar).
+                        properties:
+                          enabled:
+                            type: boolean
+                            default: false
+                          mode:
+                            type: string
+                            enum: [tunnel, sync]
+                            default: tunnel
+                          ports:
+                            type: array
+                            items:
+                              type: integer
+                              minimum: 1
+                              maximum: 65535
+                          skipInitContainers:
+                            type: boolean
+                            default: false
+                          forwards:
+                            type: array
+                            items:
+                              type: object
+                              required: [host, port]
+                              properties:
+                                name:
+                                  type: string
+                                host:
+                                  type: string
+                                  minLength: 1
+                                port:
+                                  type: integer
+                                  minimum: 1
+                                  maximum: 65535
+                                localPort:
+                                  type: integer
+                                  minimum: 0
+                                  maximum: 65535
+                          sync:
+                            type: object
+                            properties:
+                              image:
+                                type: string
+                              workDir:
+                                type: string
+                                default: /workspace
+                              command:
+                                type: array
+                                items:
+                                  type: string
+                              args:
+                                type: array
+                                items:
+                                  type: string
+                              cachePvcSize:
+                                type: string
+                              storageClassName:
+                                type: string
+                              debugPorts:
+                                type: array
+                                items:
+                                  type: integer
+                                  minimum: 1
+                                  maximum: 65535
                 routing:
                   type: object
                   properties:
@@ -1036,6 +1101,14 @@ spec:
                         type: boolean
                       createdFromManifest:
                         type: boolean
+                      devMode:
+                        type: string
+                      devPorts:
+                        type: array
+                        items:
+                          type: integer
+                      devSecretName:
+                        type: string
                 conditions:
                   type: array
                   items:

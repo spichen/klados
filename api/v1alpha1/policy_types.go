@@ -75,6 +75,24 @@ type KladosPolicySpec struct {
 	// patches against existing baseline services.
 	// +optional
 	BlockNewWorkloads bool `json:"blockNewWorkloads,omitempty"`
+
+	// AllowDevMode permits services[].dev.enabled=true ("tunnel" or "sync" local dev mode).
+	// Nil inherits operator default (--allow-dev-mode); false denies dev mode under most-restrictive-wins.
+	// +optional
+	AllowDevMode *bool `json:"allowDevMode,omitempty"`
+
+	// BlockDevSyncMode forbids dev.mode="sync" while still allowing dev.mode="tunnel".
+	// +optional
+	BlockDevSyncMode bool `json:"blockDevSyncMode,omitempty"`
+
+	// BlockDevFileExport prevents klados-tunnel from serving mounted ConfigMap/file contents to developer laptops.
+	// +optional
+	BlockDevFileExport bool `json:"blockDevFileExport,omitempty"`
+
+	// RedactDevEnvKeys lists glob patterns (e.g. "*_MASTER_KEY", "AWS_SECRET_*") of environment variable names
+	// that klados-tunnel must strip before returning resolved env vars to developer laptops.
+	// +optional
+	RedactDevEnvKeys []string `json:"redactDevEnvKeys,omitempty"`
 }
 
 // KladosPolicy is a namespaced governance policy enforced on PreviewEnvironments in the same namespace.

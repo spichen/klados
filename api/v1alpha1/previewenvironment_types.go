@@ -761,6 +761,10 @@ type ServiceOverride struct {
 	// pod annotations, Service port overrides, or a brand-new PR workload definition).
 	// +optional
 	Manifest *ServiceManifestOverride `json:"manifest,omitempty"`
+
+	// Dev enables local hot-reload development for this workload ("tunnel" stub pod or "sync" sidecar).
+	// +optional
+	Dev *ServiceDevSpec `json:"dev,omitempty"`
 }
 
 // EffectiveServiceName returns the baseline Kubernetes Service name for this override.
@@ -910,6 +914,9 @@ type ServiceStatus struct {
 	MeshRouteName       string       `json:"meshRouteName,omitempty"`
 	ManifestPatched     bool         `json:"manifestPatched,omitempty"`
 	CreatedFromManifest bool         `json:"createdFromManifest,omitempty"`
+	DevMode             DevMode      `json:"devMode,omitempty"`
+	DevPorts            []int32      `json:"devPorts,omitempty"`
+	DevSecretName       string       `json:"devSecretName,omitempty"`
 }
 
 // RegisteredTeardownHook records a postTeardown hook (along with whether it originated from a
@@ -1071,4 +1078,8 @@ func (p *PreviewEnvironment) PreviewWorkloadName() string {
 
 func (p *PreviewEnvironment) SecretName() string {
 	return truncateKubeLabelName("prev-" + p.Name + "-secrets")
+}
+
+func (p *PreviewEnvironment) DevAuthSecretName() string {
+	return truncateKubeLabelName("prev-" + p.Name + "-dev-auth")
 }

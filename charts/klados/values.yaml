@@ -30,6 +30,14 @@ policy:
   blockCallerSecretRefs: false
   # Maximum concurrent active PreviewEnvironments per namespace (0 = unlimited).
   maxPreviewsPerNamespace: 0
+  # Allow local dev mode (services[].dev.enabled=true). Set false on production-like clusters.
+  allowDevMode: true
+  # Forbid dev.mode=sync while still allowing dev.mode=tunnel.
+  blockDevSyncMode: false
+  # Prevent klados-tunnel from serving mounted ConfigMap/Secret files to developer laptops.
+  blockDevFileExport: false
+  # Env var glob patterns stripped before klados-tunnel exports env vars to laptops (e.g. ["*_MASTER_KEY"]).
+  redactDevEnvKeys: []
 
 # Operator-wide defaults applied to helper pods (SQL jobs, ephemeral Redis, hooks) (M9).
 helperPodDefaults:
@@ -38,6 +46,8 @@ helperPodDefaults:
   tolerations: []
   postgresImage: ""
   redisImage: ""
+  # Operator-controlled klados-tunnel image for klados dev stub pods and sync sidecars.
+  tunnelImage: ""
   # Optional non-root UID/GID overrides for mirrored/custom Postgres or Redis images (0 = auto-detect).
   postgresUID: 0
   redisUID: 0

@@ -154,6 +154,10 @@ spec:
   blockCallerSecretRefs: true                                # Allow profile secret refs & secretOverrides only
   blockManifestOverrides: false                              # Set true to disable caller services[].manifest & httpRouteOverrides
   blockNewWorkloads: false                                   # Set true to allow patching baseline services only (no createIfMissing)
+  allowDevMode: true                                         # Set false on production-like clusters to block klados dev
+  blockDevSyncMode: false                                    # Set true to permit tunnel mode only (block dev.mode=sync)
+  blockDevFileExport: false                                  # Set true to block mounted file export to developer laptops
+  redactDevEnvKeys: ["*_MASTER_KEY"]                         # Env var glob patterns stripped before export to laptops
   allowedImageRegistries:
     - registry.example.com/org/
   deniedServices:
@@ -198,6 +202,7 @@ Creates or updates a `PreviewEnvironment` (waiting for any terminating preview o
 ### Other commands
 
 ```bash
+klados dev alice --services web,api,worker   # Local hot-reload against preview (tunnel + sync modes; see docs/local-dev.md)
 klados diff --helm-chart ./charts/app --helm-base-ref origin/main -f values-staging.yaml
 klados status pr-42 -n app --json
 klados renew pr-42 -n app --ttl 24h          # Extend TTL or wake a sleeping preview

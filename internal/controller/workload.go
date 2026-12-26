@@ -647,7 +647,7 @@ func buildPreviewPodTemplateFull(
 
 // reconcileWorkload clones one baseline Deployment or StatefulSet with preview overrides.
 // When desiredReplicas is 0 (idle scale-to-zero), scales the preview workload to 0 replicas.
-// Returns (ready, podFailureMessage, error).
+// Returns (ready, podFailureMessage, resolvedDevPorts, error).
 func reconcileWorkload(
 	ctx context.Context,
 	c client.Client,
@@ -655,6 +655,7 @@ func reconcileWorkload(
 	preview *previewv1alpha1.PreviewEnvironment,
 	svc previewv1alpha1.ServiceOverride,
 	baseline *baselineWorkload,
+	baselineSvc *corev1.Service,
 	secretEnvMap map[string]string,
 	swappedSvcHosts map[string]string,
 	lockedEnvs []previewv1alpha1.EnvVarOverride,
@@ -662,11 +663,22 @@ func reconcileWorkload(
 	extraTemplateVars map[string]string,
 	esoSecretRenameMap map[string]string,
 	desiredReplicas int32,
+	devPolicy DevRuntimePolicy,
+	tunnelImage string,
+	devAuthSecret string,
 	artifacts *workloadReconcileArtifacts,
-) (bool, string, error) {
+) (bool, string, []int32, error) {
 	template, err := buildPreviewPodTemplateFull(ctx, c, scheme, preview, svc, baseline.Template, baseline.FromManifest, secretEnvMap, swappedSvcHosts, lockedEnvs, hookOutputs, extraTemplateVars, esoSecretRenameMap, artifacts)
 	if err != nil {
-		return false, "", err
+		return false, "", nil, err
+	}
+
+	var devPorts []int32
+	if svc.Dev.IsEnabled() {
+		devPorts, err = applyDevModeToPodTemplate(ctx, c, scheme, preview, svc, baselineSvc, &template, devPolicy, tunnelImage, devAuthSecret, artifacts)
+		if err != nil {
+			return false, "", nil, err
+		}
 	}
 
 	var ready bool
@@ -676,14 +688,14 @@ func reconcileWorkload(
 		ready, err = reconcileDeployment(ctx, c, scheme, preview, svc, template, desiredReplicas, artifacts)
 	}
 	if err != nil {
-		return false, "", err
+		return false, "", nil, err
 	}
 
 	var diagMsg string
 	if desiredReplicas > 0 && !ready {
 		diagMsg = inspectPreviewPodIssues(ctx, c, preview.Spec.BaseNamespace, preview.Name, svc.TargetService)
 	}
-	return ready, diagMsg, nil
+	return ready, diagMsg, devPorts, nil
 }
 
 func reconcileDeployment(
@@ -1238,7 +1250,7 @@ func cleanupStaleWorkloads(ctx context.Context, c client.Client, ns, previewName
 	}
 	for i := range secs.Items {
 		sec := &secs.Items[i]
-		if sec.Labels["klados.io/component"] != "secret-override" {
+		if sec.Labels["klados.io/component"] != "secret-override" && sec.Labels["klados.io/component"] != "dev-auth" {
 			continue
 		}
 		if _, keep := artifacts.Secrets[sec.Name]; !keep {
@@ -1352,7 +1364,7 @@ func cleanupWorkloads(ctx context.Context, c client.Client, preview *previewv1al
 		return fmt.Errorf("list preview Secrets for teardown: %w", err)
 	}
 	for i := range secs.Items {
-		if secs.Items[i].Labels["klados.io/component"] != "secret-override" {
+		if secs.Items[i].Labels["klados.io/component"] != "secret-override" && secs.Items[i].Labels["klados.io/component"] != "dev-auth" {
 			continue
 		}
 		if delErr := c.Delete(ctx, &secs.Items[i]); delErr != nil && !apierrors.IsNotFound(delErr) {

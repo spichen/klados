@@ -173,6 +173,12 @@ func resolveProfiles(
 						}
 					}
 				}
+				if callerSvc.Dev.IsEnabled() && callerSvc.Dev.Sync != nil && callerSvc.Dev.Sync.Image != "" {
+					if !pol.isImageAllowed(callerSvc.Dev.Sync.Image) {
+						return nil, "ImageNotAllowed", fmt.Errorf("dev.sync.image %q violates ServiceProfile %s/%s allowedImageRegistries %v",
+							callerSvc.Dev.Sync.Image, ns, profile.Name, profile.Spec.AllowedImageRegistries)
+					}
+				}
 			}
 		}
 
@@ -276,6 +282,9 @@ func mergeServiceWithProfileWorkload(
 	if pw.Resources != nil && (locked || out.Resources == nil) {
 		out.Resources = pw.Resources.DeepCopy()
 	}
+	if pw.Dev != nil && out.Dev.IsEnabled() {
+		out.Dev = mergeServiceDevSpec(out.Dev, pw.Dev, locked)
+	}
 
 	// Merge EnvOverrides, VolumeOverrides, ConfigMapOverrides, and Containers.
 	// When locked=true, profile entries come LAST so they override/enforce over caller entries.
@@ -291,6 +300,54 @@ func mergeServiceWithProfileWorkload(
 		out.ConfigMapOverrides = mergeConfigMapOverrides(pw.ConfigMapOverrides, caller.ConfigMapOverrides)
 		out.SecretOverrides = mergeSecretOverrides(pw.SecretOverrides, caller.SecretOverrides)
 		out.Containers = mergeContainerOverrides(pw.Containers, caller.Containers)
+	}
+	return out
+}
+
+func mergeServiceDevSpec(caller, prof *previewv1alpha1.ServiceDevSpec, locked bool) *previewv1alpha1.ServiceDevSpec {
+	if caller == nil {
+		return nil
+	}
+	out := caller.DeepCopy()
+	if prof == nil {
+		return out
+	}
+	if prof.Mode != "" && (locked || out.Mode == "") {
+		out.Mode = prof.Mode
+	}
+	if len(prof.Ports) > 0 && (locked || len(out.Ports) == 0) {
+		out.Ports = append([]int32(nil), prof.Ports...)
+	}
+	if len(prof.Forwards) > 0 {
+		out.Forwards = append(append([]previewv1alpha1.DevForwardSpec(nil), prof.Forwards...), out.Forwards...)
+	}
+	if prof.Sync != nil {
+		if out.Sync == nil {
+			out.Sync = prof.Sync.DeepCopy()
+		} else {
+			if prof.Sync.Image != "" && (locked || out.Sync.Image == "") {
+				out.Sync.Image = prof.Sync.Image
+			}
+			if prof.Sync.WorkDir != "" && (locked || out.Sync.WorkDir == "") {
+				out.Sync.WorkDir = prof.Sync.WorkDir
+			}
+			if len(prof.Sync.Command) > 0 && (locked || len(out.Sync.Command) == 0) {
+				out.Sync.Command = append([]string(nil), prof.Sync.Command...)
+			}
+			if len(prof.Sync.Args) > 0 && (locked || len(out.Sync.Args) == 0) {
+				out.Sync.Args = append([]string(nil), prof.Sync.Args...)
+			}
+			if prof.Sync.CachePVCSize != "" && (locked || out.Sync.CachePVCSize == "") {
+				out.Sync.CachePVCSize = prof.Sync.CachePVCSize
+			}
+			if prof.Sync.StorageClassName != nil && (locked || out.Sync.StorageClassName == nil) {
+				s := *prof.Sync.StorageClassName
+				out.Sync.StorageClassName = &s
+			}
+			if len(prof.Sync.DebugPorts) > 0 && len(out.Sync.DebugPorts) == 0 {
+				out.Sync.DebugPorts = append([]int32(nil), prof.Sync.DebugPorts...)
+			}
+		}
 	}
 	return out
 }

@@ -23,6 +23,7 @@
 
 **Klados** is an open-source Kubernetes operator (`klados-operator`), reverse proxy (`klados-proxy`), and CLI (`klados`) for spinning up isolated multi-service preview environments inside your existing staging cluster:
 
+- **Local hot-reload development (`klados dev`)** — Run mixed-workload monorepo services natively on your laptop (`tunnel` mode via unprivileged `klados-tunnel`) or with in-cluster file sync (`sync` mode), sharing your preview's isolated Postgres, Redis, and URL with zero Docker builds.
 - **Swap only changed services** — Clones only the modified Deployments/StatefulSets while reusing all unchanged staging workloads.
 - **Helm chart & manifest diff support** — Diffs PR Helm charts or Kubernetes manifests against baseline (`klados diff` / `klados up --helm-chart` / `--manifests`) to apply PodSpec patches, ConfigMaps, Service ports, HTTPRoutes, and brand-new PR workloads safely.
 - **Standard Gateway API & GAMMA routing** — Routes north-south and east-west preview traffic via W3C `baggage` / headers or `*.preview.<domain>` subdomains (`klados-proxy`) with zero agents on live pods.
@@ -68,6 +69,7 @@ Full multi-page docs and live simulator are available at **[klados.io/docs/](htt
 In-repo Markdown guides:
 
 - [Architecture, `klados-proxy`, `ServiceProfile` & GAMMA Mesh](docs/architecture.md)
+- [Local Hot-Reload Development (`klados dev`)](docs/local-dev.md)
 - [Helm Chart & Manifest Diff Support](docs/helm-and-manifests.md)
 - [PostgreSQL Isolation](docs/postgres.md)
 - [Redis Isolation](docs/redis.md)

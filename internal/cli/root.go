@@ -133,7 +133,11 @@ func printSummary(w io.Writer, s PreviewSummary, asJSON bool) error {
 			} else if svc.ManifestPatched {
 				manifestTag = " [patched]"
 			}
-			fmt.Fprintf(w, "  - %s (%s)%s ready=%v%s%s%s\n", svc.TargetService, svc.Image, manifestTag, svc.Ready, meshPart, urlPart, msgPart)
+			devTag := ""
+			if svc.DevMode != "" {
+				devTag = " [dev:" + string(svc.DevMode) + "]"
+			}
+			fmt.Fprintf(w, "  - %s (%s)%s%s ready=%v%s%s%s\n", svc.TargetService, svc.Image, manifestTag, devTag, svc.Ready, meshPart, urlPart, msgPart)
 		}
 	} else if s.TargetService != "" {
 		fmt.Fprintf(w, "Service:   %s (%s)\n", s.TargetService, s.Image)
@@ -243,6 +247,7 @@ func NewRootCmd() *cobra.Command {
 
 	rootCmd.AddCommand(
 		newUpCmd(gf),
+		newDevCmd(gf),
 		newDiffCmd(gf),
 		newStatusCmd(gf),
 		newListCmd(gf),

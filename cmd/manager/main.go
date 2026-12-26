@@ -63,8 +63,13 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 		helperTolerationsJSON   string
 		postgresImage           string
 		redisImage              string
+		tunnelImage             string
 		helperPostgresUID       int64
 		helperRedisUID          int64
+		allowDevMode            bool
+		blockDevSyncMode        bool
+		blockDevFileExport      bool
+		redactDevEnvKeys        string
 	)
 
 	fs := flag.NewFlagSet("klados-operator", flag.ContinueOnError)
@@ -81,6 +86,10 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 	fs.BoolVar(&allowCrossNamespace, "allow-cross-namespace", false, "Allow spec.baseNamespace to differ from PreviewEnvironment metadata.namespace.")
 	fs.BoolVar(&blockCallerSecretRefs, "block-caller-secret-refs", false, "Forbid PreviewEnvironment callers from referencing arbitrary Secrets outside ServiceProfiles.")
 	fs.IntVar(&maxPreviewsPerNamespace, "max-previews-per-namespace", 0, "Maximum concurrent active PreviewEnvironments per namespace (0 = unlimited).")
+	fs.BoolVar(&allowDevMode, "allow-dev-mode", true, "Allow local dev mode (services[].dev.enabled=true) in PreviewEnvironments.")
+	fs.BoolVar(&blockDevSyncMode, "block-dev-sync-mode", false, "Forbid dev.mode=sync while still allowing dev.mode=tunnel.")
+	fs.BoolVar(&blockDevFileExport, "block-dev-file-export", false, "Prevent klados-tunnel from exporting mounted files to developer laptops.")
+	fs.StringVar(&redactDevEnvKeys, "redact-dev-env-keys", "", "Comma-separated env var glob patterns stripped by klados-tunnel before exporting env vars to developer laptops.")
 
 	// Helper pod defaults for tainted nodes and air-gapped registries (M9, M13).
 	fs.StringVar(&helperPullSecrets, "helper-image-pull-secrets", "", "Comma-separated imagePullSecret names applied to helper pods (SQL jobs, ephemeral Redis, hooks).")
@@ -88,6 +97,7 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 	fs.StringVar(&helperTolerationsJSON, "helper-tolerations", "", "JSON array of Kubernetes Toleration objects applied to helper pods.")
 	fs.StringVar(&postgresImage, "postgres-image", "", "Default container image for Postgres SQL helper jobs (overrides KLADOS_POSTGRES_IMAGE).")
 	fs.StringVar(&redisImage, "redis-image", "", "Default container image for ephemeral Redis pods (overrides KLADOS_REDIS_IMAGE).")
+	fs.StringVar(&tunnelImage, "tunnel-image", "", "Container image for klados-tunnel local dev stub pods and sync sidecars (overrides KLADOS_TUNNEL_IMAGE).")
 	fs.Int64Var(&helperPostgresUID, "helper-postgres-uid", 0, "Optional non-root UID/GID override for Postgres helper pods (0 = auto-detect: 70 Alpine, 26 CloudNativePG, 999 Debian).")
 	fs.Int64Var(&helperRedisUID, "helper-redis-uid", 0, "Optional non-root UID/GID override for ephemeral Redis pods (0 = default 999).")
 
@@ -116,6 +126,7 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 		Tolerations:      tolerations,
 		PostgresImage:    postgresImage,
 		RedisImage:       redisImage,
+		TunnelImage:      tunnelImage,
 	}
 	if helperPostgresUID > 0 {
 		defaultsCfg.PostgresUID = &helperPostgresUID
@@ -132,6 +143,10 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 		AllowCrossNamespace:     allowCrossNamespace,
 		BlockCallerSecretRefs:   blockCallerSecretRefs,
 		MaxPreviewsPerNamespace: maxPreviewsPerNamespace,
+		AllowDevMode:            &allowDevMode,
+		BlockDevSyncMode:        blockDevSyncMode,
+		BlockDevFileExport:      blockDevFileExport,
+		RedactDevEnvKeys:        controller.ParseCSVList(redactDevEnvKeys),
 	}
 	if len(policyCfg.AllowedImageRegistries) == 0 && !policyCfg.RequireImageAllowlist {
 		setupLog.Info("WARNING: --allowed-image-registries is empty and --require-image-allowlist=false; set --allowed-image-registries, --require-image-allowlist=true, or a KladosClusterPolicy before running in shared clusters (S1)")

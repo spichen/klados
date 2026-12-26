@@ -51,6 +51,7 @@
           <a class="sidebar-link active" href="architecture.html">Architecture &amp; routing</a>
           <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
           <a class="sidebar-link" href="helm-and-manifests.html">Helm &amp; manifest diffs</a>
+          <a class="sidebar-link" href="local-dev.html">Local hot-reload (klados dev)</a>
         </div>
 
         <div class="sidebar-group">
@@ -291,6 +292,11 @@ spec:
                 <td><strong>Governance and idle cost</strong></td>
                 <td><code>MirrordPolicy</code> CRDs and idle scale-to-zero. Commercial license (mirrord for Teams or Enterprise).</td>
                 <td><code>KladosPolicy</code>, CEL admission, locked <code>ServiceProfile</code> blueprints, stateful hooks, and <code>idleSleepAfter</code>. Apache-2.0 open source.</td>
+              </tr>
+              <tr>
+                <td><strong>Local dev hot reload</strong></td>
+                <td><code>mirrord exec</code> injects <code>LD_PRELOAD</code>/SIP patches locally with a privileged cluster agent.</td>
+                <td><a href="local-dev.html"><code>klados dev</code></a> runs an unprivileged <code>klados-tunnel</code> stub pod (<code>tunnel</code>) or sidecar (<code>sync</code>) over <code>yamux</code>—zero privileges, zero <code>LD_PRELOAD</code>.</td>
               </tr>
             </tbody>
           </table>

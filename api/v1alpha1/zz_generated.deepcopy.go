@@ -735,6 +735,11 @@ func (in *ServiceOverride) DeepCopyInto(out *ServiceOverride) {
 		*out = new(ServiceManifestOverride)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.Dev != nil {
+		in, out := &in.Dev, &out.Dev
+		*out = new(ServiceDevSpec)
+		(*in).DeepCopyInto(*out)
+	}
 }
 
 // DeepCopy creates a new ServiceOverride.
@@ -750,6 +755,11 @@ func (in *ServiceOverride) DeepCopy() *ServiceOverride {
 // DeepCopyInto copies the receiver, writing into out.
 func (in *ServiceStatus) DeepCopyInto(out *ServiceStatus) {
 	*out = *in
+	if in.DevPorts != nil {
+		in, out := &in.DevPorts, &out.DevPorts
+		*out = make([]int32, len(*in))
+		copy(*out, *in)
+	}
 }
 
 // DeepCopy creates a new ServiceStatus.
@@ -818,6 +828,16 @@ func (in *KladosPolicySpec) DeepCopyInto(out *KladosPolicySpec) {
 	if in.AllowedPostgresModes != nil {
 		in, out := &in.AllowedPostgresModes, &out.AllowedPostgresModes
 		*out = make([]PostgresMode, len(*in))
+		copy(*out, *in)
+	}
+	if in.AllowDevMode != nil {
+		in, out := &in.AllowDevMode, &out.AllowDevMode
+		*out = new(bool)
+		**out = **in
+	}
+	if in.RedactDevEnvKeys != nil {
+		in, out := &in.RedactDevEnvKeys, &out.RedactDevEnvKeys
+		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
 }
@@ -994,6 +1014,11 @@ func (in *ServiceProfileWorkload) DeepCopyInto(out *ServiceProfileWorkload) {
 	if in.Resources != nil {
 		in, out := &in.Resources, &out.Resources
 		*out = new(corev1.ResourceRequirements)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.Dev != nil {
+		in, out := &in.Dev, &out.Dev
+		*out = new(ServiceDevSpec)
 		(*in).DeepCopyInto(*out)
 	}
 }
@@ -1459,6 +1484,86 @@ func (in *HTTPRouteOverride) DeepCopy() *HTTPRouteOverride {
 		return nil
 	}
 	out := new(HTTPRouteOverride)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *DevForwardSpec) DeepCopyInto(out *DevForwardSpec) {
+	*out = *in
+}
+
+// DeepCopy creates a new DevForwardSpec.
+func (in *DevForwardSpec) DeepCopy() *DevForwardSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(DevForwardSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *DevSyncSpec) DeepCopyInto(out *DevSyncSpec) {
+	*out = *in
+	if in.Command != nil {
+		in, out := &in.Command, &out.Command
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+	if in.Args != nil {
+		in, out := &in.Args, &out.Args
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+	if in.StorageClassName != nil {
+		in, out := &in.StorageClassName, &out.StorageClassName
+		*out = new(string)
+		**out = **in
+	}
+	if in.DebugPorts != nil {
+		in, out := &in.DebugPorts, &out.DebugPorts
+		*out = make([]int32, len(*in))
+		copy(*out, *in)
+	}
+}
+
+// DeepCopy creates a new DevSyncSpec.
+func (in *DevSyncSpec) DeepCopy() *DevSyncSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(DevSyncSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *ServiceDevSpec) DeepCopyInto(out *ServiceDevSpec) {
+	*out = *in
+	if in.Ports != nil {
+		in, out := &in.Ports, &out.Ports
+		*out = make([]int32, len(*in))
+		copy(*out, *in)
+	}
+	if in.Forwards != nil {
+		in, out := &in.Forwards, &out.Forwards
+		*out = make([]DevForwardSpec, len(*in))
+		copy(*out, *in)
+	}
+	if in.Sync != nil {
+		in, out := &in.Sync, &out.Sync
+		*out = new(DevSyncSpec)
+		(*in).DeepCopyInto(*out)
+	}
+}
+
+// DeepCopy creates a new ServiceDevSpec.
+func (in *ServiceDevSpec) DeepCopy() *ServiceDevSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(ServiceDevSpec)
 	in.DeepCopyInto(out)
 	return out
 }
