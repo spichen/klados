@@ -241,10 +241,14 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			svcErr = r.Get(ctx, types.NamespacedName{Namespace: ns, Name: svcName}, s)
 		}
 		if svcErr == nil {
-			baselineSvcs[svc.TargetService] = s
+			effectiveSvc := applyServiceManifestOverride(s, svc)
+			baselineSvcs[svc.TargetService] = effectiveSvc
 			swappedSvcHosts[svcName] = preview.WorkloadNameFor(svc.TargetService)
 		} else if !apierrors.IsNotFound(svcErr) {
 			return ctrl.Result{}, svcErr
+		} else if effectiveSvc := applyServiceManifestOverride(nil, svc); effectiveSvc != nil {
+			baselineSvcs[svc.TargetService] = effectiveSvc
+			swappedSvcHosts[svcName] = preview.WorkloadNameFor(svc.TargetService)
 		} else if svc.MeshRouting || effectiveHTTPRouteRef(preview, svc) != "" {
 			return r.failPreview(ctx, preview, "BaselineNotFound", fmt.Sprintf("baseline Service %s/%s required for routing: %v", ns, svcName, svcErr))
 		}
@@ -819,23 +823,30 @@ func (r *PreviewEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.R
 			preview.Status.RoutingHeader = rInfo.RoutingHeader
 			preview.Status.PreviewURL = rInfo.PreviewURL
 		}
-		if !primaryURLSet && effectiveHTTPRouteRef(preview, svc) != "" {
+		if !primaryURLSet && (effectiveHTTPRouteRef(preview, svc) != "" || (rInfo.PreviewURL != "" && !strings.Contains(rInfo.PreviewURL, ".svc:"))) {
 			preview.Status.PreviewURL = rInfo.PreviewURL
 			primaryURLSet = true
 		}
+		bw := baselineWorkloads[svc.TargetService]
 		statusImage := svc.Image
 		if statusImage == "" {
-			statusImage = baselineWorkloads[svc.TargetService].primaryImage(svc.ContainerName)
+			statusImage = bw.primaryImage(svc.ContainerName)
 		}
+		manifestPatched := !bw.FromManifest && svc.Manifest != nil &&
+			((svc.Manifest.PodSpecPatch != nil && len(strings.TrimSpace(string(svc.Manifest.PodSpecPatch.Raw))) > 0) ||
+				len(svc.Manifest.PodAnnotations) > 0 || len(svc.Manifest.RemovePodAnnotations) > 0 ||
+				svc.Manifest.Service != nil)
 		svcStatuses = append(svcStatuses, previewv1alpha1.ServiceStatus{
-			TargetService: svc.TargetService,
-			WorkloadKind:  baselineWorkloads[svc.TargetService].Kind,
-			WorkloadName:  preview.WorkloadNameFor(svc.TargetService),
-			Image:         statusImage,
-			Ready:         svcReadyMap[svc.TargetService],
-			Message:       svcDiagMap[svc.TargetService],
-			PreviewURL:    rInfo.PreviewURL,
-			MeshRouteName: rInfo.MeshRouteName,
+			TargetService:       svc.TargetService,
+			WorkloadKind:        bw.Kind,
+			WorkloadName:        preview.WorkloadNameFor(svc.TargetService),
+			Image:               statusImage,
+			Ready:               svcReadyMap[svc.TargetService],
+			Message:             svcDiagMap[svc.TargetService],
+			PreviewURL:          rInfo.PreviewURL,
+			MeshRouteName:       rInfo.MeshRouteName,
+			ManifestPatched:     manifestPatched,
+			CreatedFromManifest: bw.FromManifest,
 		})
 	}
 	preview.Status.Services = svcStatuses
@@ -1251,6 +1262,14 @@ func (r *PreviewEnvironmentReconciler) mapBaselineRouteToPreviews(ctx context.Co
 				if extraRef == obj.GetName() {
 					matched = true
 					break
+				}
+			}
+			if !matched {
+				for _, ov := range p.Spec.Routing.HTTPRouteOverrides {
+					if ov.Name == obj.GetName() {
+						matched = true
+						break
+					}
 				}
 			}
 		}

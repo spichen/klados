@@ -16,6 +16,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
 	"github.com/spichen/klados/internal/version"
@@ -126,7 +127,13 @@ func printSummary(w io.Writer, s PreviewSummary, asJSON bool) error {
 			if svc.Message != "" {
 				msgPart = " (" + svc.Message + ")"
 			}
-			fmt.Fprintf(w, "  - %s (%s) ready=%v%s%s%s\n", svc.TargetService, svc.Image, svc.Ready, meshPart, urlPart, msgPart)
+			manifestTag := ""
+			if svc.CreatedFromManifest {
+				manifestTag = " [new]"
+			} else if svc.ManifestPatched {
+				manifestTag = " [patched]"
+			}
+			fmt.Fprintf(w, "  - %s (%s)%s ready=%v%s%s%s\n", svc.TargetService, svc.Image, manifestTag, svc.Ready, meshPart, urlPart, msgPart)
 		}
 	} else if s.TargetService != "" {
 		fmt.Fprintf(w, "Service:   %s (%s)\n", s.TargetService, s.Image)
@@ -205,6 +212,7 @@ func newKubeClient(kubeconfigPath string) (client.Client, *kubernetes.Clientset,
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(gatewayv1.Install(scheme))
 	utilruntime.Must(previewv1alpha1.AddToScheme(scheme))
 
 	c, err := client.New(cfg, client.Options{Scheme: scheme})
@@ -235,6 +243,7 @@ func NewRootCmd() *cobra.Command {
 
 	rootCmd.AddCommand(
 		newUpCmd(gf),
+		newDiffCmd(gf),
 		newStatusCmd(gf),
 		newListCmd(gf),
 		newLogsCmd(gf),

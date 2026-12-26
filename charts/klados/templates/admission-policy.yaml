@@ -30,6 +30,8 @@ spec:
       message: "hostPath volumeOverrides in spec.services are denied by admission policy"
     - expression: "!has(object.spec.hooks) || ((!has(object.spec.hooks.preProvision) || object.spec.hooks.preProvision.all(h, (!has(h.serviceAccountName) || h.serviceAccountName == '') && (!has(h.tokenAudience) || h.tokenAudience == ''))) && (!has(object.spec.hooks.postTeardown) || object.spec.hooks.postTeardown.all(h, (!has(h.serviceAccountName) || h.serviceAccountName == '') && (!has(h.tokenAudience) || h.tokenAudience == ''))))"
       message: "caller hooks cannot specify serviceAccountName or tokenAudience (define privileged hooks in a ServiceProfile)"
+    - expression: "!has(object.spec.services) || object.spec.services.all(s, !has(s.manifest) || ((!has(s.manifest.podSpecPatch) || (!has(s.manifest.podSpecPatch.serviceAccountName) && (!has(s.manifest.podSpecPatch.hostNetwork) || !s.manifest.podSpecPatch.hostNetwork) && (!has(s.manifest.podSpecPatch.hostPID) || !s.manifest.podSpecPatch.hostPID) && (!has(s.manifest.podSpecPatch.hostIPC) || !s.manifest.podSpecPatch.hostIPC))) && (!has(s.manifest.podTemplate) || !has(s.manifest.podTemplate.spec) || ((!has(s.manifest.podTemplate.spec.serviceAccountName) || s.manifest.podTemplate.spec.serviceAccountName == '') && (!has(s.manifest.podTemplate.spec.hostNetwork) || !s.manifest.podTemplate.spec.hostNetwork) && (!has(s.manifest.podTemplate.spec.hostPID) || !s.manifest.podTemplate.spec.hostPID) && (!has(s.manifest.podTemplate.spec.hostIPC) || !s.manifest.podTemplate.spec.hostIPC)))))"
+      message: "manifest overrides cannot set serviceAccountName, hostNetwork, hostPID, or hostIPC"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

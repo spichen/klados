@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Helm &amp; Manifest Diffs — Klados Documentation</title>
+  <meta name="description" content="Apply PR Helm chart and Kubernetes manifest diffs (PodSpec patches, ConfigMaps, Service ports, HTTPRoutes, and brand-new workloads) safely inside branched Klados previews." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <img class="brand-mark-svg" src="../favicon.svg" width="36" height="36" alt="" aria-hidden="true" />
+        <span>klados</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../index.html" class="nav-keep">Home</a>
+        <a href="index.html" class="active nav-keep">Documentation</a>
+        <a href="ci.html">CI/CD</a>
+        <a href="../index.html#playground" class="btn btn-primary btn-sm">Live simulator</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="container docs-layout docs-layout-wide">
+    <aside class="docs-sidebar" aria-label="Documentation navigation">
+      <button id="docs-sidebar-toggle" class="docs-sidebar-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar-nav">
+        <span>Documentation menu</span>
+        <span aria-hidden="true">☰</span>
+      </button>
+
+      <div id="docs-sidebar-nav" class="docs-sidebar-nav">
+        <div class="docs-search-wrap">
+          <input id="docs-search" class="docs-search" type="search" placeholder="Search all docs..." aria-label="Search all documentation" autocomplete="off" />
+          <span class="docs-search-kbd" aria-hidden="true">/</span>
+          <div id="docs-search-results" class="docs-search-results" role="region" aria-label="Search results"></div>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Getting started</div>
+          <a class="sidebar-link" href="index.html">Overview &amp; installation</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Core concepts</div>
+          <a class="sidebar-link" href="architecture.html">Architecture &amp; routing</a>
+          <a class="sidebar-link" href="zero-code.html">Zero-code integration</a>
+          <a class="sidebar-link active" href="helm-and-manifests.html">Helm &amp; manifest diffs</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Stateful services</div>
+          <a class="sidebar-link" href="stateful-services.html">Overview</a>
+          <a class="sidebar-link" href="postgres.html">PostgreSQL</a>
+          <a class="sidebar-link" href="redis.html">Redis</a>
+          <a class="sidebar-link" href="vault.html">Vault &amp; OpenBao</a>
+          <a class="sidebar-link" href="minio.html">MinIO &amp; S3</a>
+          <a class="sidebar-link" href="statefulsets.html">StatefulSets &amp; Ephemeral</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">CI/CD integration</div>
+          <a class="sidebar-link" href="ci.html">CI overview &amp; RBAC</a>
+          <a class="sidebar-link" href="ci-github.html">GitHub Actions</a>
+          <a class="sidebar-link" href="ci-gitlab.html">GitLab CI</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Monorepo</div>
+          <a class="sidebar-link" href="monorepo.html">Overview</a>
+          <a class="sidebar-link" href="monorepo-nx.html">Nx</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Runtimes &amp; CRDs</div>
+          <a class="sidebar-link" href="runtimes.html">Overview</a>
+          <a class="sidebar-link" href="agent-substrate.html">Agent Substrate</a>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-title">Reference</div>
+          <a class="sidebar-link" href="reference.html">CRDs &amp; CLI reference</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="docs-content">
+      <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+        <a href="index.html">Docs</a>
+        <span aria-hidden="true">/</span>
+        <span>Core concepts</span>
+        <span aria-hidden="true">/</span>
+        <span>Helm &amp; manifest diffs</span>
+      </nav>
+
+      <h1>Helm chart &amp; manifest diffs</h1>
+      <p class="docs-lead">
+        Bring pull request changes to Helm charts, Kustomize overlays, or plain Kubernetes YAML directly into branched previews—without mutating baseline staging resources and without running Git or Helm inside the cluster.
+      </p>
+
+      <section id="how-it-works" class="docs-section">
+        <h2>How it works</h2>
+        <p>
+          By default, Klados clones live baseline workloads from <code>spec.baseNamespace</code>. When a PR also modifies Kubernetes manifests, the <code>klados</code> CLI renders and diffs the PR manifests against the baseline and stores structured overrides on the <code>PreviewEnvironment</code> CR:
+        </p>
+        <ul>
+          <li><strong>Modified <code>Deployment</code> / <code>StatefulSet</code>:</strong> Computed as a Kubernetes Strategic Merge Patch (<code>services[].manifest.podSpecPatch</code>) plus pod annotation diffs.</li>
+          <li><strong>Brand-new <code>Deployment</code> / <code>StatefulSet</code>:</strong> Provisioned with <code>createIfMissing: true</code> and <code>podTemplate</code> (plus <code>volumeClaimTemplates</code> for <code>StatefulSet</code>s), wired to preview Postgres/Redis/<code>rewriteServiceUrls</code>, and cleaned up on teardown.</li>
+          <li><strong>Modified or new <code>ConfigMap</code>:</strong> Cloned/created with preview-scoped names (<code>configMapOverrides</code> with <code>data</code> and <code>removeKeys</code>) and rewired into preview pods. Workloads referencing a changed <code>ConfigMap</code> are automatically included in the preview.</li>
+          <li><strong>Modified or new <code>Service</code>:</strong> Port and headless updates (<code>services[].manifest.service</code>) apply to <code>&lt;svc&gt;-&lt;preview&gt;</code> without touching the baseline <code>Service</code>.</li>
+          <li><strong>Modified or new <code>HTTPRoute</code>:</strong> Stored in <code>routing.httpRouteOverrides</code> and applied to preview header/subdomain routes with <code>BackendRefs</code> automatically rewritten to preview Services.</li>
+        </ul>
+      </section>
+
+      <section id="cli-workflow" class="docs-section">
+        <h2>CLI workflow: <code>klados diff</code> &amp; <code>klados up</code></h2>
+        <p>
+          Preview chart changes offline with <code>klados diff</code>, then apply them alongside your PR-built images with <code>klados up</code>:
+        </p>
+
+        <div class="terminal" data-term-tabs>
+          <div class="terminal-bar">
+            <div class="terminal-left">
+              <div class="terminal-dots"><span></span><span></span><span></span></div>
+              <div class="term-tabs" role="tablist" aria-label="Manifest diff input mode">
+                <button type="button" class="term-tab active" data-term="helm" role="tab">Helm + Git ref</button>
+                <button type="button" class="term-tab" data-term="yaml" role="tab">Rendered YAML</button>
+                <button type="button" class="term-tab" data-term="live" role="tab">Stdin vs live cluster</button>
+              </div>
+            </div>
+            <button class="copy-btn" type="button">Copy</button>
+          </div>
+
+          <div class="term-panel active" data-term-panel="helm">
+<pre># Preview the diff against origin/main (uses git archive; never touches your working tree)
+klados diff \
+  --helm-chart ./charts/app \
+  --helm-base-ref origin/main \
+  -f ./charts/app/values-staging.yaml \
+  --on-unsupported-diff fail
+
+# Deploy PR image + PR Helm chart diff into a branched preview
+klados up pr-42 -n staging \
+  --swap api=ghcr.io/org/api:pr-42 \
+  --helm-chart ./charts/app \
+  --helm-base-ref origin/main \
+  -f ./charts/app/values-staging.yaml \
+  --routing-mode proxy --proxy-domain preview.example.com \
+  --rewrite-service-urls --wait</pre>
+          </div>
+
+          <div class="term-panel" data-term-panel="yaml">
+<pre># Works with Helm, Kustomize, Jsonnet, CDK8s, or plain YAML
+klados diff --base-manifests base.yaml --manifests pr.yaml --json
+
+klados up pr-42 -n staging \
+  --swap api=ghcr.io/org/api:pr-42 \
+  --base-manifests base.yaml \
+  --manifests pr.yaml \
+  --on-unsupported-diff warn \
+  --wait</pre>
+          </div>
+
+          <div class="term-panel" data-term-panel="live">
+<pre># Omit --base-manifests to diff rendered PR manifests directly against live staging resources
+helm template app ./charts/app -f values-staging.yaml | \
+  klados up pr-42 -n staging \
+    --swap api=ghcr.io/org/api:pr-42 \
+    --manifests - --wait</pre>
+          </div>
+        </div>
+      </section>
+
+      <section id="supported-changes" class="docs-section">
+        <h2>Supported vs. unsupported resource diffs</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Resource / change</th>
+                <th>Supported</th>
+                <th>Behavior in branched preview</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>Deployment</code> / <code>StatefulSet</code> <code>PodSpec</code> (args, probes, ports, env, sidecars, initContainers, volumes, resources, safe <code>securityContext</code>)</td>
+                <td><strong>Yes</strong></td>
+                <td>Applied via Strategic Merge Patch before Klados isolation and locked <code>ServiceProfile</code> guardrails.</td>
+              </tr>
+              <tr>
+                <td>Brand-new <code>Deployment</code> / <code>StatefulSet</code> + <code>Service</code> in PR</td>
+                <td><strong>Yes</strong></td>
+                <td>Provisioned as <code>&lt;svc&gt;-&lt;preview&gt;</code> with <code>createIfMissing: true</code>; deleted automatically on teardown.</td>
+              </tr>
+              <tr>
+                <td>Modified or new <code>ConfigMap</code></td>
+                <td><strong>Yes</strong></td>
+                <td>Cloned/created with preview-scoped name (including key removals) and rewired into preview pods.</td>
+              </tr>
+              <tr>
+                <td>Modified <code>Service</code> ports / headless mode</td>
+                <td><strong>Yes</strong></td>
+                <td>Applied to preview <code>Service</code>; baseline <code>Service</code> untouched.</td>
+              </tr>
+              <tr>
+                <td>Modified or new <code>HTTPRoute</code> rules</td>
+                <td><strong>Yes</strong></td>
+                <td>Applied to preview header/subdomain routes with rewritten backends; baseline <code>HTTPRoute</code> untouched.</td>
+              </tr>
+              <tr>
+                <td>Unchanged RBAC, <code>ServiceAccount</code>, <code>HPA</code>, <code>PDB</code></td>
+                <td><strong>Ignored</strong></td>
+                <td>Filtered cleanly (including <code>helm.sh/chart</code> and <code>app.kubernetes.io/version</code> bumps).</td>
+              </tr>
+              <tr>
+                <td>Modified/added <code>Secret</code>, <code>Role</code>, <code>ClusterRole</code>, <code>ServiceAccount</code>, <code>CRD</code>, <code>Ingress</code>, <code>Job</code>, <code>CronJob</code>, standalone <code>PVC</code>, or deleted baseline resources</td>
+                <td><strong>Reported</strong></td>
+                <td>Controlled by <code>--on-unsupported-diff=warn|fail|ignore</code> (default <code>warn</code>).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="security" class="docs-section">
+        <h2>Strict security guardrails &amp; <code>KladosPolicy</code></h2>
+        <p>
+          Manifest overrides are strict by default at both Kubernetes admission (<code>ValidatingAdmissionPolicy</code>) and operator reconciliation:
+        </p>
+        <ul>
+          <li><strong>Image registry allowlists:</strong> Every container and <code>initContainer</code> image in <code>podSpecPatch</code> and <code>podTemplate</code> (including newly added sidecars) is enforced against <code>allowedImageRegistries</code>.</li>
+          <li><strong>No privilege or ServiceAccount escalation:</strong> Caller manifests cannot modify <code>serviceAccountName</code>, set <code>automountServiceAccountToken: true</code>, enable <code>hostNetwork</code>/<code>hostPID</code>/<code>hostIPC</code>, set <code>nodeName</code>, <code>runtimeClassName</code>, <code>hostPort</code>, <code>ephemeralContainers</code>, <code>privileged: true</code>, <code>allowPrivilegeEscalation: true</code>, <code>runAsUser: 0</code>, or Linux capabilities other than <code>NET_BIND_SERVICE</code>.</li>
+          <li><strong>No <code>hostPath</code>, CSI, or baseline PVC hijacking:</strong> Only pod-scoped volume sources (<code>emptyDir</code>, <code>configMap</code>, <code>downwardAPI</code>, <code>projected</code>) are allowed; arbitrary <code>persistentVolumeClaim</code> mounts and protected secrets are rejected.</li>
+          <li><strong>Locked <code>ServiceProfile</code> precedence:</strong> Locked profile <code>envOverrides</code> and <code>volumeOverrides</code> always apply <em>after</em> PR manifest patches so PR charts cannot re-enable global sweepers or weaken isolation.</li>
+          <li><strong><code>KladosPolicy</code> controls:</strong> Set <code>blockManifestOverrides: true</code> to disable all caller manifest overrides, or <code>blockNewWorkloads: true</code> to allow patching existing baseline services only.</li>
+        </ul>
+      </section>
+
+      <nav class="doc-pager" aria-label="Pagination">
+        <a class="doc-pager-link" href="zero-code.html">
+          <span class="doc-pager-label">← Previous</span>
+          <span class="doc-pager-title">Zero-code integration</span>
+        </a>
+        <a class="doc-pager-link doc-pager-next" href="stateful-services.html">
+          <span class="doc-pager-label">Next →</span>
+          <span class="doc-pager-title">Stateful services</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="docs-toc" aria-label="On this page">
+      <div class="docs-toc-title">On this page</div>
+      <a class="docs-toc-link active" href="#how-it-works">How it works</a>
+      <a class="docs-toc-link" href="#cli-workflow">CLI workflow</a>
+      <a class="docs-toc-link" href="#supported-changes">Supported diffs</a>
+      <a class="docs-toc-link" href="#security">Security &amp; policies</a>
+    </aside>
+  </div>
+
+  <footer>
+    <div class="container footer-inner">
+      <span><strong>Klados</strong>: Ephemeral preview environment operator for Kubernetes</span>
+      <a href="../index.html">← Back to landing page</a>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	previewv1alpha1 "github.com/spichen/klados/api/v1alpha1"
+	"github.com/spichen/klados/internal/manifestdiff"
 )
 
 // parseSwapSpec parses a --swap flag value of the form:
@@ -255,6 +256,7 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 		idleSleepAfter     string
 		envOverrides       []string
 		unsetEnvs          []string
+		mf                 manifestFlags
 		wait               bool
 		timeout            time.Duration
 	)
@@ -278,8 +280,12 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 				services = append(services, svc)
 			}
 
-			if len(services) == 0 && targetService == "" {
-				return fmt.Errorf("provide either --swap <service>[=<image>] (repeatable) or --service <name> (with optional --image)")
+			if err := mf.validate(); err != nil {
+				return err
+			}
+
+			if len(services) == 0 && targetService == "" && !mf.enabled() {
+				return fmt.Errorf("provide --swap <service>[=<image>] (repeatable), --service <name>, or --manifests/--helm-chart")
 			}
 			if len(services) == 0 && cmd.Flags().Changed("image") && strings.TrimSpace(image) == "" {
 				return fmt.Errorf("--image cannot be empty when explicitly specified (omit --image to inherit baseline image)")
@@ -288,6 +294,17 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 			c, _, err := newKubeClient(gf.kubeconfig)
 			if err != nil {
 				return err
+			}
+
+			var diffRes *manifestdiff.DiffResult
+			if mf.enabled() {
+				diffRes, err = mf.computeManifestDiff(cmd.Context(), cmd.InOrStdin(), baseNamespace, c)
+				if err != nil {
+					return err
+				}
+				if err := mf.handleDiffWarningsAndPolicy(cmd.ErrOrStderr(), diffRes); err != nil {
+					return err
+				}
 			}
 
 			var overrides []previewv1alpha1.EnvVarOverride
@@ -383,6 +400,13 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 				spec.Redis = &previewv1alpha1.RedisSpec{Enabled: &disabled}
 			}
 
+			if diffRes != nil {
+				manifestdiff.ApplyDiffToSpec(&spec, diffRes)
+			}
+			if len(spec.Services) == 0 && spec.TargetService == "" {
+				return fmt.Errorf("no changed workloads found in manifest diff and no --swap/--service provided")
+			}
+
 			ctx := cmd.Context()
 			key := types.NamespacedName{Namespace: gf.namespace, Name: name}
 			existing, err := upsertPreview(ctx, c, key, spec, timeout, 2*time.Second)
@@ -443,6 +467,7 @@ func newUpCmd(gf *globalFlags) *cobra.Command {
 	cmd.Flags().StringVar(&idleSleepAfter, "idle-sleep-after", "", "Idle duration before scaling preview workloads to 0 replicas (e.g. 30m)")
 	cmd.Flags().StringArrayVar(&envOverrides, "env", nil, "Additional environment variable override (KEY=VALUE, repeatable)")
 	cmd.Flags().StringArrayVar(&unsetEnvs, "unset-env", nil, "Remove an environment variable from preview pods (repeatable)")
+	mf.addFlags(cmd)
 	cmd.Flags().BoolVar(&wait, "wait", false, "Wait until PreviewEnvironment reaches Ready phase for the new generation")
 	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Minute, "Maximum duration to wait when --wait is set")
 

@@ -123,12 +123,12 @@
               <tr>
                 <td><code>spec.services[]</code></td>
                 <td><code>[]ServiceOverride</code></td>
-                <td>List of <code>Deployment</code>, <code>StatefulSet</code>, or <code>ServiceProfile</code> targets: <code>targetService</code>, <code>profileRef</code>, <code>workloadKind</code>, <code>serviceName</code>, optional <code>image</code> (inherits baseline image when omitted), <code>containers</code>, <code>updateInitContainers</code>, <code>httpRouteRef</code>, <code>meshRouting</code>, <code>envOverrides</code>, <code>volumeOverrides</code>, <code>configMapOverrides</code>, <code>secretOverrides</code>, and <code>resources</code>.</td>
+                <td>List of <code>Deployment</code>, <code>StatefulSet</code>, or <code>ServiceProfile</code> targets: <code>targetService</code>, <code>profileRef</code>, <code>workloadKind</code>, <code>serviceName</code>, optional <code>image</code> (inherits baseline image when omitted), <code>containers</code>, <code>updateInitContainers</code>, <code>httpRouteRef</code>, <code>meshRouting</code>, <code>envOverrides</code>, <code>volumeOverrides</code>, <code>configMapOverrides</code> (with <code>removeKeys</code>), <code>secretOverrides</code>, <code>resources</code>, and <code>manifest</code> (<code>podSpecPatch</code>, <code>podTemplate</code>, <code>createIfMissing</code>, <code>podAnnotations</code>, <code>service</code>, <code>volumeClaimTemplates</code>).</td>
               </tr>
               <tr>
                 <td><code>spec.routing</code></td>
                 <td><code>RoutingSpec</code></td>
-                <td><code>mode</code> (<code>header</code>, <code>subdomain</code>, <code>both</code>, or <code>proxy</code>), <code>useBaggage</code>, <code>baggageKey</code>, <code>randomHeaderValue</code>, <code>proxyBaseDomain</code>, <code>unifiedSubdomain</code>, and <code>rewriteServiceUrls</code>.</td>
+                <td><code>mode</code> (<code>header</code>, <code>subdomain</code>, <code>both</code>, or <code>proxy</code>), <code>useBaggage</code>, <code>baggageKey</code>, <code>randomHeaderValue</code>, <code>proxyBaseDomain</code>, <code>unifiedSubdomain</code>, <code>rewriteServiceUrls</code>, and <code>httpRouteOverrides[]</code>.</td>
               </tr>
               <tr>
                 <td><code>spec.postgres</code></td>
@@ -270,6 +270,8 @@ spec:
   requireServiceProfile: true
   blockCustomHooks: true
   blockCustomVolumeOverrides: true
+  blockManifestOverrides: false
+  blockNewWorkloads: false
   allowedImageRegistries:
     - registry.example.com/org/
   deniedServices:
@@ -333,6 +335,10 @@ spec:
               <tr>
                 <td><code>--redis-mode</code>, <code>--redis-env-extra</code></td>
                 <td>Redis mode (<code>ephemeral</code> default or <code>logical-db</code>) and repeatable extra env var names.</td>
+              </tr>
+              <tr>
+                <td><code>--helm-chart</code>, <code>--helm-base-ref</code>, <code>--manifests</code>, <code>--base-manifests</code>, <code>--on-unsupported-diff</code></td>
+                <td>Diff PR Helm charts or Kubernetes YAML against baseline and apply PodSpec patches, ConfigMaps, Service ports, HTTPRoutes, and brand-new PR workloads (see <a href="helm-and-manifests.html">Helm &amp; manifest diffs</a>).</td>
               </tr>
               <tr>
                 <td><code>--ttl</code>, <code>--idle-sleep-after</code></td>

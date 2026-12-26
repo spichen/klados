@@ -109,6 +109,12 @@ stop_preview:
 
 ---
 
+## Helm chart & manifest diffs
+
+If merge requests also modify Helm charts or Kubernetes manifests (probes, args, sidecars, ConfigMaps, Service ports, HTTPRoutes, or brand-new services), pass `--helm-chart ./charts/app --helm-base-ref "origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"` (or `--base-manifests` / `--manifests`) to `klados up`. See the dedicated [Helm chart & manifest diff guide](helm-and-manifests.md).
+
+---
+
 ## Dynamic Environments & teardown notes
 
 - **`dotenv` `PREVIEW_URL`:** Exporting `PREVIEW_URL` in `artifacts.reports.dotenv: deploy.env` populates `environment.url` dynamically and adds a **View app** button directly on the Merge Request.

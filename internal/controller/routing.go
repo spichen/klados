@@ -206,6 +206,16 @@ func reconcileAllRouting(
 	results := make(map[string]RoutingInfo, len(services))
 	desiredRoutes := make(map[string]struct{})
 
+	// Index any HTTPRouteOverrides supplied via PR manifest diffs.
+	routeOverrides := make(map[string]previewv1alpha1.HTTPRouteOverride)
+	if preview.Spec.Routing != nil {
+		for _, ov := range preview.Spec.Routing.HTTPRouteOverrides {
+			if ov.Name != "" {
+				routeOverrides[ov.Name] = ov
+			}
+		}
+	}
+
 	// Group services by baseline HTTPRouteRef so shared HTTPRoutes are handled cleanly without collisions.
 	routeGroups := make(map[string][]previewv1alpha1.ServiceOverride)
 	var routeOrder []string
@@ -249,19 +259,60 @@ func reconcileAllRouting(
 			routeGroups[ref] = append(routeGroups[ref], svc)
 		}
 	}
+	// Ensure any HTTPRouteOverride is reconciled even if no service explicitly set httpRouteRef.
+	for ovName := range routeOverrides {
+		if _, seen := routeGroups[ovName]; !seen {
+			routeOrder = append(routeOrder, ovName)
+			routeGroups[ovName] = nil
+		}
+	}
 	sort.Strings(routeOrder)
 
 	for _, httpRouteRef := range routeOrder {
 		groupSvcs := routeGroups[httpRouteRef]
+		ov, hasOverride := routeOverrides[httpRouteRef]
+
 		baseRoute := &gatewayv1.HTTPRoute{}
-		if err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: httpRouteRef}, baseRoute); err != nil {
-			return nil, fmt.Errorf("get baseline HTTPRoute %s/%s: %w", ns, httpRouteRef, err)
+		getErr := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: httpRouteRef}, baseRoute)
+		if getErr != nil {
+			if apierrors.IsNotFound(getErr) && hasOverride && ov.CreateIfMissing {
+				baseRoute = &gatewayv1.HTTPRoute{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      httpRouteRef,
+						Namespace: ns,
+					},
+					Spec: gatewayv1.HTTPRouteSpec{
+						CommonRouteSpec: gatewayv1.CommonRouteSpec{
+							ParentRefs: append([]gatewayv1.ParentReference(nil), ov.ParentRefs...),
+						},
+						Hostnames: append([]gatewayv1.Hostname(nil), ov.Hostnames...),
+						Rules:     append([]gatewayv1.HTTPRouteRule(nil), ov.Rules...),
+					},
+				}
+			} else {
+				return nil, fmt.Errorf("get baseline HTTPRoute %s/%s: %w", ns, httpRouteRef, getErr)
+			}
+		} else if hasOverride {
+			// Overlay PR manifest HTTPRoute changes in-memory without mutating the cluster's baseline HTTPRoute.
+			baseRoute = baseRoute.DeepCopy()
+			if len(ov.Rules) > 0 {
+				baseRoute.Spec.Rules = append([]gatewayv1.HTTPRouteRule(nil), ov.Rules...)
+			}
+			if len(ov.Hostnames) > 0 {
+				baseRoute.Spec.Hostnames = append([]gatewayv1.Hostname(nil), ov.Hostnames...)
+			}
+			if len(ov.ParentRefs) > 0 {
+				baseRoute.Spec.ParentRefs = append([]gatewayv1.ParentReference(nil), ov.ParentRefs...)
+			}
 		}
 
 		urlScheme := deriveScheme(ctx, c, preview, baseRoute)
 
 		// Map baseline Kubernetes Service name -> preview Service name for every swapped service in this group.
+		// When an HTTPRouteOverride is present, also include any other swapped/PR-created service referenced by its rules.
 		backendMap := make(map[string]string, len(groupSvcs))
+		urlUpdateSvcs := append([]previewv1alpha1.ServiceOverride(nil), groupSvcs...)
+		seenUpdateSvc := make(map[string]struct{}, len(groupSvcs))
 		for _, svc := range groupSvcs {
 			bSvcName := svc.EffectiveServiceName()
 			if baselineSvcs[svc.TargetService] == nil {
@@ -269,13 +320,32 @@ func reconcileAllRouting(
 					svc.TargetService, httpRouteRef, ns, bSvcName)
 			}
 			backendMap[bSvcName] = preview.WorkloadNameFor(svc.TargetService)
+			seenUpdateSvc[svc.TargetService] = struct{}{}
+		}
+		if hasOverride {
+			referencedBackends := collectRuleBackendServiceNames(baseRoute.Spec.Rules, ns)
+			for _, svc := range services {
+				bSvcName := svc.EffectiveServiceName()
+				if baselineSvcs[svc.TargetService] == nil {
+					continue
+				}
+				if _, ok := backendMap[bSvcName]; !ok {
+					if _, referenced := referencedBackends[bSvcName]; referenced {
+						backendMap[bSvcName] = preview.WorkloadNameFor(svc.TargetService)
+						if _, seen := seenUpdateSvc[svc.TargetService]; !seen {
+							urlUpdateSvcs = append(urlUpdateSvcs, svc)
+							seenUpdateSvc[svc.TargetService] = struct{}{}
+						}
+					}
+				}
+			}
 		}
 
 		// 1. Header-based routing (used in header, both, and proxy modes): create a dedicated preview HTTPRoute
 		//    with the same parentRefs & hostnames as baseRoute, copying each matching rule (with ALL filters,
 		//    paths, methods, query params, and ports) and adding the preview header/baggage match. Never mutates baseRoute!
 		if mode == previewv1alpha1.RoutingModeHeader || mode == previewv1alpha1.RoutingModeBoth || mode == previewv1alpha1.RoutingModeProxy {
-			hdrRules := buildHeaderRules(baseRoute.Spec.Rules, ns, backendMap, previewHeaderMatch, baselineSvcs, groupSvcs)
+			hdrRules := buildHeaderRules(baseRoute.Spec.Rules, ns, backendMap, previewHeaderMatch, baselineSvcs, urlUpdateSvcs)
 			if len(hdrRules) > 0 {
 				hdrName := headerRouteName(httpRouteRef, preview.Name)
 				labels := previewEnvLabels(preview.Name)
@@ -309,7 +379,7 @@ func reconcileAllRouting(
 			if proxyDomain != "" {
 				prefix := effectiveUnifiedSubdomainPrefix(preview)
 				u := fmt.Sprintf("%s://%s.%s", urlScheme, prefix, proxyDomain)
-				for _, svc := range groupSvcs {
+				for _, svc := range urlUpdateSvcs {
 					info := results[svc.TargetService]
 					info.PreviewURL = u
 					results[svc.TargetService] = info
@@ -321,14 +391,14 @@ func reconcileAllRouting(
 		// 3. Direct subdomain-based routing: preserve ALL baseline rules (including auth/CORS/rate-limit filters,
 		//    deny rules like /api/v1/internal, and unswapped backends) on the preview hostname(s).
 		hasBaseDomain := preview.Spec.Routing != nil && preview.Spec.Routing.BaseDomain != ""
-		unified := isUnifiedSubdomain(preview, groupSvcs)
+		unified := isUnifiedSubdomain(preview, urlUpdateSvcs)
 
 		if (mode == previewv1alpha1.RoutingModeSubdomain || mode == previewv1alpha1.RoutingModeBoth) && hasBaseDomain {
 			if unified {
 				prefix := effectiveUnifiedSubdomainPrefix(preview)
 				subName := unifiedSubdomainRouteName(httpRouteRef, preview.Name)
 				hostname := gatewayv1.Hostname(fmt.Sprintf("%s.%s", prefix, preview.Spec.Routing.BaseDomain))
-				subRules := buildSubdomainRules(baseRoute.Spec.Rules, ns, backendMap, baselineSvcs, groupSvcs)
+				subRules := buildSubdomainRules(baseRoute.Spec.Rules, ns, backendMap, baselineSvcs, urlUpdateSvcs)
 
 				labels := previewEnvLabels(preview.Name)
 				labels["klados.io/route-type"] = "subdomain"
@@ -352,13 +422,13 @@ func reconcileAllRouting(
 				desiredRoutes[subName] = struct{}{}
 
 				u := fmt.Sprintf("%s://%s.%s", urlScheme, prefix, preview.Spec.Routing.BaseDomain)
-				for _, svc := range groupSvcs {
+				for _, svc := range urlUpdateSvcs {
 					info := results[svc.TargetService]
 					info.PreviewURL = u
 					results[svc.TargetService] = info
 				}
 			} else {
-				for _, svc := range groupSvcs {
+				for _, svc := range urlUpdateSvcs {
 					prefix := effectiveSubdomainPrefix(preview, svc, multiService)
 					subName := serviceSubdomainRouteName(httpRouteRef, svc.TargetService, preview.Name)
 					hostname := gatewayv1.Hostname(fmt.Sprintf("%s.%s", prefix, preview.Spec.Routing.BaseDomain))
@@ -396,7 +466,7 @@ func reconcileAllRouting(
 		} else if hasBaseDomain {
 			// Header-only mode with BaseDomain: report base URL using derived scheme.
 			u := fmt.Sprintf("%s://%s", urlScheme, preview.Spec.Routing.BaseDomain)
-			for _, svc := range groupSvcs {
+			for _, svc := range urlUpdateSvcs {
 				info := results[svc.TargetService]
 				info.PreviewURL = u
 				results[svc.TargetService] = info
@@ -547,6 +617,22 @@ func buildSubdomainRules(
 		cloned := rule.DeepCopy()
 		rewriteRuleBackends(cloned, baseNamespace, backendMap)
 		out = append(out, *cloned)
+	}
+	return out
+}
+
+func collectRuleBackendServiceNames(rules []gatewayv1.HTTPRouteRule, baseNamespace string) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, rule := range rules {
+		for _, ref := range rule.BackendRefs {
+			if ref.Kind != nil && *ref.Kind != "" && *ref.Kind != "Service" {
+				continue
+			}
+			if ref.Namespace != nil && string(*ref.Namespace) != "" && string(*ref.Namespace) != baseNamespace {
+				continue
+			}
+			out[string(ref.Name)] = struct{}{}
+		}
 	}
 	return out
 }

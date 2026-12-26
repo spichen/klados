@@ -160,6 +160,12 @@ jobs:
 
 ---
 
+## Helm chart & manifest diffs
+
+If pull requests also modify Helm charts or Kubernetes manifests (probes, args, sidecars, ConfigMaps, Service ports, HTTPRoutes, or brand-new services), pass `--helm-chart` and `--helm-base-ref "origin/${{ github.base_ref }}"` (with `fetch-depth: 0` on `actions/checkout`) or `--base-manifests` / `--manifests` to `klados up`. See the dedicated [Helm chart & manifest diff guide](helm-and-manifests.md).
+
+---
+
 ## Monorepos & Nx
 
 For multi-service monorepo path filtering and Nx affected workflows, see the dedicated [Monorepo guide](monorepo.md) and [Nx guide](monorepo-nx.md).

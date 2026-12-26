@@ -195,7 +195,7 @@ spec:
                         type: array
                         items:
                           type: object
-                          required: [name, data]
+                          required: [name]
                           properties:
                             name:
                               type: string
@@ -203,6 +203,10 @@ spec:
                             data:
                               type: object
                               additionalProperties:
+                                type: string
+                            removeKeys:
+                              type: array
+                              items:
                                 type: string
                       secretOverrides:
                         type: array
@@ -220,6 +224,47 @@ spec:
                       resources:
                         type: object
                         x-kubernetes-preserve-unknown-fields: true
+                      manifest:
+                        type: object
+                        description: Structured Helm/manifest diff overrides (PodSpec Strategic Merge Patch, pod annotations, Service ports, or a brand-new PR workload definition).
+                        properties:
+                          createIfMissing:
+                            type: boolean
+                            default: false
+                          podSpecPatch:
+                            type: object
+                            x-kubernetes-preserve-unknown-fields: true
+                          podTemplate:
+                            type: object
+                            x-kubernetes-preserve-unknown-fields: true
+                          podAnnotations:
+                            type: object
+                            additionalProperties:
+                              type: string
+                          removePodAnnotations:
+                            type: array
+                            items:
+                              type: string
+                          service:
+                            type: object
+                            properties:
+                              ports:
+                                type: array
+                                items:
+                                  type: object
+                                  x-kubernetes-preserve-unknown-fields: true
+                              headless:
+                                type: boolean
+                              publishNotReadyAddresses:
+                                type: boolean
+                              createIfMissing:
+                                type: boolean
+                                default: false
+                          volumeClaimTemplates:
+                            type: array
+                            items:
+                              type: object
+                              x-kubernetes-preserve-unknown-fields: true
                 routing:
                   type: object
                   properties:
@@ -273,6 +318,33 @@ spec:
                       type: boolean
                       default: false
                       description: Rewrite plain env vars referencing swapped baseline services to preview Service names.
+                    httpRouteOverrides:
+                      type: array
+                      description: Gateway API HTTPRoute rule/hostname overrides or new routes from a PR Helm/manifest diff (never mutates baseline HTTPRoutes).
+                      items:
+                        type: object
+                        required: [name]
+                        properties:
+                          name:
+                            type: string
+                            minLength: 1
+                          createIfMissing:
+                            type: boolean
+                            default: false
+                          parentRefs:
+                            type: array
+                            items:
+                              type: object
+                              x-kubernetes-preserve-unknown-fields: true
+                          hostnames:
+                            type: array
+                            items:
+                              type: string
+                          rules:
+                            type: array
+                            items:
+                              type: object
+                              x-kubernetes-preserve-unknown-fields: true
                 postgres:
                   type: object
                   x-kubernetes-validations:
@@ -682,7 +754,7 @@ spec:
                   type: array
                   items:
                     type: object
-                    required: [name, data]
+                    required: [name]
                     properties:
                       name:
                         type: string
@@ -690,6 +762,10 @@ spec:
                       data:
                         type: object
                         additionalProperties:
+                          type: string
+                      removeKeys:
+                        type: array
+                        items:
                           type: string
                 secretOverrides:
                   type: array
@@ -956,6 +1032,10 @@ spec:
                         type: string
                       meshRouteName:
                         type: string
+                      manifestPatched:
+                        type: boolean
+                      createdFromManifest:
+                        type: boolean
                 conditions:
                   type: array
                   items:

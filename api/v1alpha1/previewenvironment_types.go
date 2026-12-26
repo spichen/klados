@@ -157,6 +157,11 @@ type RoutingSpec struct {
 	// preview Service, enabling service-to-service preview routing without a GAMMA mesh.
 	// +optional
 	RewriteServiceURLs bool `json:"rewriteServiceUrls,omitempty"`
+
+	// HTTPRouteOverrides overrides or supplies Gateway API HTTPRoute rules from a PR Helm/manifest diff
+	// when generating preview header and subdomain HTTPRoutes (never mutates baseline HTTPRoutes).
+	// +optional
+	HTTPRouteOverrides []HTTPRouteOverride `json:"httpRouteOverrides,omitempty"`
 }
 
 // PostgresSplitEnvSpec configures individual environment variable names for split Postgres connection fields.
@@ -611,11 +616,16 @@ type VolumeOverride struct {
 // ConfigMapOverride clones a baseline ConfigMap with overridden data keys into a per-preview ConfigMap
 // and rewires all volume, envFrom, and configMapKeyRef references in the preview pod.
 type ConfigMapOverride struct {
-	// Name is the name of the baseline ConfigMap in baseNamespace.
+	// Name is the name of the baseline ConfigMap in baseNamespace (or a new ConfigMap name from a PR manifest).
 	Name string `json:"name"`
 
 	// Data contains keys to add or override in the per-preview cloned ConfigMap.
-	Data map[string]string `json:"data"`
+	// +optional
+	Data map[string]string `json:"data,omitempty"`
+
+	// RemoveKeys deletes the listed keys from the cloned baseline ConfigMap.
+	// +optional
+	RemoveKeys []string `json:"removeKeys,omitempty"`
 }
 
 // ContainerOverride overrides image, env vars, or resources for a specific container or initContainer.
@@ -746,6 +756,11 @@ type ServiceOverride struct {
 	// Resources overrides CPU/memory requests and limits for the target container.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// Manifest carries structured Helm/manifest diff overrides (PodSpec Strategic Merge Patch,
+	// pod annotations, Service port overrides, or a brand-new PR workload definition).
+	// +optional
+	Manifest *ServiceManifestOverride `json:"manifest,omitempty"`
 }
 
 // EffectiveServiceName returns the baseline Kubernetes Service name for this override.
@@ -885,14 +900,16 @@ type PostgresDatabaseStatus struct {
 
 // ServiceStatus tracks the live state and URL of an individual swapped service.
 type ServiceStatus struct {
-	TargetService string       `json:"targetService"`
-	WorkloadKind  WorkloadKind `json:"workloadKind,omitempty"`
-	WorkloadName  string       `json:"workloadName"`
-	Image         string       `json:"image"`
-	Ready         bool         `json:"ready"`
-	Message       string       `json:"message,omitempty"`
-	PreviewURL    string       `json:"previewUrl,omitempty"`
-	MeshRouteName string       `json:"meshRouteName,omitempty"`
+	TargetService       string       `json:"targetService"`
+	WorkloadKind        WorkloadKind `json:"workloadKind,omitempty"`
+	WorkloadName        string       `json:"workloadName"`
+	Image               string       `json:"image"`
+	Ready               bool         `json:"ready"`
+	Message             string       `json:"message,omitempty"`
+	PreviewURL          string       `json:"previewUrl,omitempty"`
+	MeshRouteName       string       `json:"meshRouteName,omitempty"`
+	ManifestPatched     bool         `json:"manifestPatched,omitempty"`
+	CreatedFromManifest bool         `json:"createdFromManifest,omitempty"`
 }
 
 // RegisteredTeardownHook records a postTeardown hook (along with whether it originated from a

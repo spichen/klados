@@ -64,6 +64,17 @@ type KladosPolicySpec struct {
 	// (only Secret references declared in platform-owned ServiceProfiles are permitted).
 	// +optional
 	BlockCallerSecretRefs bool `json:"blockCallerSecretRefs,omitempty"`
+
+	// BlockManifestOverrides forbids caller-supplied Helm/manifest diff overrides
+	// (services[].manifest and routing.httpRouteOverrides).
+	// +optional
+	BlockManifestOverrides bool `json:"blockManifestOverrides,omitempty"`
+
+	// BlockNewWorkloads forbids creating brand-new workloads or HTTPRoutes that do not exist in baseNamespace
+	// (createIfMissing: true on services[].manifest or routing.httpRouteOverrides), while still allowing
+	// patches against existing baseline services.
+	// +optional
+	BlockNewWorkloads bool `json:"blockNewWorkloads,omitempty"`
 }
 
 // KladosPolicy is a namespaced governance policy enforced on PreviewEnvironments in the same namespace.

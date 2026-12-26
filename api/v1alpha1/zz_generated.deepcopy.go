@@ -4,6 +4,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 // DeepCopyInto copies the receiver, writing into out.
@@ -15,6 +16,11 @@ func (in *ConfigMapOverride) DeepCopyInto(out *ConfigMapOverride) {
 		for key, val := range *in {
 			(*out)[key] = val
 		}
+	}
+	if in.RemoveKeys != nil {
+		in, out := &in.RemoveKeys, &out.RemoveKeys
+		*out = make([]string, len(*in))
+		copy(*out, *in)
 	}
 }
 
@@ -657,6 +663,13 @@ func (in *RoutingSpec) DeepCopyInto(out *RoutingSpec) {
 		*out = new(bool)
 		**out = **in
 	}
+	if in.HTTPRouteOverrides != nil {
+		in, out := &in.HTTPRouteOverrides, &out.HTTPRouteOverrides
+		*out = make([]HTTPRouteOverride, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
 }
 
 // DeepCopy creates a new RoutingSpec.
@@ -715,6 +728,11 @@ func (in *ServiceOverride) DeepCopyInto(out *ServiceOverride) {
 	if in.Resources != nil {
 		in, out := &in.Resources, &out.Resources
 		*out = new(corev1.ResourceRequirements)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.Manifest != nil {
+		in, out := &in.Manifest, &out.Manifest
+		*out = new(ServiceManifestOverride)
 		(*in).DeepCopyInto(*out)
 	}
 }
@@ -1328,6 +1346,119 @@ func (in *ExternalSecretsStatus) DeepCopy() *ExternalSecretsStatus {
 		return nil
 	}
 	out := new(ExternalSecretsStatus)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *ServiceManifestSpec) DeepCopyInto(out *ServiceManifestSpec) {
+	*out = *in
+	if in.Ports != nil {
+		in, out := &in.Ports, &out.Ports
+		*out = make([]corev1.ServicePort, len(*in))
+		copy(*out, *in)
+	}
+	if in.Headless != nil {
+		in, out := &in.Headless, &out.Headless
+		*out = new(bool)
+		**out = **in
+	}
+	if in.PublishNotReadyAddresses != nil {
+		in, out := &in.PublishNotReadyAddresses, &out.PublishNotReadyAddresses
+		*out = new(bool)
+		**out = **in
+	}
+}
+
+// DeepCopy creates a new ServiceManifestSpec.
+func (in *ServiceManifestSpec) DeepCopy() *ServiceManifestSpec {
+	if in == nil {
+		return nil
+	}
+	out := new(ServiceManifestSpec)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *ServiceManifestOverride) DeepCopyInto(out *ServiceManifestOverride) {
+	*out = *in
+	if in.PodSpecPatch != nil {
+		in, out := &in.PodSpecPatch, &out.PodSpecPatch
+		*out = new(runtime.RawExtension)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.PodTemplate != nil {
+		in, out := &in.PodTemplate, &out.PodTemplate
+		*out = new(corev1.PodTemplateSpec)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.PodAnnotations != nil {
+		in, out := &in.PodAnnotations, &out.PodAnnotations
+		*out = make(map[string]string, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
+	if in.RemovePodAnnotations != nil {
+		in, out := &in.RemovePodAnnotations, &out.RemovePodAnnotations
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+	if in.Service != nil {
+		in, out := &in.Service, &out.Service
+		*out = new(ServiceManifestSpec)
+		(*in).DeepCopyInto(*out)
+	}
+	if in.VolumeClaimTemplates != nil {
+		in, out := &in.VolumeClaimTemplates, &out.VolumeClaimTemplates
+		*out = make([]corev1.PersistentVolumeClaim, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
+}
+
+// DeepCopy creates a new ServiceManifestOverride.
+func (in *ServiceManifestOverride) DeepCopy() *ServiceManifestOverride {
+	if in == nil {
+		return nil
+	}
+	out := new(ServiceManifestOverride)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyInto copies the receiver, writing into out.
+func (in *HTTPRouteOverride) DeepCopyInto(out *HTTPRouteOverride) {
+	*out = *in
+	if in.ParentRefs != nil {
+		in, out := &in.ParentRefs, &out.ParentRefs
+		*out = make([]gatewayv1.ParentReference, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
+	if in.Hostnames != nil {
+		in, out := &in.Hostnames, &out.Hostnames
+		*out = make([]gatewayv1.Hostname, len(*in))
+		copy(*out, *in)
+	}
+	if in.Rules != nil {
+		in, out := &in.Rules, &out.Rules
+		*out = make([]gatewayv1.HTTPRouteRule, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
+}
+
+// DeepCopy creates a new HTTPRouteOverride.
+func (in *HTTPRouteOverride) DeepCopy() *HTTPRouteOverride {
+	if in == nil {
+		return nil
+	}
+	out := new(HTTPRouteOverride)
 	in.DeepCopyInto(out)
 	return out
 }

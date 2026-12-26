@@ -161,6 +161,18 @@ func resolveProfiles(
 							co.Name, co.Image, ns, profile.Name, profile.Spec.AllowedImageRegistries)
 					}
 				}
+				if callerSvc.Manifest != nil {
+					manifestImgs, imgErr := extractManifestImages(callerSvc.Manifest)
+					if imgErr != nil {
+						return nil, "InvalidManifestPatch", fmt.Errorf("service %q manifest images: %w", callerSvc.TargetService, imgErr)
+					}
+					for _, img := range manifestImgs {
+						if !pol.isImageAllowed(img) {
+							return nil, "ImageNotAllowed", fmt.Errorf("manifest image %q violates ServiceProfile %s/%s allowedImageRegistries %v",
+								img, ns, profile.Name, profile.Spec.AllowedImageRegistries)
+						}
+					}
+				}
 			}
 		}
 

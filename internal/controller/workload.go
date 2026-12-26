@@ -48,14 +48,15 @@ var defaultExcludedPodAnnotations = []string{
 	"deprecated.daemonset.template.generation",
 }
 
-// baselineWorkload abstracts a baseline Deployment or StatefulSet.
+// baselineWorkload abstracts a baseline Deployment or StatefulSet (or a brand-new PR manifest workload).
 type baselineWorkload struct {
-	Kind        previewv1alpha1.WorkloadKind
-	Name        string
-	Annotations map[string]string
-	Template    corev1.PodTemplateSpec
-	Deployment  *appsv1.Deployment
-	StatefulSet *appsv1.StatefulSet
+	Kind         previewv1alpha1.WorkloadKind
+	Name         string
+	Annotations  map[string]string
+	Template     corev1.PodTemplateSpec
+	Deployment   *appsv1.Deployment
+	StatefulSet  *appsv1.StatefulSet
+	FromManifest bool
 }
 
 func (b *baselineWorkload) primaryImage(containerName string) string {
@@ -148,6 +149,36 @@ func safeResourceName(parts ...string) string {
 	return strings.TrimRight(name[:54], "-") + "-" + suffix
 }
 
+func buildWorkloadFromManifest(ns string, svc previewv1alpha1.ServiceOverride) *baselineWorkload {
+	if svc.Manifest == nil || !svc.Manifest.CreateIfMissing || svc.Manifest.PodTemplate == nil {
+		return nil
+	}
+	kind := svc.WorkloadKind
+	if kind == "" {
+		kind = previewv1alpha1.WorkloadKindDeployment
+	}
+	bw := &baselineWorkload{
+		Kind:         kind,
+		Name:         svc.TargetService,
+		Template:     *svc.Manifest.PodTemplate.DeepCopy(),
+		FromManifest: true,
+	}
+	if kind == previewv1alpha1.WorkloadKindStatefulSet {
+		vcts := make([]corev1.PersistentVolumeClaim, len(svc.Manifest.VolumeClaimTemplates))
+		for i := range svc.Manifest.VolumeClaimTemplates {
+			svc.Manifest.VolumeClaimTemplates[i].DeepCopyInto(&vcts[i])
+		}
+		bw.StatefulSet = &appsv1.StatefulSet{
+			ObjectMeta: metav1.ObjectMeta{Name: svc.TargetService, Namespace: ns},
+			Spec: appsv1.StatefulSetSpec{
+				PodManagementPolicy:  appsv1.ParallelPodManagement,
+				VolumeClaimTemplates: vcts,
+			},
+		}
+	}
+	return bw
+}
+
 func fetchBaselineWorkload(
 	ctx context.Context,
 	c client.Client,
@@ -157,6 +188,11 @@ func fetchBaselineWorkload(
 	if svc.WorkloadKind == previewv1alpha1.WorkloadKindStatefulSet {
 		sts := &appsv1.StatefulSet{}
 		if err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: svc.TargetService}, sts); err != nil {
+			if apierrors.IsNotFound(err) {
+				if bw := buildWorkloadFromManifest(ns, svc); bw != nil {
+					return bw, nil
+				}
+			}
 			return nil, fmt.Errorf("baseline StatefulSet %s/%s: %w", ns, svc.TargetService, err)
 		}
 		return &baselineWorkload{
@@ -179,7 +215,13 @@ func fetchBaselineWorkload(
 			Deployment:  d,
 		}, nil
 	}
-	if !apierrors.IsNotFound(err) || svc.WorkloadKind == previewv1alpha1.WorkloadKindDeployment {
+	if !apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("baseline Deployment %s/%s: %w", ns, svc.TargetService, err)
+	}
+	if svc.WorkloadKind == previewv1alpha1.WorkloadKindDeployment {
+		if bw := buildWorkloadFromManifest(ns, svc); bw != nil {
+			return bw, nil
+		}
 		return nil, fmt.Errorf("baseline Deployment %s/%s: %w", ns, svc.TargetService, err)
 	}
 
@@ -195,7 +237,55 @@ func fetchBaselineWorkload(
 		}, nil
 	}
 
+	if bw := buildWorkloadFromManifest(ns, svc); bw != nil {
+		return bw, nil
+	}
+
 	return nil, fmt.Errorf("baseline Deployment or StatefulSet %s/%s not found: %w", ns, svc.TargetService, err)
+}
+
+// applyServiceManifestOverride overlays PR manifest Service port/headless changes on a baseline Service,
+// or synthesizes a Service spec when CreateIfMissing is set for a brand-new PR workload/Service.
+func applyServiceManifestOverride(baselineSvc *corev1.Service, svc previewv1alpha1.ServiceOverride) *corev1.Service {
+	if svc.Manifest == nil || svc.Manifest.Service == nil {
+		return baselineSvc
+	}
+	ms := svc.Manifest.Service
+	if baselineSvc == nil {
+		if (!ms.CreateIfMissing && !svc.Manifest.CreateIfMissing) || len(ms.Ports) == 0 {
+			return nil
+		}
+		out := &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Name: svc.EffectiveServiceName()},
+			Spec: corev1.ServiceSpec{
+				Type:  corev1.ServiceTypeClusterIP,
+				Ports: append([]corev1.ServicePort(nil), ms.Ports...),
+			},
+		}
+		if ms.Headless != nil && *ms.Headless {
+			out.Spec.ClusterIP = corev1.ClusterIPNone
+		}
+		if ms.PublishNotReadyAddresses != nil {
+			out.Spec.PublishNotReadyAddresses = *ms.PublishNotReadyAddresses
+		}
+		return out
+	}
+
+	out := baselineSvc.DeepCopy()
+	if len(ms.Ports) > 0 {
+		out.Spec.Ports = append([]corev1.ServicePort(nil), ms.Ports...)
+	}
+	if ms.Headless != nil {
+		if *ms.Headless {
+			out.Spec.ClusterIP = corev1.ClusterIPNone
+		} else if out.Spec.ClusterIP == corev1.ClusterIPNone {
+			out.Spec.ClusterIP = ""
+		}
+	}
+	if ms.PublishNotReadyAddresses != nil {
+		out.Spec.PublishNotReadyAddresses = *ms.PublishNotReadyAddresses
+	}
+	return out
 }
 
 // reconcileSecret creates or updates the shared per-preview Secret holding Postgres/Redis connection credentials.
@@ -301,9 +391,53 @@ func buildPreviewPodTemplateWithContext(
 	esoSecretRenameMap map[string]string, // baseline K8s Secret -> ESO-synced preview K8s Secret
 	artifacts *workloadReconcileArtifacts,
 ) (corev1.PodTemplateSpec, error) {
+	return buildPreviewPodTemplateFull(ctx, c, scheme, preview, svc, baselineTemplate, false, secretEnvMap, swappedSvcHosts, lockedEnvs, hookOutputs, extraTemplateVars, esoSecretRenameMap, artifacts)
+}
+
+func buildPreviewPodTemplateFull(
+	ctx context.Context,
+	c client.Client,
+	scheme *runtime.Scheme,
+	preview *previewv1alpha1.PreviewEnvironment,
+	svc previewv1alpha1.ServiceOverride,
+	baselineTemplate corev1.PodTemplateSpec,
+	fromManifest bool,
+	secretEnvMap map[string]string,
+	swappedSvcHosts map[string]string,
+	lockedEnvs []previewv1alpha1.EnvVarOverride,
+	hookOutputs map[string]string,
+	extraTemplateVars map[string]string,
+	esoSecretRenameMap map[string]string,
+	artifacts *workloadReconcileArtifacts,
+) (corev1.PodTemplateSpec, error) {
 	ns := preview.Spec.BaseNamespace
 	managedLabels := previewManagedLabels(preview.Name, svc.TargetService)
 	podSpec := baselineTemplate.Spec.DeepCopy()
+
+	// Capture pre-patch primary container image so initContainers matching the baseline image still receive
+	// the preview image even when podSpecPatch already updated the main container image.
+	var prePatchBaselineImage string
+	if len(podSpec.Containers) > 0 {
+		if svc.ContainerName != "" {
+			for _, ctr := range podSpec.Containers {
+				if ctr.Name == svc.ContainerName {
+					prePatchBaselineImage = ctr.Image
+					break
+				}
+			}
+		} else {
+			prePatchBaselineImage = podSpec.Containers[0].Image
+		}
+	}
+
+	// Apply PR manifest Strategic Merge Patch onto the baseline PodSpec before Klados isolation overrides.
+	if svc.Manifest != nil && !fromManifest && svc.Manifest.PodSpecPatch != nil && len(strings.TrimSpace(string(svc.Manifest.PodSpecPatch.Raw))) > 0 {
+		patched, err := applyPodSpecPatch(podSpec, svc.Manifest.PodSpecPatch)
+		if err != nil {
+			return corev1.PodTemplateSpec{}, fmt.Errorf("service %q manifest podSpecPatch: %w", svc.TargetService, err)
+		}
+		podSpec = patched
+	}
 
 	if len(podSpec.Containers) == 0 {
 		return corev1.PodTemplateSpec{}, fmt.Errorf("baseline workload %s/%s has no containers", ns, svc.TargetService)
@@ -411,13 +545,16 @@ func buildPreviewPodTemplateWithContext(
 
 	// Apply preview image (when matching baselineImage or explicitly overridden) and env to initContainers (W1).
 	updateInits := svc.EffectiveUpdateInitContainers()
+	matchesBaselineImage := func(img string) bool {
+		return img == baselineImage || (prePatchBaselineImage != "" && img == prePatchBaselineImage)
+	}
 	for i := range podSpec.InitContainers {
 		ic := &podSpec.InitContainers[i]
 		co, hasOverride := containerOverrides[ic.Name]
 		if hasOverride {
 			if co.Image != "" {
 				ic.Image = co.Image
-			} else if updateInits && ic.Image == baselineImage {
+			} else if updateInits && matchesBaselineImage(ic.Image) {
 				ic.Image = effectiveImage
 			}
 			ic.Env = applyPreviewEnvs(ic.Env, co.EnvOverrides)
@@ -425,7 +562,7 @@ func buildPreviewPodTemplateWithContext(
 				ic.Resources = *co.Resources.DeepCopy()
 			}
 		} else if updateInits {
-			if ic.Image == baselineImage {
+			if matchesBaselineImage(ic.Image) {
 				ic.Image = effectiveImage
 			}
 			ic.Env = applyPreviewEnvs(ic.Env, nil)
@@ -484,8 +621,20 @@ func buildPreviewPodTemplateWithContext(
 		}
 	}
 
-	// Copy baseline pod template annotations, filtering excluded annotations (W6).
-	copiedAnnotations := filterPodAnnotations(baselineTemplate.Annotations, preview.Spec.ExcludePodAnnotations)
+	// Copy baseline pod template annotations, apply manifest annotation diffs, and filter excluded annotations (W6).
+	mergedAnn := make(map[string]string, len(baselineTemplate.Annotations))
+	for k, v := range baselineTemplate.Annotations {
+		mergedAnn[k] = v
+	}
+	if svc.Manifest != nil {
+		for _, k := range svc.Manifest.RemovePodAnnotations {
+			delete(mergedAnn, k)
+		}
+		for k, v := range svc.Manifest.PodAnnotations {
+			mergedAnn[k] = v
+		}
+	}
+	copiedAnnotations := filterPodAnnotations(mergedAnn, preview.Spec.ExcludePodAnnotations)
 
 	return corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{
@@ -515,7 +664,7 @@ func reconcileWorkload(
 	desiredReplicas int32,
 	artifacts *workloadReconcileArtifacts,
 ) (bool, string, error) {
-	template, err := buildPreviewPodTemplateWithContext(ctx, c, scheme, preview, svc, baseline.Template, secretEnvMap, swappedSvcHosts, lockedEnvs, hookOutputs, extraTemplateVars, esoSecretRenameMap, artifacts)
+	template, err := buildPreviewPodTemplateFull(ctx, c, scheme, preview, svc, baseline.Template, baseline.FromManifest, secretEnvMap, swappedSvcHosts, lockedEnvs, hookOutputs, extraTemplateVars, esoSecretRenameMap, artifacts)
 	if err != nil {
 		return false, "", err
 	}
@@ -1347,6 +1496,19 @@ func mergeVolumeOverrides(global, perSvc []previewv1alpha1.VolumeOverride) []pre
 	return out
 }
 
+func removeStringFromSlice(items []string, target string) []string {
+	if len(items) == 0 {
+		return items
+	}
+	out := items[:0]
+	for _, item := range items {
+		if item != target {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
 func mergeConfigMapOverrides(global, perSvc []previewv1alpha1.ConfigMapOverride) []previewv1alpha1.ConfigMapOverride {
 	if len(global) == 0 {
 		return perSvc
@@ -1358,8 +1520,16 @@ func mergeConfigMapOverrides(global, perSvc []previewv1alpha1.ConfigMapOverride)
 	var order []string
 	add := func(ov previewv1alpha1.ConfigMapOverride) {
 		if existing, ok := byName[ov.Name]; ok {
+			if existing.Data == nil {
+				existing.Data = map[string]string{}
+			}
+			for _, rk := range ov.RemoveKeys {
+				delete(existing.Data, rk)
+				existing.RemoveKeys = mergeUniqueStrings(existing.RemoveKeys, []string{rk})
+			}
 			for k, v := range ov.Data {
 				existing.Data[k] = v
+				existing.RemoveKeys = removeStringFromSlice(existing.RemoveKeys, k)
 			}
 			return
 		}
@@ -1412,6 +1582,13 @@ func reconcileClonedConfigMap(
 			for k, v := range baseCM.BinaryData {
 				binaryData[k] = append([]byte(nil), v...)
 			}
+		}
+	}
+
+	for _, rk := range ov.RemoveKeys {
+		delete(mergedData, rk)
+		if binaryData != nil {
+			delete(binaryData, rk)
 		}
 	}
 

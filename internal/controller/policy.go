@@ -158,6 +158,19 @@ func (p *PolicyConfig) ValidateResolved(
 		return reason, err
 	}
 
+	// 6. Enforce unconditional safety invariants on caller-supplied manifest overrides (PodSpecPatch, PodTemplate, HTTPRouteOverrides).
+	blockSecretRefs := false
+	for _, pol := range policies {
+		if pol.BlockCallerSecretRefs {
+			blockSecretRefs = true
+			break
+		}
+	}
+	if reason, err := validateCallerManifestSafety(preview, blockSecretRefs); err != nil {
+		return reason, err
+	}
+	hasManifestOverrides, hasNewWorkloads := hasAnyManifestOverrides(preview)
+
 	// Cross-namespace check — allowed ONLY if static flag allows it AND no CRD policy denies it.
 	allowCrossNS := p.AllowCrossNamespace
 	for _, pol := range policies[1:] {
@@ -209,6 +222,12 @@ func (p *PolicyConfig) ValidateResolved(
 				return reason, err
 			}
 		}
+		if pol.BlockManifestOverrides && hasManifestOverrides {
+			return "ManifestOverridesDenied", fmt.Errorf("KladosPolicy forbids manifest overrides (services[].manifest and routing.httpRouteOverrides)")
+		}
+		if pol.BlockNewWorkloads && hasNewWorkloads {
+			return "NewWorkloadsDenied", fmt.Errorf("KladosPolicy forbids creating new workloads or HTTPRoutes via manifest createIfMissing")
+		}
 
 		// MaxTTL check (fail CLOSED on malformed policy maxTtl).
 		if pol.MaxTTL != "" {
@@ -256,6 +275,17 @@ func (p *PolicyConfig) ValidateResolved(
 			for _, co := range svc.Containers {
 				if co.Image != "" && !checker.isImageAllowed(co.Image) {
 					return "ImageNotAllowed", fmt.Errorf("image %q for container %q in service %q is not in allowed registries %v", co.Image, co.Name, svc.TargetService, pol.AllowedImageRegistries)
+				}
+			}
+			if svc.Manifest != nil {
+				manifestImgs, imgErr := extractManifestImages(svc.Manifest)
+				if imgErr != nil {
+					return "InvalidManifestPatch", fmt.Errorf("service %q manifest images: %w", svc.TargetService, imgErr)
+				}
+				for _, img := range manifestImgs {
+					if !checker.isImageAllowed(img) {
+						return "ImageNotAllowed", fmt.Errorf("image %q in manifest override for service %q is not in allowed registries %v", img, svc.TargetService, pol.AllowedImageRegistries)
+					}
 				}
 			}
 		}

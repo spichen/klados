@@ -152,6 +152,8 @@ spec:
   blockCustomEphemeralServices: true                         # Allow profile ephemeralServices only
   blockCustomExternalSecrets: true                           # Allow profile externalSecrets only
   blockCallerSecretRefs: true                                # Allow profile secret refs & secretOverrides only
+  blockManifestOverrides: false                              # Set true to disable caller services[].manifest & httpRouteOverrides
+  blockNewWorkloads: false                                   # Set true to allow patching baseline services only (no createIfMissing)
   allowedImageRegistries:
     - registry.example.com/org/
   deniedServices:
@@ -189,12 +191,14 @@ Creates or updates a `PreviewEnvironment` (waiting for any terminating preview o
 - `--redis-mode`: Redis isolation mode (`ephemeral` by default, or `logical-db`).
 - `--redis-env-extra`: Repeatable extra Redis environment variable names (for example, `JOBS_REDIS_URL`).
 - `--env KEY=VALUE` and `--unset-env KEY`: Set or remove environment variables.
+- `--manifests`, `--base-manifests`, `--helm-chart`, `--helm-base-ref`, `--helm-base-chart`, `-f`/`--helm-values`, `--helm-set`, `--on-unsupported-diff`: Diff PR Helm charts or Kubernetes YAML against baseline and apply `PodSpec` patches, ConfigMap diffs, Service ports, HTTPRoute rules, and brand-new PR workloads (see [Helm chart & manifest diff support](helm-and-manifests.md)).
 - `--idle-sleep-after`: Idle duration before scaling workloads to `0` replicas (for example, `30m`).
 - `--wait --json`: Wait for the current generation to reach `Ready` and emit machine-readable JSON.
 
 ### Other commands
 
 ```bash
+klados diff --helm-chart ./charts/app --helm-base-ref origin/main -f values-staging.yaml
 klados status pr-42 -n app --json
 klados renew pr-42 -n app --ttl 24h          # Extend TTL or wake a sleeping preview
 klados list -n app
