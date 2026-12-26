@@ -15,7 +15,7 @@
 #   Kubernetes workload entries, e.g.:
 #     APP_DEPLOYMENTS_MAP: |
 #       {
-#         "core": [{"deployment": "core-api", "route": "staging-gateway-route"}],
+#         "backend": [{"deployment": "api-server", "route": "staging-gateway-route"}],
 #         "monitoring": [
 #           {"deployment": "monitoring-api", "route": "staging-gateway-route"},
 #           {"deployment": "monitoring-worker"}

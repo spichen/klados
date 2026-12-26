@@ -146,8 +146,8 @@ variables:
   # Optional one-to-many Nx app -&gt; Kubernetes Deployment mapping:
   APP_DEPLOYMENTS_MAP: |
     {
-      "core": [
-        {"deployment": "core-api", "route": "staging-gateway-route"}
+      "backend": [
+        {"deployment": "api-server", "route": "staging-gateway-route"}
       ],
       "monitoring": [
         {"deployment": "monitoring-api", "route": "staging-gateway-route"},
@@ -220,7 +220,7 @@ variables:
       <section id="app-mapping" class="docs-section">
         <h2><code>APP_DEPLOYMENTS_MAP</code> vs <code>ServiceProfile</code></h2>
         <p>
-          If you define cluster-side <code>ServiceProfile</code> CRDs named after your Nx projects (for example, <code>ServiceProfile/core</code> and <code>ServiceProfile/monitoring</code>), you don't need to maintain <code>APP_DEPLOYMENTS_MAP</code> JSON in CI variables at all—passing <code>--swap monitoring=&lt;image&gt;</code> automatically expands into all workloads, routes, mesh flags, volume overrides, and database bindings configured in the profile.
+          If you define cluster-side <code>ServiceProfile</code> CRDs named after your Nx projects (for example, <code>ServiceProfile/backend</code> and <code>ServiceProfile/monitoring</code>), you don't need to maintain <code>APP_DEPLOYMENTS_MAP</code> JSON in CI variables at all—passing <code>--swap monitoring=&lt;image&gt;</code> automatically expands into all workloads, routes, mesh flags, volume overrides, and database bindings configured in the profile.
         </p>
       </section>
 

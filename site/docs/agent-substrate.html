@@ -172,10 +172,10 @@
       <section id="actor-only-prs" class="docs-section">
         <h2>Handling runtime-only PRs</h2>
         <p>
-          When a pull request changes only the agent runtime image (with no changes to <code>core-api</code>), swapping a separate <code>agent-runtime</code> Deployment does not test the PR's runtime—actors use the image configured via <code>SUBSTRATE_ACTOR_IMAGE</code> on <code>core-api</code>, while baseline <code>core-api</code> still points at the baseline runtime and baseline atespace.
+          When a pull request changes only the actor runtime image (with no changes to the calling <code>api</code> app), swapping a separate <code>actor-runtime</code> Deployment does not test the PR's runtime—actors use the image configured via <code>SUBSTRATE_ACTOR_IMAGE</code> on <code>api</code>, while baseline <code>api</code> still points at the baseline runtime and baseline atespace.
         </p>
         <div class="callout">
-          <strong>Zero app-code changes with baseline-image inheritance:</strong> Pass <code>--swap core</code> (omitting <code>=&lt;image&gt;</code>) and set <code>--env SUBSTRATE_ACTOR_IMAGE=&lt;image@sha256:...&gt;</code>. Klados clones <code>core-api</code> using its <strong>current baseline container image</strong>, isolates it into <code>SUBSTRATE_ATESPACE=preview-pr-42</code> with its own session volume, and launches actors with the PR's runtime digest—without CI looking up <code>core-api</code>'s deployed tag.
+          <strong>Zero app-code changes with baseline-image inheritance:</strong> Pass <code>--swap api</code> (omitting <code>=&lt;image&gt;</code>) and set <code>--env SUBSTRATE_ACTOR_IMAGE=&lt;image@sha256:...&gt;</code>. Klados clones <code>api</code> using its <strong>current baseline container image</strong>, isolates it into <code>SUBSTRATE_ATESPACE=preview-pr-42</code> with its own session volume, and launches actors with the PR's runtime digest—without CI looking up <code>api</code>'s deployed tag.
         </div>
       </section>
 
@@ -255,43 +255,43 @@ roleRef:
         </div>
         <div class="terminal">
           <div class="terminal-bar">
-            <span>serviceprofile-core.yaml</span>
+            <span>serviceprofile-api.yaml</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
           <pre>apiVersion: klados.io/v1alpha1
 kind: ServiceProfile
 metadata:
-  name: core
+  name: api
   namespace: staging
 spec:
   lockOverrides: true
   allowedImageRegistries:
     - registry.example.com/org/
   workloads:
-    - targetService: core-api
+    - targetService: api
       httpRouteRef: staging-route
       meshRouting: true
       envOverrides:
         - name: SUBSTRATE_ATESPACE
           value: "preview-$(PREVIEW_ID)"
         # Placeholder — replace with the callback URL env var your app reads:
-        - name: CORE_BASE_URL
-          value: "http://core-api-$(PREVIEW_ID).staging.svc.cluster.local:8080"
+        - name: APP_BASE_URL
+          value: "http://api-$(PREVIEW_ID).staging.svc.cluster.local:8080"
         # Add the preview app address to Substrate's actor egress allowlist:
         - name: SUBSTRATE_ACTOR_EGRESS
-          value: "http://core-api-$(PREVIEW_ID).staging.svc.cluster.local:8080,https://api.staging.example.com"
+          value: "http://api-$(PREVIEW_ID).staging.svc.cluster.local:8080,https://api.staging.example.com"
       volumeOverrides:
-        - name: agentic-session
+        - name: session-data
           mode: ephemeralPVC
           pvc:
-            accessModes: [ReadWriteMany] # core-api and the actors mount it from different nodes
+            accessModes: [ReadWriteMany] # api and the actors mount it from different nodes
       configMapOverrides:
         - name: substrate-setup
           data:
             # Must contain the full setup.yaml file:
             setup.yaml: |
               sharedVolumes:
-                - name: agentic-session
+                - name: session-data
                   volumeId: "{{.HookOutput.SESSION_VOLUME_ID}}"
                   volumeType: nfs.csi.k8s.io # the CSI driver behind your StorageClass
                   accessMode: ACCESS_MODE_READ_WRITE_MANY
@@ -301,7 +301,7 @@ spec:
                   - name: runtime
                     env:
                       # Placeholder env var read by actors to reach the preview app:
-                      - name: CORE_BASE_URL
+                      - name: APP_BASE_URL
                         value: "http://{{.WorkloadName}}.{{.BaseNamespace}}.svc.cluster.local:8080"
                     volumeMounts:
                       - name: session
@@ -310,10 +310,10 @@ spec:
                   - name: session
                     external:
                       sharedVolume:
-                        name: agentic-session
+                        name: session-data
   hooks:
-    # When core-api creates its own atespace, shared volumes, and base template at startup,
-    # preProvision is only needed to resolve the backing volumeId of KLADOS_PVC_AGENTIC_SESSION.
+    # When api creates its own atespace, shared volumes, and base template at startup,
+    # preProvision is only needed to resolve the backing volumeId of KLADOS_PVC_SESSION_DATA.
     preProvision:
       - name: resolve-volume-id
         image: registry.example.com/org/k8s-tools:1
@@ -321,12 +321,12 @@ spec:
         command: ["sh", "-eu", "-c"]
         args:
           - |
-            PV_NAME=$(kubectl -n "${BASE_NAMESPACE}" get pvc "${KLADOS_PVC_AGENTIC_SESSION}" -o jsonpath='{.spec.volumeName}')
+            PV_NAME=$(kubectl -n "${BASE_NAMESPACE}" get pvc "${KLADOS_PVC_SESSION_DATA}" -o jsonpath='{.spec.volumeName}')
             VOL_ID=$(kubectl get pv "${PV_NAME}" -o jsonpath='{.spec.csi.volumeHandle}')
             mkdir -p "$(dirname "${KLADOS_OUTPUT_FILE}")"
             echo "SESSION_VOLUME_ID=${VOL_ID}" &gt; "${KLADOS_OUTPUT_FILE}"
     # Tears down preview actors, templates, shared volumes, and the atespace via Substrate's API.
-    # Persisted in status.registeredTeardownHooks so cleanup still runs if core is removed early.
+    # Persisted in status.registeredTeardownHooks so cleanup still runs if api is removed early.
     postTeardown:
       - name: substrate-down
         image: registry.example.com/org/substrate-cli:1
@@ -354,17 +354,17 @@ spec:
               <div class="terminal-dots"><span></span><span></span><span></span></div>
               <div class="term-tabs" role="tablist" aria-label="Agent Substrate preview deployment">
                 <button type="button" class="term-tab active" data-term="actor-only" role="tab">Runtime-only PR</button>
-                <button type="button" class="term-tab" data-term="combined" role="tab">Core + Runtime PR</button>
+                <button type="button" class="term-tab" data-term="combined" role="tab">App + Runtime PR</button>
               </div>
             </div>
             <button class="copy-btn" type="button">Copy</button>
           </div>
 
           <div class="term-panel active" data-term-panel="actor-only">
-<pre># Inherits core-api's baseline image and pins the PR's actor runtime image by digest
+<pre># Inherits api's baseline image and pins the PR's actor runtime image by digest
 klados up "pr-${PR_NUMBER}" -n staging \
-  --swap core \
-  --env "SUBSTRATE_ACTOR_IMAGE=registry.example.com/org/agent-runtime@${RUNTIME_DIGEST}" \
+  --swap api \
+  --env "SUBSTRATE_ACTOR_IMAGE=registry.example.com/org/actor-runtime@${RUNTIME_DIGEST}" \
   --routing-mode proxy \
   --proxy-domain preview.staging.example.com \
   --baggage \
@@ -372,10 +372,10 @@ klados up "pr-${PR_NUMBER}" -n staging \
           </div>
 
           <div class="term-panel" data-term-panel="combined">
-<pre># Swaps core-api with the PR image AND pins the PR's actor runtime image by digest
+<pre># Swaps api with the PR image AND pins the PR's actor runtime image by digest
 klados up "pr-${PR_NUMBER}" -n staging \
-  --swap "core=registry.example.com/org/core:pr-${PR_NUMBER}" \
-  --env "SUBSTRATE_ACTOR_IMAGE=registry.example.com/org/agent-runtime@${RUNTIME_DIGEST}" \
+  --swap "api=registry.example.com/org/api:pr-${PR_NUMBER}" \
+  --env "SUBSTRATE_ACTOR_IMAGE=registry.example.com/org/actor-runtime@${RUNTIME_DIGEST}" \
   --routing-mode proxy \
   --proxy-domain preview.staging.example.com \
   --baggage \
@@ -390,12 +390,12 @@ klados up "pr-${PR_NUMBER}" -n staging \
         <ul>
           <li><strong>Always use FQDNs across namespaces:</strong> Configure actor callbacks with <code>&lt;workload&gt;.&lt;baseNamespace&gt;.svc.cluster.local:&lt;port&gt;</code>.</li>
           <li><strong>Actor egress policy AND <code>NetworkPolicy</code>:</strong> Substrate enforces a per-actor egress allowlist—add the preview app address, with its <code>http://</code>, <code>https://</code>, or <code>tls://</code> scheme, to <code>SUBSTRATE_ACTOR_EGRESS</code> (and IAM destination grants if enforced) in addition to ensuring Kubernetes <code>NetworkPolicy</code> allows egress to <code>baseNamespace</code> (or pods labeled <code>app.kubernetes.io/managed-by: klados</code>).</li>
-          <li><strong>Sweeper safety via atespace:</strong> Isolating each preview into <code>SUBSTRATE_ATESPACE=preview-$(PREVIEW_ID)</code> keeps the cloned app's sweepers away from baseline actors as long as sweepers scope to their own atespace. Without a dedicated atespace and session volume, a clone can suspend baseline agent sessions or delete baseline templates and spec folders.</li>
+          <li><strong>Sweeper safety via atespace:</strong> Isolating each preview into <code>SUBSTRATE_ATESPACE=preview-$(PREVIEW_ID)</code> keeps the cloned app's sweepers away from baseline actors as long as sweepers scope to their own atespace. Without a dedicated atespace and session volume, a clone can suspend baseline sessions or delete baseline templates and shared session files.</li>
           <li><strong>Images passed in environment variables:</strong> The image registry allowlists check image fields, not variables such as <code>SUBSTRATE_ACTOR_IMAGE</code>. If callers aren't trusted to choose the actor image, restrict it in your app or in Substrate.</li>
           <li><strong>Services that share the session volume:</strong> If other swapped services mount the same files, set the same <code>pvc.sharedName</code> on each service's <code>ephemeralPVC</code> override. Otherwise each service gets its own empty volume.</li>
           <li><strong>StorageClass binding mode:</strong> If your default <code>StorageClass</code> uses <code>WaitForFirstConsumer</code>, set <code>volumeOverrides[].pvc.storageClassName</code> to an <code>Immediate</code>-binding <code>StorageClass</code> so <code>resolve-volume-id</code> can read the bound PV's <code>volumeHandle</code> before workloads start.</li>
-          <li><strong><code>idleSleepAfter</code> vs. direct callbacks:</strong> Only north-south requests through <code>klados-proxy</code> wake a sleeping preview. Direct ClusterIP callbacks from long-running actors bypass the proxy and fail if <code>core-api-&lt;preview&gt;</code> scaled to <code>0</code>—set <code>idleSleepAfter</code> above max session duration or omit it.</li>
-          <li><strong>Service-removal teardown:</strong> Klados persists registered <code>postTeardown</code> hooks in <code>status.registeredTeardownHooks</code>, so <code>substrate-down</code> still runs even if <code>core</code> is removed from <code>spec.services</code> before deleting the preview.</li>
+          <li><strong><code>idleSleepAfter</code> vs. direct callbacks:</strong> Only north-south requests through <code>klados-proxy</code> wake a sleeping preview. Direct ClusterIP callbacks from long-running actors bypass the proxy and fail if <code>api-&lt;preview&gt;</code> scaled to <code>0</code>—set <code>idleSleepAfter</code> above max session duration or omit it.</li>
+          <li><strong>Service-removal teardown:</strong> Klados persists registered <code>postTeardown</code> hooks in <code>status.registeredTeardownHooks</code>, so <code>substrate-down</code> still runs even if <code>api</code> is removed from <code>spec.services</code> before deleting the preview.</li>
         </ul>
       </section>
 

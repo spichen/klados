@@ -11,8 +11,8 @@ metadata:
 spec:
   baseNamespace: app
   services:
-    - targetService: core                                    # Auto-resolves ServiceProfile/core if present
-      image: registry.example.com/org/core:pr-42-a1b2c3d     # Optional: omit to inherit baseline image
+    - targetService: api                                     # Auto-resolves ServiceProfile/api if present
+      image: registry.example.com/org/api:pr-42-a1b2c3d      # Optional: omit to inherit baseline image
     - targetService: telemetry-collector
       workloadKind: StatefulSet                              # Auto-detected if omitted
       image: registry.example.com/org/collector:pr-42-a1b2c3d
@@ -29,9 +29,9 @@ spec:
     mode: ephemeral-schema                                   # ephemeral-schema, pg18-reflink, snapshot-clone, or shared
     copyMode: schema                                         # empty, schema, or data (for ephemeral-schema)
     databases:
-      - name: core
+      - name: app
         clusterRef: main-pg
-        templateDatabase: core
+        templateDatabase: app
         services: ["api-service"]
         envVarName: DATABASE_URL
         splitEnv:
@@ -79,13 +79,13 @@ Single-service shorthand (`spec.targetService`, optional `spec.image`, and `spec
 
 ## `ServiceProfile` CRD (`klados.io/v1alpha1`, shortName: `sp`)
 
-Platform engineers define how each logical application is isolated once in the baseline namespace. When a `PreviewEnvironment` references `targetService: core` (or `profileRef: core`), Klados expands it into the target Kubernetes workloads and enforces locked isolation rules, database and Redis configuration, and hooks:
+Platform engineers define how each logical application is isolated once in the baseline namespace. When a `PreviewEnvironment` references `targetService: api` (or `profileRef: api`), Klados expands it into the target Kubernetes workloads and enforces locked isolation rules, database and Redis configuration, and hooks:
 
 ```yaml
 apiVersion: klados.io/v1alpha1
 kind: ServiceProfile
 metadata:
-  name: core
+  name: api
   namespace: app
 spec:
   cloneable: true                                            # Set false (for example, for iam) to block cloning
@@ -111,7 +111,7 @@ spec:
         - name: external-env-config
           data:
             setup.yaml: |
-              core_url: http://{{.WorkloadName}}.{{.BaseNamespace}}.svc:8080
+              app_url: http://{{.WorkloadName}}.{{.BaseNamespace}}.svc:8080
   redis:
     mode: ephemeral
     envVarNames: ["JOBS_REDIS_URL"]
@@ -122,13 +122,13 @@ spec:
         command: ["/bin/sh", "-c"]
         # Write dynamic KEY=VALUE or JSON outputs to $KLADOS_OUTPUT_FILE (injected into preview pods and postTeardown)
         args: ["external-env init --namespace preview-$PREVIEW_ID > $KLADOS_OUTPUT_FILE"]
-        serviceAccountName: core-preview-hooks
+        serviceAccountName: api-preview-hooks
     postTeardown:
       - name: external-env-cleanup
         image: registry.example.com/org/external-env-cli:v1
         command: ["/bin/sh", "-c"]
         args: ["external-env cleanup --namespace preview-$PREVIEW_ID"]
-        serviceAccountName: core-preview-hooks
+        serviceAccountName: api-preview-hooks
         tokenAudience: api.external-env.svc                  # optional: mounts a token at /var/run/secrets/klados/token
         continueOnFailure: true
 ```

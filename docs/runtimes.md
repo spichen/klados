@@ -48,6 +48,6 @@ Combine a platform-owned `ServiceProfile` (`lockOverrides: true`) with four buil
 
 When the runtime control plane or its spawned pods run in a **separate namespace** from `spec.baseNamespace`:
 
-- **Always use FQDNs:** Short names like `http://core-api-pr-42:8080` only resolve inside `baseNamespace`. Use `http://{{.WorkloadName}}.{{.BaseNamespace}}.svc.cluster.local:8080`.
+- **Always use FQDNs:** Short names like `http://api-pr-42:8080` only resolve inside `baseNamespace`. Use `http://{{.WorkloadName}}.{{.BaseNamespace}}.svc.cluster.local:8080`.
 - **Allow cross-namespace `NetworkPolicy` egress:** Klados automatically clones `NetworkPolicy` resources inside `baseNamespace` (both workload policies and sibling peer policies), but does **not** mutate policies in foreign namespaces. Ensure policies in the runtime namespace allow egress to `baseNamespace` (or pods labeled `app.kubernetes.io/managed-by: klados`).
 - **Account for `idleSleepAfter`:** Only north-south requests through `klados-proxy` wake a sleeping preview. Direct in-cluster ClusterIP callbacks from long-running async jobs will fail if the preview has scaled to `0`. Set `idleSleepAfter` longer than the maximum async execution time, or omit it for previews running long-lived background agents.

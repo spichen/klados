@@ -112,7 +112,7 @@
           </li>
           <li>
             <strong><code>ServiceProfile</code> (<code>sp</code>):</strong>
-            Platform-owned blueprints that map logical apps (for example, <code>core</code> to <code>core-api</code> or one-to-many Nx deployments) with locked <code>volumeOverrides</code> (<code>emptyDir</code>, <code>ephemeralPVC</code>, or <code>subPath</code>), <code>configMapOverrides</code>, environment variables that turn off background sweeps, database and Redis defaults, <code>cloneable: false</code> guards, and stateful <code>preProvision</code> and <code>postTeardown</code> hooks that emit dynamic <code>KEY=VALUE</code> outputs through <code>$KLADOS_OUTPUT_FILE</code>.
+            Platform-owned blueprints that map logical apps (for example, <code>backend</code> to <code>api-server</code> or one-to-many Nx deployments) with locked <code>volumeOverrides</code> (<code>emptyDir</code>, <code>ephemeralPVC</code>, or <code>subPath</code>), <code>configMapOverrides</code>, environment variables that turn off background sweeps, database and Redis defaults, <code>cloneable: false</code> guards, and stateful <code>preProvision</code> and <code>postTeardown</code> hooks that emit dynamic <code>KEY=VALUE</code> outputs through <code>$KLADOS_OUTPUT_FILE</code>.
           </li>
           <li>
             <strong><code>KladosPolicy</code>, <code>KladosClusterPolicy</code>, and CEL <code>ValidatingAdmissionPolicy</code>:</strong>

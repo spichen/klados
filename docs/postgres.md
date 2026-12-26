@@ -22,9 +22,9 @@ spec:
     mode: ephemeral-schema
     copyMode: schema
     databases:
-      - name: core
+      - name: app
         clusterRef: main-pg
-        templateDatabase: core
+        templateDatabase: app
         migrationTables: ["public.custom_migrations"] # optional extra migration tables
         services: ["api-service"]
       - name: insights
@@ -119,9 +119,9 @@ spec:
   postgres:
     mode: pg18-reflink
     databases:
-      - name: core
+      - name: app
         clusterRef: main-pg
-        templateDatabase: core_template
+        templateDatabase: app_template
         services: ["api-service"]
         envVarName: DATABASE_URL
         splitEnv:

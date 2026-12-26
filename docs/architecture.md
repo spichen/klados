@@ -55,7 +55,7 @@ Your cluster needs a GAMMA-compliant service mesh only if you enable `meshRoutin
 > [!IMPORTANT]
 > East-west GAMMA routing requires both a GAMMA-compliant service mesh installed in the cluster and outbound forwarding of the preview routing header (`baggage` or `x-preview-id`) by every application in the request path. Klados supplies neither.
 >
-> **Mesh-free alternative (`routing.rewriteServiceUrls: true`):** If your cluster doesn't run a GAMMA mesh or your applications don't propagate headers, set `routing.rewriteServiceUrls: true` (or pass `--rewrite-service-urls`). Klados rewrites plain environment variables and `configMapOverrides` values in preview pods that point to swapped baseline services (for example, `http://core:8080` or `core.app.svc`) so they connect directly to the preview `Service` (`core-pr-42`).
+> **Mesh-free alternative (`routing.rewriteServiceUrls: true`):** If your cluster doesn't run a GAMMA mesh or your applications don't propagate headers, set `routing.rewriteServiceUrls: true` (or pass `--rewrite-service-urls`). Klados rewrites plain environment variables and `configMapOverrides` values in preview pods that point to swapped baseline services (for example, `http://api:8080` or `api.app.svc`) so they connect directly to the preview `Service` (`api-pr-42`).
 
 | Capability | Requires GAMMA mesh | Handled by |
 | --- | --- | --- |

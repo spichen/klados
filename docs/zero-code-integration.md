@@ -14,9 +14,9 @@ spec:
     mode: ephemeral-schema
     copyMode: schema
     databases:
-      - name: core
+      - name: app
         clusterRef: main-pg
-        templateDatabase: core
+        templateDatabase: app
         services: ["api-service"]
         envVarName: DATABASE_URL
         envVarNames: ["MIGRATION_DATABASE_URL"]

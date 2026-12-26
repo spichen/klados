@@ -208,7 +208,7 @@ spec:
       <section id="serviceprofile" class="docs-section">
         <h2><code>ServiceProfile</code> CRD (shortName: <code>sp</code>)</h2>
         <p>
-          Platform teams define how each logical application is isolated once in the baseline namespace. When a <code>PreviewEnvironment</code> references <code>targetService: core</code> (or <code>profileRef: core</code>), Klados expands it into the target workloads and enforces locked isolation rules:
+          Platform teams define how each logical application is isolated once in the baseline namespace. When a <code>PreviewEnvironment</code> references <code>targetService: api</code> (or <code>profileRef: api</code>), Klados expands it into the target workloads and enforces locked isolation rules:
         </p>
         <div class="terminal">
           <div class="terminal-bar">
@@ -218,7 +218,7 @@ spec:
           <pre>apiVersion: klados.io/v1alpha1
 kind: ServiceProfile
 metadata:
-  name: core
+  name: api
   namespace: app
 spec:
   cloneable: true
@@ -245,7 +245,7 @@ spec:
     postTeardown:
       - name: external-cleanup
         image: registry.example.com/org/cleanup:1
-        serviceAccountName: core-preview-hooks
+        serviceAccountName: api-preview-hooks
         tokenAudience: api.external-env.svc # optional: mounts a token at /var/run/secrets/klados/token</pre>
         </div>
       </section>

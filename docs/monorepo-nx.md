@@ -35,7 +35,7 @@ variables:
   PREVIEW_TTL: "24h"
   APP_DEPLOYMENTS_MAP: |
     {
-      "core": [{"deployment": "core-api", "route": "staging-gateway-route"}],
+      "backend": [{"deployment": "api-server", "route": "staging-gateway-route"}],
       "monitoring": [
         {"deployment": "monitoring-api", "route": "staging-gateway-route"},
         {"deployment": "monitoring-worker"}
@@ -96,4 +96,4 @@ How the template works:
 
 ## `APP_DEPLOYMENTS_MAP` vs `ServiceProfile`
 
-If you define cluster-side `ServiceProfile` CRDs named after your Nx projects (for example, `ServiceProfile/core` and `ServiceProfile/monitoring`), CI only needs to pass `--swap <app>=<image>` and doesn't need to maintain `APP_DEPLOYMENTS_MAP` JSON in CI variables.
+If you define cluster-side `ServiceProfile` CRDs named after your Nx projects (for example, `ServiceProfile/backend` and `ServiceProfile/monitoring`), CI only needs to pass `--swap <app>=<image>` and doesn't need to maintain `APP_DEPLOYMENTS_MAP` JSON in CI variables.
